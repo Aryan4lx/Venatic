@@ -56,6 +56,8 @@ export function parseFortiKv(raw: string): EventRow | null {
       dst_host: qname,
       rcode: kv['rcode'] ?? null,
       qtype: kv['qtype'] ?? null,
+      src_zone: kv['srcintf'] ?? null,
+      dst_zone: kv['dstintf'] ?? null,
     };
   }
   if (type === 'traffic') {
@@ -71,6 +73,8 @@ export function parseFortiKv(raw: string): EventRow | null {
       duration_ms: dur !== null ? dur * 1000 : null,
       bytes_sent: num(kv['sentbyte']),
       bytes_recv: num(kv['rcvdbyte']),
+      src_zone: kv['srcintf'] ?? null,
+      dst_zone: kv['dstintf'] ?? null,
     };
   }
   return null; // utm/webfilter, utm/virus, event, ... - unsupported for now

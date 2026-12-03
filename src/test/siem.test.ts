@@ -92,3 +92,38 @@ test('readSiem streams a wrapper csv, auto-detects fortinet vs iis, counts skips
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openDb, createDataset, EventWriter } from '../store.js';
+
+test('parseFortiKv traffic lines carry srcintf/dstintf as zones', () => {
+  const row = parseFortiKv('type=traffic srcip=10.0.1.5 dstip=10.0.1.10 srcport=51000 dstport=445 proto=6 duration=12 sentbyte=100 rcvdbyte=200 date=2026-10-31 time=10:00:00 tz=+0330 srcintf="LAN" dstintf="DMZ"');
+  assert.ok(row);
+  assert.equal(row.src_zone, 'LAN');
+  assert.equal(row.dst_zone, 'DMZ');
+});
+
+test('parseFortiKv lines without interfaces have null zones', () => {
+  const row = parseFortiKv('type=traffic srcip=10.0.1.5 dstip=10.0.1.10 date=2026-10-31 time=10:00:00 tz=+0330');
+  assert.ok(row);
+  assert.equal(row.src_zone, null);
+  assert.equal(row.dst_zone, null);
+});
+
+test('events persist and round-trip zone columns', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zones-'));
+  try {
+    const db = openDb(join(dir, 't.db'));
+    try {
+      const ds = createDataset(db, 't', 'zones', 'siem');
+      const w = new EventWriter(db, ds.id);
+      w.add({ src_ip: '10.0.1.5', dst_ip: '10.0.1.10', src_zone: 'LAN', dst_zone: 'WAN' });
+      w.flush();
+      const got = db.prepare('SELECT src_zone, dst_zone FROM events').get() as { src_zone: string | null; dst_zone: string | null };
+      assert.equal(got.src_zone, 'LAN');
+      assert.equal(got.dst_zone, 'WAN');
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

@@ -27,6 +27,8 @@ export interface EventRow {
   uri?: string | null; // http
   status?: number | null; // http
   user_agent?: string | null; // http
+  src_zone?: string | null; // firewall interface name - log-carried, never invented
+  dst_zone?: string | null;
 }
 
 export interface HostCounts {
@@ -84,7 +86,9 @@ export function openDb(path: string): DatabaseSync {
       method TEXT,
       uri TEXT,
       status INTEGER,
-      user_agent TEXT
+      user_agent TEXT,
+      src_zone TEXT,
+      dst_zone TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_events_pair ON events(dataset_id, src_ip, dst_ip);
     CREATE INDEX IF NOT EXISTS idx_events_host ON events(dataset_id, dst_host);
@@ -95,6 +99,10 @@ export function openDb(path: string): DatabaseSync {
   if (!cols.some((col) => col.name === 'kind')) {
     db.exec("ALTER TABLE datasets ADD COLUMN kind TEXT NOT NULL DEFAULT 'dns'");
   }
+  // migration for pre-netmap databases: events.src_zone/dst_zone
+  const ecols = db.prepare('PRAGMA table_info(events)').all() as Row[];
+  if (!ecols.some((col) => col.name === 'src_zone')) db.exec('ALTER TABLE events ADD COLUMN src_zone TEXT');
+  if (!ecols.some((col) => col.name === 'dst_zone')) db.exec('ALTER TABLE events ADD COLUMN dst_zone TEXT');
   return db;
 }
 
@@ -211,8 +219,8 @@ export class EventWriter {
 
   constructor(private db: DatabaseSync, private datasetId: number) {
     this.stmt = db.prepare(
-      `INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, method, uri, status, user_agent)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, method, uri, status, user_agent, src_zone, dst_zone)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -233,6 +241,7 @@ export class EventWriter {
           this.datasetId, r.ts ?? null, r.src_ip ?? null, r.src_port ?? null, r.dst_ip ?? null, r.dst_port ?? null,
           r.dst_host ?? null, r.proto ?? null, r.duration_ms ?? null, r.bytes_sent ?? null, r.bytes_recv ?? null,
           r.rcode ?? null, r.qtype ?? null, r.method ?? null, r.uri ?? null, r.status ?? null, r.user_agent ?? null,
+          r.src_zone ?? null, r.dst_zone ?? null,
         );
       }
       this.db.exec('COMMIT');
