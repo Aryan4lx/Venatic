@@ -10,3 +10,11 @@ dist/
 # local sample logs - real customer data, never commit
 /samples/
 research/
+
+# internal agent docs - never publish (privacy rule)
+AGENTS.md
+GLOSSARY.md
+.scratch/
+docs/agents/
+docs/adr/
+docs/superpowers/

@@ -75,3 +75,34 @@ and sources in `docs/ML-RESEARCH.md`.
 - [ ] log-line autoencoder (BPE + Conv1D on raw log lines) - needs raw-line
       retention for SIEM imports
 - [ ] analyst feedback loop: allow-list suppressions feeding back into scores
+
+## Phase 6 - network map (design settled 2026-12-03)
+
+Who-talks-to-whom, what a network looks like, and what is moving sideways
+inside it - built from any log source, over the existing `events` table.
+
+Approaches considered: query-layer aggregations over `events` (chosen -
+no state, works for every source); materialized host/edge cache tables
+(deferred until a dataset is actually slow); export-only without UI
+(under-delivers on the visual map).
+
+Grilling decisions (2026-12-03): host identity = IP per dataset window
+(DHCP caveat documented, no cross-dataset merging); roles = heuristic
+3-tier server/client/unknown from observed behavior only; first-seen =
+per-dataset (no cross-dataset baseline memory yet); zones only from
+firewall interfaces, never CIDR-invented; dashboard graph = vanilla SVG
+force-directed, no graph library; snapshot view, no animation.
+
+- [x] capture FortiOS `srcintf`/`dstintf` as `src_zone`/`dst_zone`
+      (schema migration per the `datasets.kind` pattern)
+- [x] `th inventory` + `/api`: per-host table - role hints, peers, bytes,
+      names where logs carry them, first/last seen
+- [x] `th hunt lateral` + ensemble entry: client-to-client edges scored
+      (SMB/RDP/WinRM port boost, cross-subnet boost, first-seen boost)
+- [x] `th netmap` + JSON API: edge list and zone flows (LAN->WAN etc.);
+      Zeek datasets show an honest empty state for zones
+- [x] dashboard Network tab: force-directed SVG graph, inventory table,
+      zone-flow bars - same JSON API as the CLI
+
+Non-goals: live capture/streaming, OS fingerprinting, cross-dataset host
+identity, animated network evolution.
