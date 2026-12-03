@@ -10,12 +10,16 @@ const SERVICE_PORT_LIST = [22, 53, 80, 88, 135, 139, 389, 443, 445, 464, 636, 14
 export const SERVICE_PORTS: ReadonlySet<number> = new Set(SERVICE_PORT_LIST);
 
 // static literal built once from the constant list - no runtime interpolation reaches prepare
-const SERVERS_SQL = `SELECT DISTINCT dst_ip FROM events WHERE dataset_id = ? AND dst_ip IS NOT NULL AND dst_port IN (${SERVICE_PORT_LIST.join(',')})`;
+const SERVERS_SQL = `SELECT dst_ip FROM events WHERE dataset_id = ? AND dst_ip IS NOT NULL AND dst_port IN (${SERVICE_PORT_LIST.join(',')}) GROUP BY dst_ip HAVING COUNT(DISTINCT src_ip) >= 3`;
 
 /**
  * Role per host within one dataset window (host identity = ip per window).
- * server = appeared as dst_ip of an event whose dst_port is in SERVICE_PORTS;
+ * server = received service-port traffic from >= 3 DISTINCT peers (fan-in:
+ * a file server serves many clients; a workstation hit on :445 by one spreading
+ * host stays client - that single hit is exactly what huntLateral looks for).
  * client = never did; unknown = fewer than 2 events regardless of ports.
+ * shortcut: tiny branches (<3 clients) can mislabel their only server as client,
+ * upgrade if small-site tenants matter.
  */
 export function hostRoles(db: DatabaseSync, datasetId: number): Map<string, Role> {
   const roles = new Map<string, Role>();
@@ -124,4 +128,70 @@ export function hostInventory(db: DatabaseSync, datasetId: number): HostRow[] {
   }
   rows.sort((a, b) => b.bytes - a.bytes || a.ip.localeCompare(b.ip));
   return rows;
+}
+
+export interface EdgeRow {
+  src_ip: string;
+  dst_ip: string;
+  ports: number[];
+  conns: number;
+  bytes: number;
+  firstSeenMs: number | null;
+  lastSeenMs: number | null;
+}
+
+/** Directed host-to-host edges for one dataset window, capped in SQL by bytes (JS stays O(edges shown)). */
+export function netEdges(db: DatabaseSync, datasetId: number, opts: { limit?: number } = {}): EdgeRow[] {
+  const limit = opts.limit ?? 200;
+  // GROUP_CONCAT ignores NULL ports; DISTINCT collapses repeats, JS sorts because SQLite ordering of DISTINCT aggregates is unspecified
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, COUNT(*) AS conns, GROUP_CONCAT(DISTINCT dst_port) AS ports,
+              SUM(COALESCE(bytes_sent,0)+COALESCE(bytes_recv,0)) AS bytes, MIN(ts) AS first, MAX(ts) AS last
+       FROM events
+       WHERE dataset_id = ? AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND src_ip <> dst_ip
+       GROUP BY src_ip, dst_ip
+       ORDER BY bytes DESC
+       LIMIT ?`,
+    )
+    .all(datasetId, limit) as Row[];
+  return rows.map((r) => ({
+    src_ip: String(r.src_ip),
+    dst_ip: String(r.dst_ip),
+    ports: r.ports === null ? [] : String(r.ports).split(',').map(Number).filter((p) => !Number.isNaN(p)).sort((a, b) => a - b),
+    conns: Number(r.conns),
+    bytes: Number(r.bytes),
+    firstSeenMs: r.first === null ? null : Number(r.first),
+    lastSeenMs: r.last === null ? null : Number(r.last),
+  }));
+}
+
+export interface ZoneFlow {
+  src_zone: string;
+  dst_zone: string;
+  flows: number;
+  conns: number;
+  bytes: number;
+}
+
+/** Traffic totals per firewall-interface pair (zone data is only carried by firewall logs). */
+export function zoneFlows(db: DatabaseSync, datasetId: number): ZoneFlow[] {
+  const rows = db
+    .prepare(
+      `SELECT src_zone, dst_zone, COUNT(DISTINCT src_ip || '->' || dst_ip) AS flows, COUNT(*) AS conns,
+              SUM(COALESCE(bytes_sent,0)+COALESCE(bytes_recv,0)) AS bytes
+       FROM events
+       WHERE dataset_id = ? AND src_zone IS NOT NULL AND dst_zone IS NOT NULL
+         AND src_ip IS NOT NULL AND dst_ip IS NOT NULL
+       GROUP BY src_zone, dst_zone
+       ORDER BY bytes DESC`,
+    )
+    .all(datasetId) as Row[];
+  return rows.map((r) => ({
+    src_zone: String(r.src_zone),
+    dst_zone: String(r.dst_zone),
+    flows: Number(r.flows),
+    conns: Number(r.conns),
+    bytes: Number(r.bytes),
+  }));
 }

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { hostRoles, hostInventory } from '../netmap.js';
+import { hostRoles, hostInventory, netEdges, zoneFlows } from '../netmap.js';
 import { huntLateral } from '../hunts.js';
 import { openDb, createDataset } from '../store.js';
 
@@ -20,17 +20,17 @@ function withTempDb(fn: (db: DatabaseSync, datasetId: number) => void): void {
   }
 }
 
-type EvRow = Partial<Record<'ts' | 'src_ip' | 'dst_ip' | 'dst_port' | 'proto' | 'duration_ms' | 'bytes_sent' | 'bytes_recv' | 'rcode' | 'qtype' | 'dst_host', number | string | null>>;
+type EvRow = Partial<Record<'ts' | 'src_ip' | 'dst_ip' | 'dst_port' | 'proto' | 'duration_ms' | 'bytes_sent' | 'bytes_recv' | 'rcode' | 'qtype' | 'dst_host' | 'src_zone' | 'dst_zone', number | string | null>>;
 
 const insertEvent = (db: DatabaseSync, datasetId: number, row: EvRow): void => {
   db.prepare(
-    'INSERT INTO events (dataset_id, ts, src_ip, dst_ip, dst_port, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dst_host) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO events (dataset_id, ts, src_ip, dst_ip, dst_port, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dst_host, src_zone, dst_zone) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     datasetId,
     row.ts ?? null, row.src_ip ?? null, row.dst_ip ?? null, row.dst_port ?? null, row.proto ?? null,
     row.duration_ms ?? null, row.bytes_sent ?? null, row.bytes_recv ?? null, row.rcode ?? null,
-    row.qtype ?? null, row.dst_host ?? null,
+    row.qtype ?? null, row.dst_host ?? null, row.src_zone ?? null, row.dst_zone ?? null,
   );
 };
 
@@ -162,5 +162,65 @@ test('lateral: minConns filters sparse pairs', () => {
     const f = huntLateral(db, ds, { minConns: 2 });
     assert.equal(f.length, 1);
     assert.equal(f[0].dst_port, 3389);
+  });
+});
+
+test('netEdges aggregates directed pairs: ports ascending distinct, bytes summed, window seen', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 443, proto: 'tcp', bytes_sent: 100, bytes_recv: 100 });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 445, proto: 'tcp', bytes_sent: 50, bytes_recv: 50 });
+    insertEvent(db, ds, { ts: 3000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 443, proto: 'tcp', bytes_sent: 10, bytes_recv: 10 });
+    const edges = netEdges(db, ds);
+    assert.equal(edges.length, 1);
+    assert.equal(edges[0].src_ip, '10.0.1.5');
+    assert.equal(edges[0].dst_ip, '10.0.1.10');
+    assert.deepEqual(edges[0].ports, [443, 445]);
+    assert.equal(edges[0].conns, 3);
+    assert.equal(edges[0].bytes, 320);
+    assert.equal(edges[0].firstSeenMs, 1000);
+    assert.equal(edges[0].lastSeenMs, 3000);
+  });
+});
+
+test('netEdges excludes self-edges', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.1.5', dst_ip: '10.0.1.5', dst_port: 445, proto: 'tcp' });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.1.5', dst_ip: '10.0.1.5', dst_port: 445, proto: 'tcp' });
+    assert.deepEqual(netEdges(db, ds), []);
+  });
+});
+
+test('netEdges cap is applied in SQL: limit 1 returns exactly the biggest edge', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 443, proto: 'tcp', bytes_sent: 500, bytes_recv: 0 });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.2.1', dst_ip: '10.0.2.2', dst_port: 80, proto: 'tcp', bytes_sent: 1000, bytes_recv: 0 });
+    const edges = netEdges(db, ds, { limit: 1 });
+    assert.equal(edges.length, 1);
+    assert.equal(edges[0].src_ip, '10.0.2.1');
+    assert.equal(edges[0].bytes, 1000);
+  });
+});
+
+test('netEdges with all-null ts yields null timestamps', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 445, proto: 'tcp' });
+    insertEvent(db, ds, { src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 445, proto: 'tcp' });
+    const edges = netEdges(db, ds);
+    assert.equal(edges.length, 1);
+    assert.equal(edges[0].firstSeenMs, null);
+    assert.equal(edges[0].lastSeenMs, null);
+  });
+});
+
+test('zoneFlows groups by zone pair, drops zone-less events, orders by bytes', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 443, proto: 'tcp', bytes_sent: 100, bytes_recv: 100, src_zone: 'LAN', dst_zone: 'WAN' });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.1.6', dst_ip: '10.0.1.11', dst_port: 80, proto: 'tcp', bytes_sent: 100, bytes_recv: 100, src_zone: 'LAN', dst_zone: 'WAN' });
+    insertEvent(db, ds, { ts: 3000, src_ip: '10.0.1.5', dst_ip: '10.0.1.12', dst_port: 80, proto: 'tcp', bytes_sent: 10, bytes_recv: 10, src_zone: 'LAN', dst_zone: 'DMZ' });
+    insertEvent(db, ds, { ts: 4000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 445, proto: 'tcp', bytes_sent: 5, bytes_recv: 5 }); // no zones
+    const flows = zoneFlows(db, ds);
+    assert.equal(flows.length, 2);
+    assert.deepEqual(flows[0], { src_zone: 'LAN', dst_zone: 'WAN', flows: 2, conns: 2, bytes: 400 });
+    assert.deepEqual(flows[1], { src_zone: 'LAN', dst_zone: 'DMZ', flows: 1, conns: 1, bytes: 20 });
   });
 });
