@@ -41,8 +41,10 @@ import {
   renderDnsClusters,
   huntHeader,
   c,
+  formatBytes,
 } from './hunts.js';
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
+import { hostInventory } from './netmap.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
 
 interface CommonOpts {
@@ -284,6 +286,50 @@ interface HuntOpts {
   by?: string;
 }
 
+interface InventoryOpts {
+  tenant?: string;
+  label?: string;
+  json?: boolean;
+  limit?: string;
+  db?: string;
+}
+
+function fmtSeen(ms: number | null): string {
+  return ms === null ? '-' : new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
+}
+
+function cmdInventory(o: InventoryOpts): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const ds = o.label
+      ? need(getDataset(db, tenant, o.label), `no dataset '${o.label}' for tenant '${tenant}' (see: th list -t ${tenant})`)
+      : need(latestDataset(db, tenant, 'events'), `tenant '${tenant}' has no event datasets - import logs with 'th import-zeek' or 'th import-siem' first`);
+    if (ds.kind !== 'events') throw new Error(`dataset '${ds.label}' is a DNS baseline (kind=dns) - inventory runs on event data`);
+    const rows = hostInventory(db, ds.id);
+    if (o.json) {
+      console.log(JSON.stringify({ dataset: ds.label, rows }, null, 2));
+      return;
+    }
+    huntHeader(db, tenant, ds.id, `host inventory: ${rows.length} hosts`);
+    if (!rows.length) {
+      console.log('no host activity in this dataset');
+      return;
+    }
+    const limit = o.limit ? parseInt(o.limit, 10) : 50;
+    console.log(`${'IP'.padEnd(17)} ${'ROLE'.padEnd(8)} ${'PEERS'.padStart(5)} ${'CONNS'.padStart(6)} ${'BYTES'.padStart(10)}  ${'FIRST SEEN'.padEnd(16)} NAMES`);
+    for (const r of rows.slice(0, limit)) {
+      const roleRaw = r.role.padEnd(8);
+      const role = r.role === 'server' ? c('cyan', roleRaw) : r.role === 'unknown' ? c('gray', roleRaw) : roleRaw;
+      const names = r.names.slice(0, 3).join(', ') + (r.names.length > 3 ? ` (+${r.names.length - 3})` : '');
+      console.log(`${r.ip.padEnd(17)} ${role} ${String(r.peers).padStart(5)} ${String(r.conns).padStart(6)} ${formatBytes(r.bytes).padStart(10)}  ${fmtSeen(r.firstSeenMs).padEnd(16)} ${c('gray', names)}`);
+    }
+    if (rows.length > limit) console.log(c('gray', `... ${rows.length - limit} more hosts (use --limit)`));
+  } finally {
+    db.close();
+  }
+}
+
 async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
   const tenant = need(o.tenant, '--tenant <name> is required');
   const dbPath = resolveDbPath(o.db);
@@ -467,6 +513,16 @@ program
   .option('--by <side>', 'volume: rank by src or dst hosts (default src)')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((name: string, o: HuntOpts) => cmdHunt(name, o));
+
+program
+  .command('inventory')
+  .description('per-host activity rollup with heuristic roles (server/client/unknown) over an events dataset')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--json', 'print rows as JSON to stdout', false)
+  .option('--limit <n>', 'hosts shown in terminal output', '50')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: InventoryOpts) => cmdInventory(o));
 
 program
   .command('import-siem')
