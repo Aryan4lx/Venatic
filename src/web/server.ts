@@ -2,6 +2,7 @@
 // Binds 127.0.0.1 only - this is a workstation tool, not a network service.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { DatabaseSync } from 'node:sqlite';
 import { readFileSync, existsSync } from 'node:fs';
 import { exec } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -13,9 +14,10 @@ import {
   type Dataset,
 } from '../store.js';
 import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters } from '../hunts.js';
-import { scoreHosts } from '../nn.js';
+import { scoreHosts, trainAutoencoder } from '../nn.js';
 import { runEnsemble } from '../ensemble.js';
 import { hostInventory, netEdges, zoneFlows } from '../netmap.js';
+import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset } from '../ingest.js';
 import { resolveDbPath } from '../config.js';
 
 export interface ServeOpts {
@@ -43,6 +45,38 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const buf = Buffer.from(JSON.stringify(body));
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': buf.length });
   res.end(buf);
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+interface ImportBody { kind?: string; path?: string; tenant?: string; label?: string; replace?: boolean }
+
+async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true; label: string; rows: number; summary: string[] }> {
+  if (!b.tenant) throw new Error('tenant is required');
+  if (!b.path) throw new Error('path is required');
+  // Local workstation tool: like the CLI, it reads whatever local path the
+  // operator points it at. Local-only bind + Host guard keep others out.
+  const opts = { target: b.path, tenant: b.tenant, label: b.label, replace: b.replace };
+  const r = b.kind === 'zeek' ? await ingestZeekDataset(db, opts)
+    : b.kind === 'siem' ? await ingestSiemDataset(db, opts)
+    : b.kind === 'dns-csv' ? await ingestCsvDataset(db, opts)
+    : null;
+  if (!r) throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv)`);
+  return { ok: true, label: r.label, rows: r.rows, summary: r.summary };
+}
+
+interface TrainBody { tenant?: string; label?: string; epochs?: number; db?: string }
+
+async function handleMlTrain(db: DatabaseSync, dbOpt: string | undefined, b: TrainBody): Promise<unknown> {
+  if (!b.tenant) throw new Error('tenant is required');
+  const ds = resolveEventsDataset(db, b.tenant, b.label ?? null);
+  const epochs = b.epochs === undefined ? 60 : Number(b.epochs);
+  if (!Number.isInteger(epochs) || epochs < 1 || epochs > 500) throw new Error('epochs must be an integer between 1 and 500');
+  return trainAutoencoder(db, ds.id, resolveDbPath(b.db ?? dbOpt), b.tenant, ds.label, epochs);
 }
 
 function sendFile(res: ServerResponse, path: string, type: string): void {
@@ -150,7 +184,18 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     try {
+      // The POST routes change state, and any web page can fire a cross-site POST
+      // at 127.0.0.1 even without reading the response - reject foreign Host headers.
+      const addr = server.address() as AddressInfo;
+      const host = (req.headers.host ?? '').toLowerCase();
+      if (host !== `127.0.0.1:${addr.port}` && host !== `localhost:${addr.port}`) {
+        return sendJson(res, 403, { error: 'forbidden - the dashboard is local-only' });
+      }
       switch (true) {
+        case req.method === 'POST' && url.pathname === '/api/import':
+          return sendJson(res, 200, await handleImport(db, JSON.parse((await readBody(req)) || '{}') as ImportBody));
+        case req.method === 'POST' && url.pathname === '/api/ml-train':
+          return sendJson(res, 200, await handleMlTrain(db, o.db, JSON.parse((await readBody(req)) || '{}') as TrainBody));
         case url.pathname === '/':
           return sendFile(res, asset('app.html'), 'text/html; charset=utf-8');
         case url.pathname === '/chart.umd.js':

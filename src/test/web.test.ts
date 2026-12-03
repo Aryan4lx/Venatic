@@ -33,6 +33,14 @@ for (let i = 0; i < 45; i++) {
 ew.add({ ts: start, src_ip: '10.0.0.9', dst_ip: '10.0.0.2', dst_port: 22, proto: 'tcp', duration_ms: 7200000, bytes_sent: 1, bytes_recv: 1 });
 ew.flush();
 
+// ml training needs >= 30 hosts with source IPs - dedicated tenant for that test
+const mlEv = createDataset(db, 'ml-gui', 'ml-events', 'events');
+const mlw = new EventWriter(db, mlEv.id);
+for (let i = 0; i < 30; i++) {
+  mlw.add({ ts: start + i * 60000, src_ip: `10.1.0.${i + 1}`, dst_ip: '10.1.9.1', dst_port: 443, proto: 'tcp', duration_ms: 100, bytes_sent: 500, bytes_recv: 5000 });
+}
+mlw.flush();
+
 const server = await startServe({ db: dbPath, port: 0, open: false });
 const base = `http://127.0.0.1:${server.port}`;
 
@@ -51,7 +59,7 @@ test('server serves the dashboard html and chart.js asset', async () => {
 
 test('GET /api/tenants lists tenants', async () => {
   const { body } = await getJson('/api/tenants');
-  assert.deepEqual(body, [{ tenant: 'acme', datasets: 3, hosts: 2 + 2 }]);
+  assert.deepEqual(body, [{ tenant: 'acme', datasets: 3, hosts: 2 + 2 }, { tenant: 'ml-gui', datasets: 1, hosts: 0 }]);
 });
 
 test('GET /api/datasets filters by tenant', async () => {
@@ -151,6 +159,74 @@ test('netmap endpoints error with clean 400s', async () => {
   const r4 = await getJson('/api/netmap?tenant=acme&label=week1'); // dns baseline, not events
   assert.equal(r4.status, 400);
   assert.match(r4.body.error, /kind=dns/);
+});
+
+async function postJson(path: string, body: unknown, host?: string): Promise<{ status: number; body: any }> {
+  const res = await fetch(base + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(host ? { host } : {}) },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+const zeekFixture = join(import.meta.dirname, '..', '..', 'fixtures', 'zeek');
+
+test('POST /api/import ingests a zeek directory', async () => {
+  const { status, body } = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek' });
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.label, 'gui-zeek');
+  assert.ok(body.rows > 0);
+  assert.match(body.summary[0], /imported \d+ events/);
+  const listed = await getJson('/api/datasets?tenant=gui-test');
+  assert.equal(listed.body.length, 1);
+  assert.equal(listed.body[0].label, 'gui-zeek');
+  assert.equal(listed.body[0].kind, 'events');
+});
+
+test('POST /api/import rejects duplicate label without replace', async () => {
+  const { status, body } = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek' });
+  assert.equal(status, 400);
+  assert.match(body.error, /already exists/);
+  const ok = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek', replace: true });
+  assert.equal(ok.status, 200);
+});
+
+test('POST /api/import errors are clean 400s', async () => {
+  const badKind = await postJson('/api/import', { kind: 'tar', path: zeekFixture, tenant: 'gui-test' });
+  assert.equal(badKind.status, 400);
+  assert.match(badKind.body.error, /unknown ingest kind/);
+  const noPath = await postJson('/api/import', { kind: 'zeek', tenant: 'gui-test' });
+  assert.equal(noPath.status, 400);
+  const missing = await postJson('/api/import', { kind: 'zeek', path: join(zeekFixture, 'nope'), tenant: 'gui-test' });
+  assert.equal(missing.status, 400);
+  assert.ok(String(missing.body.error).length > 0);
+});
+
+test('POST /api/ml-train trains on the tenant events dataset', async () => {
+  const { status, body } = await postJson('/api/ml-train', { tenant: 'ml-gui', epochs: 2 });
+  assert.equal(status, 200);
+  assert.equal(body.hosts, 30);
+  assert.equal(body.epochs, 2);
+  assert.equal(typeof body.finalLoss, 'number');
+  const bad = await postJson('/api/ml-train', { tenant: 'gui-test', label: 'missing' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /no dataset 'missing'/);
+});
+
+test('cross-site host header is rejected', async () => {
+  // undici fetch silently drops custom Host headers, so use a raw socket request
+  const { request } = await import('node:http');
+  const status: number = await new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: server.port, method: 'POST', path: '/api/tenants', headers: { host: 'evil.example', 'content-type': 'application/json' } }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    req.on('error', reject);
+    req.end('{}');
+  });
+  assert.equal(status, 403);
 });
 
 test('server closes cleanly', () => {
