@@ -15,6 +15,7 @@ import {
 import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters } from '../hunts.js';
 import { scoreHosts } from '../nn.js';
 import { runEnsemble } from '../ensemble.js';
+import { hostInventory, netEdges, zoneFlows } from '../netmap.js';
 import { resolveDbPath } from '../config.js';
 
 export interface ServeOpts {
@@ -30,7 +31,11 @@ function asset(name: string): string {
   // node_modules for the chart lib since src/web has no copied assets
   const p = join(HERE, name);
   if (existsSync(p)) return p;
-  if (name === 'chart.umd.js') return createRequire(import.meta.url).resolve('chart.js');
+  if (name === 'chart.umd.js') {
+    // dev (tsx/src) fallback: the package main is the CJS build, which crashes in a browser -
+    // serve the real browser UMD from the package dir instead (build copies this same file)
+    return join(dirname(createRequire(import.meta.url).resolve('chart.js')), 'chart.umd.min.js');
+  }
   return p;
 }
 
@@ -86,14 +91,19 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
 
 const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'ensemble'] as const;
 
+function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
+  const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
+  if (!ds) throw new Error(label ? `no dataset '${label}' for tenant '${tenant}'` : `no events dataset for tenant '${tenant}'`);
+  return ds;
+}
+
 async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string, q: URLSearchParams): Promise<unknown> {
   const name = q.get('hunt') ?? '';
   if (!(HUNT_NAMES as readonly string[]).includes(name)) {
     throw new Error(`unknown hunt '${name}' (one of: ${HUNT_NAMES.join(', ')})`);
   }
   const label = q.get('label');
-  const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
-  if (!ds) throw new Error(label ? `no dataset '${label}' for tenant '${tenant}'` : `no events dataset for tenant '${tenant}'`);
+  const ds = resolveEventsDataset(db, tenant, label);
   const num = (k: string): number | undefined => {
     const v = q.get(k);
     if (v === null || v === '') return undefined;
@@ -164,6 +174,18 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
           return sendJson(res, 200, await huntPayload(db, tenant, url.searchParams));
+        }
+        case url.pathname === '/api/inventory': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const ds = resolveEventsDataset(db, tenant, url.searchParams.get('label'));
+          return sendJson(res, 200, hostInventory(db, ds.id));
+        }
+        case url.pathname === '/api/netmap': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const ds = resolveEventsDataset(db, tenant, url.searchParams.get('label'));
+          return sendJson(res, 200, { edges: netEdges(db, ds.id), zoneFlows: zoneFlows(db, ds.id) });
         }
         default:
           return sendJson(res, 404, { error: 'not found' });

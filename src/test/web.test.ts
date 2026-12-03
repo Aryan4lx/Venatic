@@ -111,6 +111,45 @@ test('GET /api/hunt runs each hunt and resolves latest events dataset', async ()
   assert.match(bad.body.error, /unknown hunt/);
 });
 
+test('GET /api/inventory returns host rollup for latest events dataset', async () => {
+  const { status, body } = await getJson('/api/inventory?tenant=acme');
+  assert.equal(status, 200);
+  assert.ok(Array.isArray(body), 'bare HostRow[] array');
+  assert.equal(body.length, 4);
+  const busy = body.find((h: any) => h.ip === '10.0.0.5');
+  assert.equal(busy.conns, 45);
+  assert.equal(busy.role, 'client'); // received :443 from 1 peer - fan-in rule keeps it a client
+  const quiet = body.find((h: any) => h.ip === '10.0.0.9');
+  assert.equal(quiet.role, 'unknown'); // single event
+  assert.ok(busy.names === undefined || Array.isArray(busy.names));
+});
+
+test('GET /api/netmap returns edges and zone flows', async () => {
+  const { status, body } = await getJson('/api/netmap?tenant=acme');
+  assert.equal(status, 200);
+  assert.equal(body.edges.length, 2);
+  const top = body.edges[0]; // biggest edge first
+  assert.equal(top.src_ip, '10.0.0.5');
+  assert.equal(top.dst_ip, '203.0.113.66');
+  assert.deepEqual(top.ports, [443]);
+  assert.equal(top.conns, 45);
+  assert.deepEqual(body.zoneFlows, []); // zeek fixture carries no interfaces
+  const labeled = await getJson('/api/netmap?tenant=acme&label=zeek-test');
+  assert.equal(labeled.status, 200);
+});
+
+test('netmap endpoints error with clean 400s', async () => {
+  const r1 = await getJson('/api/inventory?tenant=nope');
+  assert.equal(r1.status, 400);
+  assert.match(r1.body.error, /no events dataset/);
+  const r2 = await getJson('/api/netmap');
+  assert.equal(r2.status, 400);
+  assert.match(r2.body.error, /tenant is required/);
+  const r3 = await getJson('/api/netmap?tenant=acme&label=missing');
+  assert.equal(r3.status, 400);
+  assert.match(r3.body.error, /no dataset 'missing'/);
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);

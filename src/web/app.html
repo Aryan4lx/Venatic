@@ -76,8 +76,11 @@
 
   <div class="toolbar" style="margin-top:28px">
     <span class="hint">events dataset</span> <select id="huntDs"></select>
+    <button id="runNet">Network map</button>
+    <span class="hint">hosts, edges and firewall zones for this dataset</span>
   </div>
   <div id="huntOut"></div>
+  <div id="netOut"></div>
 </main>
 
 <script>
@@ -87,6 +90,10 @@ const state = { tenant: null, datasets: [] };
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+// innerHTML assignment without script execution - all dynamic values are esc()'d upstream
+function setHtml(el, html) {
+  el.replaceChildren(...new DOMParser().parseFromString(html, 'text/html').body.childNodes);
 }
 async function api(path, params = {}) {
   const qs = new URLSearchParams({ tenant: state.tenant, ...params }).toString();
@@ -120,7 +127,7 @@ function scoreBar(v) {
 }
 function dsMeta(d) { return `${esc(d.label)} (${d.row_count.toLocaleString()} rows, imported ${age(d.imported_at)})`; }
 function fillSelect(sel, items, pick) {
-  sel.innerHTML = '';
+  setHtml(sel, '');
   for (const d of items) {
     const o = document.createElement('option');
     o.value = d.label;
@@ -131,14 +138,14 @@ function fillSelect(sel, items, pick) {
   if (pick !== undefined && items.length) sel.value = pick(items);
 }
 function showError(container, err) {
-  container.innerHTML = `<div class="error">${esc(err.message || err)}</div>`;
+  setHtml(container, `<div class="error">${esc(err.message || err)}</div>`);
 }
 
 // ---------- tenants + datasets ----------
 async function loadTenants() {
   const tenants = await (await fetch('/api/tenants')).json();
   const sel = $('tenant');
-  sel.innerHTML = tenants.map((t) => `<option>${esc(t.tenant)}</option>`).join('');
+  setHtml(sel, tenants.map((t) => `<option>${esc(t.tenant)}</option>`).join(''));
   const last = localStorage.getItem('tenant');
   if (last && tenants.some((t) => t.tenant === last)) sel.value = last;
   if (tenants.length === 0) {
@@ -196,7 +203,7 @@ async function runDiff() {
         ${d.removed.map((r) => `<tr><td>${esc(r.hostname)}</td><td class="num">${r.count ?? '-'}</td></tr>`).join('')}</table></details>`;
     }
     if (!c.added && !c.removed && !c.changed) html += '<div class="empty">identical baselines - nothing to hunt here</div>';
-    out.innerHTML = html;
+    setHtml(out, html);
   } catch (err) { showError(out, err); }
 }
 
@@ -343,24 +350,186 @@ async function runAll() {
     const results = names.map((_, i) => get(i));
     const meta = (results.find((r) => r) ?? { dataset: null }).dataset;
     const mlError = settled[6].status === 'rejected' ? settled[6].reason?.message : null;
-    out.innerHTML = `
+    setHtml(out, `
       <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
-      ${renderEnsemble(results[7])}
+      ${results[7] ? renderEnsemble(results[7].findings) : ''}
       ${renderBeaconing(results[0].findings)}
       ${renderFftBeacons(results[1].findings)}
       ${renderLongConns(results[2].findings)}
       ${renderVolume(results[3].findings)}
       ${renderDnsTunnel(results[4].findings)}
-      ${renderDnsClusters(results[5])}
+      ${renderDnsClusters(results[5].findings)}
       ${results[6] ? renderMl(results[6].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
-      ${!results.some((r, i) => i !== 7 && r && ((r.findings?.length ?? 0) || (r.clusters?.length ?? 0) || (r.rows?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`;
+      ${!results.some((r, i) => i !== 7 && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3].findings);
     mountClusterChart();
   } catch (err) { showError(out, err); }
 }
 
+// ---------- network map ----------
+let netSimRun = 0;
+function fmtStamp(ms) {
+  return ms == null ? '-' : new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
+}
+
+function roleColor(role) {
+  return role === 'server' ? '#58a6ff' : role === 'unknown' ? '#8b949e' : '#3fb950';
+}
+
+function renderNetGraph(edges) {
+  if (!edges.length) return '<h2>Network graph</h2><div class="empty">no host-to-host traffic in this dataset</div>';
+  return `<h2>Network graph</h2>
+    <div class="hint">drag nodes to rearrange; line width = bytes; blue = server, green = client, gray = unknown</div>
+    <svg id="netSvg" width="100%" height="460" viewBox="0 0 1000 460" preserveAspectRatio="xMidYMid meet"
+      style="background:var(--panel);border:1px solid var(--border);border-radius:6px;touch-action:none"></svg>`;
+}
+
+function renderInventory(rows) {
+  if (!rows.length) return '';
+  const shown = rows.slice(0, 25);
+  return `<h2>Host inventory (${rows.length})</h2>${rows.length > shown.length ? `<span class="hint">showing top ${shown.length} of ${rows.length} by bytes</span>` : ''}
+    <table><tr><th>ip</th><th>role</th><th class="num">peers</th><th class="num">conns</th><th class="num">bytes</th><th>first seen</th><th>names</th></tr>
+    ${shown.map((r) => `<tr><td>${esc(r.ip)}</td><td style="color:${roleColor(r.role)}">${esc(r.role)}</td>
+      <td class="num">${r.peers}</td><td class="num">${r.conns}</td><td class="num">${fmtBytes(r.bytes)}</td>
+      <td>${fmtStamp(r.firstSeenMs)}</td><td class="hint">${esc(r.names.slice(0, 3).join(', '))}</td></tr>`).join('')}</table>`;
+}
+
+function renderZoneFlows(flows) {
+  if (!flows.length) return '<h2>Zone flows</h2><div class="empty">none in this dataset - source has no interface data (FortiGate SIEM imports carry zones; Zeek logs do not)</div>';
+  const max = Math.max(...flows.map((f) => f.bytes), 1);
+  return `<h2>Zone flows</h2>
+    <table><tr><th>zone pair</th><th style="width:220px">bytes</th><th class="num">flows</th><th class="num">conns</th></tr>
+    ${flows.map((f) => `<tr><td>${esc(f.src_zone)} &rarr; ${esc(f.dst_zone)}</td>
+      <td><span class="bar md"><i style="width:${Math.max(2, Math.round((f.bytes / max) * 100))}%"></i></span> ${fmtBytes(f.bytes)}</td>
+      <td class="num">${f.flows}</td><td class="num">${f.conns}</td></tr>`).join('')}</table>
+    <div class="hint">flows = distinct host pairs; zones come from firewall interfaces, never guessed</div>`;
+}
+
+function mountNetGraph(edges, inventory) {
+  const svg = $('netSvg');
+  if (!svg || !edges.length) return;
+  // a new mount cancels the previous simulation loop - stacked rAF loops never let the DOM settle
+  const run = ++netSimRun;
+  const W = 1000, H = 460;
+  const role = {};
+  for (const r of inventory) role[r.ip] = r.role;
+  const nodes = [];
+  const idx = {};
+  for (const e of edges) {
+    for (const ip of [e.src_ip, e.dst_ip]) {
+      if (!(ip in idx)) { idx[ip] = nodes.length; nodes.push({ ip, x: 0, y: 0, vx: 0, vy: 0, fixed: false, fx: 0, fy: 0 }); }
+    }
+  }
+  nodes.forEach((n, i) => {
+    const a = (2 * Math.PI * i) / nodes.length;
+    n.x = W / 2 + (Math.cos(a) * 180) + ((i % 7) - 3) * 14;
+    n.y = H / 2 + (Math.sin(a) * 140) + (((i * 13) % 11) - 5) * 7;
+  });
+  const maxBytes = Math.max(...edges.map((e) => e.bytes), 1);
+  const links = edges.map((e) => ({ s: idx[e.src_ip], t: idx[e.dst_ip], bytes: e.bytes, label: e.ports.join(',') }));
+
+  const svgPoint = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    return { x: ((ev.clientX - rect.left) * W) / rect.width, y: ((ev.clientY - rect.top) * H) / rect.height };
+  };
+  const hit = (p) => {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const dx = nodes[i].x - p.x, dy = nodes[i].y - p.y;
+      if (dx * dx + dy * dy < 144) return i;
+    }
+    return -1;
+  };
+  let drag = -1;
+  let raf = 0;
+  svg.onpointerdown = (ev) => {
+    const i = hit(svgPoint(ev));
+    if (i >= 0) {
+      drag = i; nodes[i].fixed = true; nodes[i].fx = nodes[i].x; nodes[i].fy = nodes[i].y;
+      tick = 0;
+      // the settle budget kills the rAF chain; a drag must restart it or later drags do nothing
+      if (!raf) raf = requestAnimationFrame(step);
+      try { svg.setPointerCapture(ev.pointerId); } catch { /* synthetic events carry no active pointer */ }
+      ev.preventDefault();
+    }
+  };
+  svg.onpointermove = (ev) => {
+    if (drag < 0) return;
+    const p = svgPoint(ev);
+    nodes[drag].fx = Math.max(14, Math.min(W - 14, p.x));
+    nodes[drag].fy = Math.max(14, Math.min(H - 14, p.y));
+  };
+  const release = () => { if (drag >= 0) { nodes[drag].fixed = false; drag = -1; } };
+  svg.onpointerup = release;
+  svg.onpointercancel = release;
+
+  function draw() {
+    // SVG markup must be parsed in the SVG namespace - HTML parsing yields non-rendering HTMLUnknownElements
+    const doc = new DOMParser().parseFromString(
+      `<svg xmlns="http://www.w3.org/2000/svg">${
+        links.map((l) => {
+          const a = nodes[l.s], b = nodes[l.t];
+          const w = 1 + Math.round(4 * Math.sqrt(l.bytes / maxBytes));
+          return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="#30363d" stroke-width="${w}"><title>${esc(a.ip)} → ${esc(b.ip)} : ${esc(l.label)}</title></line>`;
+        }).join('') +
+        nodes.map((n) => `<circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="7" fill="${roleColor(role[n.ip])}" stroke="#0d1117" stroke-width="1.5" style="cursor:grab"><title>${esc(n.ip)} (${esc(role[n.ip] ?? 'unknown')})</title></circle>` +
+          `<text x="${Math.min(n.x + 10, W - 84).toFixed(1)}" y="${(n.y + 4).toFixed(1)}" fill="#8b949e" font-size="11" style="pointer-events:none">${esc(n.ip)}</text>`).join('')
+      }</svg>`,
+      'image/svg+xml');
+    svg.replaceChildren(...Array.from(doc.documentElement.childNodes));
+  }
+
+  let tick = 0;
+  function step() {
+    // repulsion + springs + gravity, damped; stops after a settle budget
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i], b = nodes[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d2 = Math.max(dx * dx + dy * dy, 400);
+        const d = Math.sqrt(d2);
+        const f = 30000 / d2;
+        const fx = (dx / d) * f, fy = (dy / d) * f;
+        a.vx -= fx; a.vy -= fy; b.vx += fx; b.vy += fy;
+      }
+    }
+    for (const l of links) {
+      const a = nodes[l.s], b = nodes[l.t];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
+      const f = (d - 100) * 0.03;
+      const fx = (dx / d) * f, fy = (dy / d) * f;
+      a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
+    }
+    for (const n of nodes) {
+      if (n.fixed) { n.x = n.fx; n.y = n.fy; n.vx = 0; n.vy = 0; continue; }
+      n.vx += (W / 2 - n.x) * 0.0018;
+      n.vy += (H / 2 - n.y) * 0.0018;
+      n.vx *= 0.85; n.vy *= 0.85;
+      n.x = Math.max(14, Math.min(W - 14, n.x + n.vx));
+      n.y = Math.max(14, Math.min(H - 14, n.y + n.vy));
+    }
+    draw();
+    if (++tick < 400 && run === netSimRun) raf = requestAnimationFrame(step);
+    else raf = 0;
+  }
+  step();
+}
+
+async function runNet() {
+  const out = $('netOut');
+  const label = $('huntDs').value;
+  if (!label) return;
+  out.textContent = 'mapping...';
+  try {
+    const [inv, net] = await Promise.all([api('/api/inventory', { label }), api('/api/netmap', { label })]);
+    setHtml(out, renderNetGraph(net.edges) + renderInventory(inv) + renderZoneFlows(net.zoneFlows));
+    mountNetGraph(net.edges, inv);
+  } catch (err) { showError(out, err); }
+}
+
 $('runDiff').onclick = runDiff;
 $('runAll').onclick = runAll;
+$('runNet').onclick = runNet;
 loadTenants().catch((err) => showError(document.querySelector('main'), err));
 </script>
 </body>
