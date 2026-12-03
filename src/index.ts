@@ -25,7 +25,7 @@ import { renderDiffTerminal } from './report.js';
 import { readZeek } from './zeek.js';
 import { readSiem } from './siem.js';
 import { startServe } from './web/server.js';
-import { EventWriter, type Row } from './store.js';
+import { EventWriter } from './store.js';
 import {
   huntBeaconing,
   renderBeaconing,
@@ -39,6 +39,8 @@ import {
   renderFftBeacons,
   huntDnsClusters,
   renderDnsClusters,
+  huntLateral,
+  renderLateral,
   huntHeader,
   c,
   formatBytes,
@@ -379,6 +381,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       case 'ml-anomaly':
         renderMl(await scoreHosts(db, ds.id, dbPath, tenant, limit), opts);
         break;
+      case 'lateral':
+        renderLateral(huntLateral(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
+        break;
       case 'ensemble': {
         const { rows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
         if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, rows, notes }, null, 2));
@@ -500,8 +505,8 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, ensemble)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'ensemble']))
+  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, ensemble)')
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--json', 'print findings as JSON to stdout', false)

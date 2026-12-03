@@ -2,6 +2,7 @@ import { styleText } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Row } from './store.js';
 import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures } from './ml.js';
+import { hostRoles } from './netmap.js';
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR;
 export const c = (color: 'green' | 'red' | 'yellow' | 'gray' | 'cyan', s: string): string => (useColor ? styleText(color, s) : s);
@@ -428,6 +429,85 @@ export function renderDnsClusters(r: DnsClusterResult, o: HuntOpts): void {
   if (r.outliers.length) {
     console.log(`\ntop lone outliers (noise) - each stands alone in feature space:`);
     for (const x of r.outliers) console.log(`  ${x.qname}  ${c('gray', `(entropy ${x.entropy.toFixed(2)}, rarity ${(x.rarity * 100).toFixed(0)}%)`)}`);
+  }
+}
+
+// ---------- lateral movement ----------
+
+export interface LateralFinding {
+  src_ip: string;
+  dst_ip: string;
+  dst_port: number | null;
+  conns: number;
+  bytes: number;
+  firstSeenMs: number | null;
+  crossSubnet: boolean;
+  score: number;
+}
+
+const LATERAL_PORTS: ReadonlySet<number> = new Set([135, 445, 3389, 5985, 5986]);
+
+function ipv4Prefix(ip: string): string | null {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return null;
+  return ip.split('.').slice(0, 3).join('.');
+}
+
+/** Workstation-to-workstation spread candidates: directed edges where neither endpoint is a server-role host. */
+export function huntLateral(db: DatabaseSync, datasetId: number, opts: { limit?: number; minConns?: number } = {}): LateralFinding[] {
+  const limit = opts.limit ?? 25;
+  const minConns = opts.minConns ?? 3;
+  const roles = hostRoles(db, datasetId);
+  const win = db.prepare('SELECT MIN(ts) AS lo, MAX(ts) AS hi FROM events WHERE dataset_id = ?').get(datasetId) as Row;
+  const lo = win.lo === null ? null : Number(win.lo);
+  const hi = win.hi === null ? null : Number(win.hi);
+  const lateFrom = lo !== null && hi !== null ? lo + 0.75 * (hi - lo) : null;
+  const edges = db
+    .prepare(
+      `SELECT src_ip, dst_ip, dst_port, COUNT(*) AS conns, SUM(COALESCE(bytes_sent,0)+COALESCE(bytes_recv,0)) AS bytes, MIN(ts) AS first
+       FROM events
+       WHERE dataset_id = ? AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND src_ip <> dst_ip
+       GROUP BY src_ip, dst_ip, dst_port`,
+    )
+    .all(datasetId) as Row[];
+  const findings: LateralFinding[] = [];
+  for (const e of edges) {
+    if (Number(e.conns) < minConns) continue;
+    const src = String(e.src_ip);
+    const dst = String(e.dst_ip);
+    if (roles.get(src) === 'server' || roles.get(dst) === 'server') continue;
+    const srcRole = roles.get(src) ?? 'unknown';
+    const dstRole = roles.get(dst) ?? 'unknown';
+    const port = e.dst_port === null ? null : Number(e.dst_port);
+    const pre = ipv4Prefix(src);
+    const post = ipv4Prefix(dst);
+    const crossSubnet = pre !== null && post !== null && pre !== post;
+    let score = srcRole === 'client' && dstRole === 'client' ? 40 : 25;
+    if (port !== null && LATERAL_PORTS.has(port)) score += 15;
+    if (crossSubnet) score += 15;
+    if (lateFrom !== null && e.first !== null && Number(e.first) >= lateFrom) score += 10;
+    findings.push({
+      src_ip: src,
+      dst_ip: dst,
+      dst_port: port,
+      conns: Number(e.conns),
+      bytes: Number(e.bytes),
+      firstSeenMs: e.first === null ? null : Number(e.first),
+      crossSubnet,
+      score: Math.min(100, score),
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.conns - a.conns);
+  return findings.slice(0, limit);
+}
+
+export function renderLateral(findings: LateralFinding[], o: { json?: boolean }): void {
+  if (o.json) return void console.log(JSON.stringify(findings, null, 2));
+  if (!findings.length) return void console.log('no lateral-movement candidates');
+  for (const f of findings) {
+    const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
+    console.log(`${sev}  ${f.src_ip} -> ${f.dst_ip}${f.dst_port ? `:${f.dst_port}` : ''}`);
+    const seen = f.firstSeenMs !== null ? new Date(f.firstSeenMs).toISOString().replace('T', ' ').slice(0, 16) : '-';
+    console.log(`    ${c('gray', `${f.conns} conns, ${formatBytes(f.bytes)}${f.crossSubnet ? ', cross-subnet' : ''}, first seen ${seen}`)}`);
   }
 }
 

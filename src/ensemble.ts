@@ -1,7 +1,7 @@
 // Ensemble hunt: run every detector, merge into one ranked triage queue.
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters } from './hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral } from './hunts.js';
 import { scoreHosts } from './nn.js';
 
 export interface EnsembleRow {
@@ -47,6 +47,9 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const d of huntDnsTunnel(db, datasetId, { limit: 15 })) {
     rows.push({ hunt: 'dnstunnel', subject: d.base, score: d.score, detail: `${d.uniqueQnames} unique names, entropy ${d.avgEntropy.toFixed(2)}` });
+  }
+  for (const f of huntLateral(db, datasetId, { limit: 15 })) {
+    rows.push({ hunt: 'lateral', subject: pair(f.src_ip, f.dst_ip, f.dst_port), score: f.score, detail: `${f.conns} conns${f.crossSubnet ? ', cross-subnet' : ''} between non-server hosts` });
   }
   for (const c of huntDnsClusters(db, datasetId, { limit: 5 }).clusters) {
     if (c.weirdness < 1.0) continue;
