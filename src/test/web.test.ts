@@ -229,6 +229,12 @@ test('cross-site host header is rejected', async () => {
   assert.equal(status, 403);
 });
 
+test('GET /api/hunt supports the lateral hunt', async () => {
+  const { status, body } = await getJson('/api/hunt?tenant=acme&hunt=lateral');
+  assert.equal(status, 200);
+  assert.ok(Array.isArray(body.findings));
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);

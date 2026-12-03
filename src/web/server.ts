@@ -13,7 +13,7 @@ import {
   iterAdded, iterRemoved, iterChanged,
   type Dataset,
 } from '../store.js';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters } from '../hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral } from '../hunts.js';
 import { scoreHosts, trainAutoencoder } from '../nn.js';
 import { runEnsemble } from '../ensemble.js';
 import { hostInventory, netEdges, zoneFlows } from '../netmap.js';
@@ -123,7 +123,7 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
   };
 }
 
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'ensemble'] as const;
+const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'ml-anomaly', 'ensemble'] as const;
 
 function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
@@ -166,6 +166,9 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
       break;
     case 'dns-clusters':
       findings = huntDnsClusters(db, ds.id, { limit: num('limit') });
+      break;
+    case 'lateral':
+      findings = huntLateral(db, ds.id, { minConns: num('min-conns'), limit: num('limit') });
       break;
     case 'dnstunnel':
       findings = huntDnsTunnel(db, ds.id, { minConns: num('min-conns'), limit: num('limit') });
