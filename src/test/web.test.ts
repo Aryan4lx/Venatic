@@ -213,6 +213,9 @@ test('POST /api/ml-train trains on the tenant events dataset', async () => {
   const bad = await postJson('/api/ml-train', { tenant: 'gui-test', label: 'missing' });
   assert.equal(bad.status, 400);
   assert.match(bad.body.error, /no dataset 'missing'/);
+  const coerced = await postJson('/api/ml-train', { tenant: 'ml-gui', epochs: '40' });
+  assert.equal(coerced.status, 400);
+  assert.match(coerced.body.error, /epochs must be an integer/);
 });
 
 test('cross-site host header is rejected', async () => {

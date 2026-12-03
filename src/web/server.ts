@@ -69,14 +69,14 @@ async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true
   return { ok: true, label: r.label, rows: r.rows, summary: r.summary };
 }
 
-interface TrainBody { tenant?: string; label?: string; epochs?: number; db?: string }
+interface TrainBody { tenant?: string; label?: string; epochs?: number }
 
 async function handleMlTrain(db: DatabaseSync, dbOpt: string | undefined, b: TrainBody): Promise<unknown> {
   if (!b.tenant) throw new Error('tenant is required');
   const ds = resolveEventsDataset(db, b.tenant, b.label ?? null);
-  const epochs = b.epochs === undefined ? 60 : Number(b.epochs);
-  if (!Number.isInteger(epochs) || epochs < 1 || epochs > 500) throw new Error('epochs must be an integer between 1 and 500');
-  return trainAutoencoder(db, ds.id, resolveDbPath(b.db ?? dbOpt), b.tenant, ds.label, epochs);
+  const epochs = b.epochs === undefined ? 60 : b.epochs;
+  if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 500) throw new Error('epochs must be an integer between 1 and 500');
+  return trainAutoencoder(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
 }
 
 function sendFile(res: ServerResponse, path: string, type: string): void {
@@ -191,14 +191,15 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
       // at 127.0.0.1 even without reading the response - reject foreign Host headers.
       const addr = server.address() as AddressInfo;
       const host = (req.headers.host ?? '').toLowerCase();
-      if (host !== `127.0.0.1:${addr.port}` && host !== `localhost:${addr.port}`) {
+      // Browsers omit a default :80 from Host - accept the bare names on port 80.
+      if (host !== `127.0.0.1:${addr.port}` && host !== `localhost:${addr.port}` && !(addr.port === 80 && (host === '127.0.0.1' || host === 'localhost'))) {
         return sendJson(res, 403, { error: 'forbidden - the dashboard is local-only' });
       }
       switch (true) {
         case req.method === 'POST' && url.pathname === '/api/import':
-          return sendJson(res, 200, await handleImport(db, JSON.parse((await readBody(req)) || '{}') as ImportBody));
+          return sendJson(res, 200, await handleImport(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportBody));
         case req.method === 'POST' && url.pathname === '/api/ml-train':
-          return sendJson(res, 200, await handleMlTrain(db, o.db, JSON.parse((await readBody(req)) || '{}') as TrainBody));
+          return sendJson(res, 200, await handleMlTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody));
         case url.pathname === '/':
           return sendFile(res, asset('app.html'), 'text/html; charset=utf-8');
         case url.pathname === '/chart.umd.js':
