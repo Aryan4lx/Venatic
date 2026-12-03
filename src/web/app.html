@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>venatic - threat hunting</title>
+<link rel="icon" href="data:,">
 <script src="/chart.umd.js"></script>
 <style>
   :root {
@@ -38,7 +39,7 @@
   th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .bar { position: relative; background: #21262d; border-radius: 3px; height: 14px; width: 130px; overflow: hidden; }
+  .bar { position: relative; display: inline-block; vertical-align: middle; background: #21262d; border-radius: 3px; height: 14px; width: 130px; overflow: hidden; }
   .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
   .bar.hi i { background: var(--red); } .bar.md i { background: var(--yellow); } .bar.lo i { background: #2ea04366; }
   .up { color: var(--red); } .down { color: var(--green); }
@@ -49,6 +50,31 @@
   summary { cursor: pointer; color: var(--muted); }
   #volumeChart { max-height: 320px; margin: 10px 0; }
   .hint { color: var(--muted); font-size: 12px; }
+  .tabbar { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); background: var(--panel); }
+  .tab { background: none; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--muted); padding: 7px 14px; }
+  .tab:hover { color: var(--fg); }
+  .tab.active { color: var(--accent); border-color: var(--border); background: var(--bg); margin-bottom: -1px; }
+  [hidden] { display: none !important; }
+  .scopebar { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+  .lbl { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .help {
+    display: inline-flex; width: 17px; height: 17px; flex: none; align-items: center; justify-content: center;
+    border: 1px solid var(--border); border-radius: 50%; color: var(--muted); font-size: 11px;
+    cursor: help; user-select: none; vertical-align: middle;
+  }
+  .help:hover, .help:focus { color: var(--accent); border-color: var(--accent); }
+  .form { display: grid; grid-template-columns: 150px minmax(0, 480px); gap: 10px 12px; align-items: center; margin: 12px 0; }
+  .form > label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .form > div { display: flex; align-items: center; gap: 8px; }
+  .form input[type="text"], .form input[type="number"] { flex: 1; width: auto; }
+  .form input[type="checkbox"] { flex: none; }
+  input[type="text"], input[type="number"] {
+    background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; font: inherit; width: 100%;
+  }
+  input[type="checkbox"] { accent-color: #1f6feb; }
+  input:focus { outline: 1px solid var(--accent); }
+  .ok { color: var(--green); padding: 8px 0; }
 </style>
 </head>
 <body>
@@ -58,29 +84,97 @@
   <div style="margin-left:auto; display:flex; gap:8px; align-items:center">
     <span class="sub">tenant</span>
     <select id="tenant"></select>
+    <span class="help" tabindex="0" title="A customer or environment - all imports, hunts and ML models are scoped to one tenant.">?</span>
   </div>
 </header>
+<nav class="tabbar" aria-label="dashboard sections">
+  <button class="tab active" data-tab="hunts" aria-selected="true">Hunts</button>
+  <button class="tab" data-tab="diff" aria-selected="false">DNS baseline</button>
+  <button class="tab" data-tab="net" aria-selected="false">Network</button>
+  <button class="tab" data-tab="data" aria-selected="false">Data &amp; models</button>
+</nav>
 <main>
-  <div class="toolbar">
-    <button class="primary" id="runAll">Run all hunts</button>
-    <span class="hint">runs beaconing, long connections, volume and DNS tunneling on the selected events dataset</span>
+  <div class="scopebar" id="scopebar">
+    <span class="lbl">events dataset</span>
+    <select id="huntDs"></select>
+    <span class="help" tabindex="0" title="The imported Zeek/SIEM traffic to hunt on - the newest dataset is preselected.">?</span>
   </div>
 
-  <h2>DNS baseline diff</h2>
-  <div class="toolbar">
-    <span class="hint">baseline</span> <select id="diffFrom"></select>
-    <span class="hint">&rarr; incoming</span> <select id="diffTo"></select>
-    <button id="runDiff" class="primary">Diff</button>
-  </div>
-  <div id="diffOut"></div>
+  <section id="tab-hunts" class="tabpane">
+    <div class="toolbar">
+      <button class="primary" id="runAll">Run all hunts</button>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, ML outliers - and ranks everything into one triage queue.">?</span>
+    </div>
+    <div id="huntOut"></div>
+  </section>
 
-  <div class="toolbar" style="margin-top:28px">
-    <span class="hint">events dataset</span> <select id="huntDs"></select>
-    <button id="runNet">Network map</button>
-    <span class="hint">hosts, edges and firewall zones for this dataset</span>
-  </div>
-  <div id="huntOut"></div>
-  <div id="netOut"></div>
+  <section id="tab-diff" class="tabpane" hidden>
+    <div class="toolbar">
+      <span class="lbl">baseline</span>
+      <select id="diffFrom"></select>
+      <span class="help" tabindex="0" title="The known-good DNS name set - defaults to the oldest dataset.">?</span>
+      <span class="lbl">&rarr; incoming</span>
+      <select id="diffTo"></select>
+      <span class="help" tabindex="0" title="The dataset to compare against the baseline - defaults to the newest.">?</span>
+      <button id="runDiff" class="primary">Diff</button>
+      <span class="help" tabindex="0" title="Compares DNS name sets and flags new, removed and changed hostnames.">?</span>
+    </div>
+    <div id="diffOut"></div>
+  </section>
+
+  <section id="tab-net" class="tabpane" hidden>
+    <div class="toolbar">
+      <button id="runNet" class="primary">Network map</button>
+      <span class="help" tabindex="0" title="Hosts with roles, a who-talked-to-whom graph and firewall zone flows for the selected events dataset.">?</span>
+    </div>
+    <div id="netOut"></div>
+  </section>
+
+  <section id="tab-data" class="tabpane" hidden>
+    <h2>Import data</h2>
+    <form id="ingestForm" class="form">
+      <label for="ingTenant">tenant</label>
+      <div><input id="ingTenant" list="tenantOpts" autocomplete="off" required>
+        <span class="help" tabindex="0" title="A customer or environment name. Type a new name to create a tenant on first import.">?</span>
+        <datalist id="tenantOpts"></datalist></div>
+      <label for="ingKind">source type</label>
+      <div><select id="ingKind">
+        <option value="zeek">Zeek logs (folder of conn.log / dns.log / ...)</option>
+        <option value="siem">SIEM export (FortiGate KV or IIS W3C)</option>
+        <option value="dns-csv">DNS baseline CSV (hostname,count)</option>
+      </select>
+        <span class="help" tabindex="0" title="What you are feeding in: a Zeek log folder, a SIEM/firewall export, or a DNS baseline CSV.">?</span></div>
+      <label for="ingPath">path</label>
+      <div><input id="ingPath" type="text" required placeholder="C:\logs\zeek">
+        <span class="help" tabindex="0" title="A folder or file on the machine running venatic serve - the dashboard reads it directly, nothing is uploaded.">?</span></div>
+      <label for="ingLabel">label</label>
+      <div><input id="ingLabel" type="text" placeholder="optional - defaults to the folder/file name">
+        <span class="help" tabindex="0" title="Display name for the imported dataset.">?</span></div>
+      <label for="ingReplace">replace</label>
+      <div><input id="ingReplace" type="checkbox"> <span class="hint">re-import over an existing label</span>
+        <span class="help" tabindex="0" title="Deletes the dataset stored under this label and replaces it. Off = a duplicate label errors instead.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Import</button></div>
+    </form>
+    <div id="ingestOut"></div>
+
+    <h2>Train the ML model</h2>
+    <form id="trainForm" class="form">
+      <label for="trainDs">events dataset</label>
+      <div><select id="trainDs"></select>
+        <span class="help" tabindex="0" title="The model learns what normal looks like across this tenant's hosts.">?</span></div>
+      <label for="trainEpochs">epochs</label>
+      <div><input id="trainEpochs" type="number" value="60" min="1" max="500">
+        <span class="help" tabindex="0" title="Training passes over the host profiles - 60 is plenty; more is slower, not better.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Train</button>
+        <span class="help" tabindex="0" title="Needs at least 30 hosts with traffic. Once trained, the population-outliers hunt runs for this tenant.">?</span></div>
+    </form>
+    <div id="trainOut"></div>
+
+    <h2>Stored datasets</h2>
+    <div id="dsListOut"></div>
+  </section>
 </main>
 
 <script>
@@ -101,6 +195,22 @@ async function api(path, params = {}) {
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || res.statusText);
   return body;
+}
+async function apiPost(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const b = await res.json();
+  if (!res.ok) throw new Error(b.error || res.statusText);
+  return b;
+}
+
+// ---------- tabs ----------
+function showTab(name) {
+  for (const b of document.querySelectorAll('.tab')) {
+    b.classList.toggle('active', b.dataset.tab === name);
+    b.setAttribute('aria-selected', String(b.dataset.tab === name));
+  }
+  for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
+  $('scopebar').hidden = name === 'diff' || name === 'data';
 }
 function fmtBytes(n) {
   if (n === null || n === undefined) return '-';
@@ -146,10 +256,13 @@ async function loadTenants() {
   const tenants = await (await fetch('/api/tenants')).json();
   const sel = $('tenant');
   setHtml(sel, tenants.map((t) => `<option>${esc(t.tenant)}</option>`).join(''));
+  setHtml($('tenantOpts'), tenants.map((t) => `<option value="${esc(t.tenant)}">`).join(''));
   const last = localStorage.getItem('tenant');
   if (last && tenants.some((t) => t.tenant === last)) sel.value = last;
   if (tenants.length === 0) {
-    document.querySelector('main').innerHTML = '<div class="empty">No data yet. Import something first:<br><code>venatic import week.csv -t acme</code> or <code>venatic import-zeek C:\\zeek\\logs -t acme</code></div>';
+    showTab('data');
+    $('scopebar').hidden = true;
+    setHtml($('ingestOut'), '<div class="empty">no tenants yet - type a tenant name above and import your first dataset</div>');
     return;
   }
   sel.onchange = () => { localStorage.setItem('tenant', sel.value); loadDatasets(); };
@@ -165,8 +278,20 @@ async function loadDatasets() {
   fillSelect($('diffFrom'), dns, (a) => a[a.length - 1].label);
   fillSelect($('diffTo'), dns, (a) => a[0].label);
   fillSelect($('huntDs'), events, (a) => a[0].label);
-  if (!dns.length) $('diffOut').innerHTML = '<div class="empty">no DNS datasets for this tenant yet</div>';
-  if (!events.length) $('huntOut').innerHTML = '<div class="empty">no events datasets (import Zeek logs or SIEM exports)</div>';
+  fillSelect($('trainDs'), events, (a) => a[0].label);
+  $('trainForm').querySelector('button').disabled = !events.length;
+  if (!dns.length) $('diffOut').innerHTML = '<div class="empty">no DNS datasets for this tenant yet - import a DNS baseline CSV on the Data tab</div>';
+  if (!events.length) $('huntOut').innerHTML = '<div class="empty">no events datasets yet - import Zeek logs or a SIEM export on the Data tab</div>';
+  renderDsList(state.datasets);
+}
+
+function renderDsList(dss) {
+  if (!dss.length) {
+    setHtml($('dsListOut'), '<div class="empty">nothing imported for this tenant yet</div>');
+    return;
+  }
+  setHtml($('dsListOut'), `<table><tr><th>label</th><th>kind</th><th class="num">rows</th><th>imported</th></tr>
+    ${dss.map((d) => `<tr><td><b>${esc(d.label)}</b></td><td>${esc(d.kind)}</td><td class="num">${d.row_count.toLocaleString()}</td><td class="hint">${age(d.imported_at)}</td></tr>`).join('')}</table>`);
 }
 
 // ---------- diff ----------
@@ -254,6 +379,7 @@ function mountVolumeChart(rows) {
     },
     options: {
       indexAxis: 'y',
+      animation: false,
       plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmtBytes(c.raw) } } },
       scales: { x: { ticks: { callback: (v) => fmtBytes(v) }, grid: { color: '#30363d' } }, y: { grid: { display: false } } },
     },
@@ -313,6 +439,7 @@ function mountClusterChart() {
     type: 'scatter',
     data: { datasets },
     options: {
+      animation: false,
       plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c2) => c2.raw.q } } },
       scales: { x: { grid: { color: '#30363d' }, title: { display: true, text: 'PCA 1' } }, y: { grid: { color: '#30363d' }, title: { display: true, text: 'PCA 2' } } },
     },
@@ -337,30 +464,43 @@ function renderEnsemble(res) {
       <td><b>${esc(r.subject)}</b></td><td>${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+function renderLateral(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Lateral movement candidates (${rows.length})`, `
+    <table><tr><th>score</th><th>src &rarr; dst</th><th class="num">port</th><th class="num">conns</th><th class="num">bytes</th><th>first seen</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td>
+      <td>${esc(r.src_ip)} &rarr; <b>${esc(r.dst_ip)}</b></td>
+      <td class="num">${r.dst_port ?? '-'}</td><td class="num">${r.conns}</td>
+      <td class="num">${fmtBytes(r.bytes)}</td><td>${fmtStamp(r.firstSeenMs)}</td></tr>`).join('')}</table>
+    <div class="hint">workstation-to-workstation traffic on admin ports (SMB/RDP/WinRM/RPC), no server involved = worm or hands-on-keyboard movement</div>`);
+}
+
 async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
   if (!label) return;
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'ml-anomaly', 'ensemble'];
+  const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
     const settled = await Promise.allSettled(names.map((n) => api('/api/hunt', { hunt: n, label })));
     const get = (i) => (settled[i].status === 'fulfilled' ? settled[i].value : null);
     const results = names.map((_, i) => get(i));
     const meta = (results.find((r) => r) ?? { dataset: null }).dataset;
-    const mlError = settled[6].status === 'rejected' ? settled[6].reason?.message : null;
+    const mlError = settled[ENSEMBLE - 1].status === 'rejected' ? settled[ENSEMBLE - 1].reason?.message : null;
     setHtml(out, `
       <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
-      ${results[7] ? renderEnsemble(results[7].findings) : ''}
+      ${results[ENSEMBLE] ? renderEnsemble(results[ENSEMBLE].findings) : ''}
       ${renderBeaconing(results[0].findings)}
       ${renderFftBeacons(results[1].findings)}
       ${renderLongConns(results[2].findings)}
       ${renderVolume(results[3].findings)}
       ${renderDnsTunnel(results[4].findings)}
       ${renderDnsClusters(results[5].findings)}
-      ${results[6] ? renderMl(results[6].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
-      ${!results.some((r, i) => i !== 7 && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
+      ${renderLateral(results[6].findings)}
+      ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
+      ${!results.some((r, i) => i !== ENSEMBLE && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3].findings);
     mountClusterChart();
   } catch (err) { showError(out, err); }
@@ -530,6 +670,39 @@ async function runNet() {
 $('runDiff').onclick = runDiff;
 $('runAll').onclick = runAll;
 $('runNet').onclick = runNet;
+for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
+
+// ---------- ingest + train ----------
+$('ingestForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('ingestOut');
+  const tenant = $('ingTenant').value.trim();
+  if (!tenant) { showError(out, new Error('tenant name is required')); return; }
+  const body = { kind: $('ingKind').value, path: $('ingPath').value.trim(), tenant, replace: $('ingReplace').checked };
+  const label = $('ingLabel').value.trim();
+  if (label) body.label = label;
+  out.textContent = 'importing...';
+  try {
+    const r = await apiPost('/api/import', body);
+    setHtml(out, `<div class="ok">imported ${r.rows.toLocaleString()} rows as '${esc(r.label)}'</div>`
+      + r.summary.map((s) => `<div class="meta">${esc(s)}</div>`).join(''));
+    localStorage.setItem('tenant', tenant);
+    await loadTenants();
+  } catch (err) { showError(out, err); }
+};
+
+$('trainForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('trainOut');
+  const label = $('trainDs').value;
+  if (!label || !state.tenant) { showError(out, new Error('import events for this tenant first')); return; }
+  out.textContent = 'training...';
+  try {
+    const r = await apiPost('/api/ml-train', { tenant: state.tenant, label, epochs: Number($('trainEpochs').value) });
+    setHtml(out, `<div class="ok">trained on ${r.hosts} hosts (${r.epochs} epochs, final loss ${r.finalLoss.toFixed(4)}) - the population-outliers hunt is now armed</div>`);
+  } catch (err) { showError(out, err); }
+};
+
 loadTenants().catch((err) => showError(document.querySelector('main'), err));
 </script>
 </body>

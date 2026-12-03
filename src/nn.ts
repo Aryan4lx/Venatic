@@ -171,7 +171,7 @@ export interface MlFinding {
 /** Score every host against the tenant's trained model; worst first. */
 export async function scoreHosts(db: DatabaseSync, datasetId: number, dbPath: string, tenant: string, limit = 25): Promise<MlFinding[]> {
   const p = modelPath(dbPath, tenant);
-  if (!existsSync(p)) throw new Error(`no trained model for tenant '${tenant}' - run: th ml-train -t ${tenant}`);
+  if (!existsSync(p)) throw new Error(`no trained model for tenant '${tenant}' - use Train on the Data & models tab`);
   const bundle = JSON.parse(readFileSync(p, 'utf8')) as ModelBundle;
   const tf = await loadTf();
   const model = await tf.loadLayersModel(
