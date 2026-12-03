@@ -297,6 +297,13 @@ interface InventoryOpts {
 }
 
 /** Resolve -t/-l to an events dataset, or throw with the house error text. */
+function parseLimit(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isInteger(n) || n <= 0) throw new Error('--limit must be a positive integer');
+  return n;
+}
+
 function needEventsDataset(db: ReturnType<typeof openDb>, tenant: string, label?: string): Dataset {
   const ds = label
     ? need(getDataset(db, tenant, label), `no dataset '${label}' for tenant '${tenant}' (see: th list -t ${tenant})`)
@@ -324,7 +331,7 @@ function cmdInventory(o: InventoryOpts): void {
       console.log('no host activity in this dataset');
       return;
     }
-    const limit = o.limit ? parseInt(o.limit, 10) : 50;
+    const limit = parseLimit(o.limit, 50);
     console.log(`${'IP'.padEnd(17)} ${'ROLE'.padEnd(8)} ${'PEERS'.padStart(5)} ${'CONNS'.padStart(6)} ${'BYTES'.padStart(10)}  ${'FIRST SEEN'.padEnd(16)} NAMES`);
     for (const r of rows.slice(0, limit)) {
       const roleRaw = r.role.padEnd(8);
@@ -343,7 +350,7 @@ function cmdNetmap(o: InventoryOpts): void {
   const db = openDb(resolveDbPath(o.db));
   try {
     const ds = needEventsDataset(db, tenant, o.label);
-    const limit = o.limit ? parseInt(o.limit, 10) : 200;
+    const limit = parseLimit(o.limit, 200);
     const edges = netEdges(db, ds.id, { limit });
     const zones = zoneFlows(db, ds.id);
     if (o.json) {
@@ -383,7 +390,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       ? need(getDataset(db, tenant, o.label), `no dataset '${o.label}' for tenant '${tenant}' (see: th list -t ${tenant})`)
       : need(latestDataset(db, tenant, 'events'), `tenant '${tenant}' has no event datasets - import Zeek logs with 'th import-zeek' first`);
     if (ds.kind !== 'events') throw new Error(`dataset '${ds.label}' is a DNS baseline (kind=dns) - hunts run on event data imported with 'th import-zeek'`);
-    const limit = o.limit ? parseInt(o.limit, 10) : 25;
+    const limit = parseLimit(o.limit, 25);
     const opts = { limit, json: o.json === true };
     huntHeader(db, tenant, ds.id, `hunt: ${name}`);
     switch (name) {

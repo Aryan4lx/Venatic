@@ -360,7 +360,7 @@ async function runAll() {
       ${renderDnsTunnel(results[4].findings)}
       ${renderDnsClusters(results[5].findings)}
       ${results[6] ? renderMl(results[6].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
-      ${!results.some((r, i) => i !== 7 && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
+      ${!results.some((r, i) => i !== 7 && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3].findings);
     mountClusterChart();
   } catch (err) { showError(out, err); }

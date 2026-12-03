@@ -148,6 +148,9 @@ test('netmap endpoints error with clean 400s', async () => {
   const r3 = await getJson('/api/netmap?tenant=acme&label=missing');
   assert.equal(r3.status, 400);
   assert.match(r3.body.error, /no dataset 'missing'/);
+  const r4 = await getJson('/api/netmap?tenant=acme&label=week1'); // dns baseline, not events
+  assert.equal(r4.status, 400);
+  assert.match(r4.body.error, /kind=dns/);
 });
 
 test('server closes cleanly', () => {

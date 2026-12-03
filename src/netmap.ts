@@ -88,12 +88,12 @@ export function hostInventory(db: DatabaseSync, datasetId: number): HostRow[] {
   }
   const peerRows = db
     .prepare(
-      `SELECT ip, SUM(peers) AS peers FROM (
-         SELECT src_ip AS ip, COUNT(DISTINCT dst_ip) AS peers FROM events
-          WHERE dataset_id = ? AND src_ip IS NOT NULL AND dst_ip IS NOT NULL GROUP BY src_ip
+      `SELECT ip, COUNT(DISTINCT peer) AS peers FROM (
+         SELECT src_ip AS ip, dst_ip AS peer FROM events
+          WHERE dataset_id = ? AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND src_ip <> dst_ip
          UNION ALL
-         SELECT dst_ip AS ip, COUNT(DISTINCT src_ip) AS peers FROM events
-          WHERE dataset_id = ? AND dst_ip IS NOT NULL AND src_ip IS NOT NULL GROUP BY dst_ip
+         SELECT dst_ip AS ip, src_ip AS peer FROM events
+          WHERE dataset_id = ? AND dst_ip IS NOT NULL AND src_ip IS NOT NULL AND src_ip <> dst_ip
        ) GROUP BY ip`,
     )
     .all(datasetId, datasetId) as Row[];

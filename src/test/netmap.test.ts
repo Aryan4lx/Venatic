@@ -165,6 +165,18 @@ test('lateral: minConns filters sparse pairs', () => {
   });
 });
 
+test('inventory: peers counts a bidirectional pair once and never the host itself', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 445, proto: 'tcp', bytes_sent: 10, bytes_recv: 10 });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.1.10', dst_ip: '10.0.1.5', dst_port: 12345, proto: 'tcp', bytes_sent: 10, bytes_recv: 10 });
+    insertEvent(db, ds, { ts: 3000, src_ip: '10.0.1.5', dst_ip: '10.0.1.5', dst_port: 80, proto: 'tcp', bytes_sent: 5, bytes_recv: 5 }); // self traffic
+    const rows = hostInventory(db, ds);
+    const byIp = new Map(rows.map((r) => [r.ip, r]));
+    assert.equal(byIp.get('10.0.1.5')?.peers, 1);
+    assert.equal(byIp.get('10.0.1.10')?.peers, 1);
+  });
+});
+
 test('netEdges aggregates directed pairs: ports ascending distinct, bytes summed, window seen', () => {
   withTempDb((db, ds) => {
     insertEvent(db, ds, { ts: 1000, src_ip: '10.0.1.5', dst_ip: '10.0.1.10', dst_port: 443, proto: 'tcp', bytes_sent: 100, bytes_recv: 100 });
