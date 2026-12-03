@@ -22,10 +22,7 @@ import {
   type DiffCounts,
 } from './store.js';
 import { renderDiffTerminal } from './report.js';
-import { readZeek } from './zeek.js';
-import { readSiem } from './siem.js';
 import { startServe } from './web/server.js';
-import { EventWriter } from './store.js';
 import {
   huntBeaconing,
   renderBeaconing,
@@ -45,6 +42,7 @@ import {
   c,
   formatBytes,
 } from './hunts.js';
+import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset, requireTenant } from './ingest.js';
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
@@ -84,40 +82,11 @@ function need<T>(v: T | undefined, msg: string): T {
 }
 
 async function importCsv(file: string, o: ImportOpts): Promise<void> {
-  const tenant = need(o.tenant, '--tenant <name> is required');
+  const tenant = requireTenant(o.tenant);
   const db = openDb(resolveDbPath(o.db));
-  let dataset: Dataset | undefined;
   try {
-    const label = o.label ?? basename(file).replace(/\.csv$/i, '');
-    const existing = getDataset(db, tenant, label);
-    if (existing && !o.replace) {
-      throw new Error(`dataset '${label}' already exists for tenant '${tenant}' (imported ${existing.imported_at}). Use --replace to overwrite.`);
-    }
-    // import under a temp label first, swap only on success - a bad file must
-    // never destroy the previous baseline via --replace
-    dataset = createDataset(db, tenant, `__import_tmp_${process.pid}_${Date.now()}`);
-    const writer = new HostWriter(db, dataset.id);
-    const meta = await readHosts(file, csvOpts(o), (row) => writer.add(row.hostname, row.count));
-    writer.flush();
-    dataset.row_count = refreshRowCount(db, dataset.id);
-    db.exec('BEGIN');
-    try {
-      if (existing) deleteDataset(db, existing.id);
-      db.prepare('UPDATE datasets SET label = ? WHERE id = ?').run(label, dataset.id);
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-    dataset.label = label;
-
-    const hostCol = typeof meta.hostKey === 'number' ? `column 1` : `'${meta.hostKey}'`;
-    const countCol = meta.countKey === null ? 'no count column' : typeof meta.countKey === 'number' ? `column 2` : `'${meta.countKey}'`;
-    console.log(`imported ${dataset.row_count} unique hostnames (${writer.rowsSeen} rows) from ${file}`);
-    console.log(`tenant '${tenant}', dataset '${label}' | host column: ${hostCol}, count column: ${countCol}`);
-  } catch (err) {
-    if (dataset) deleteDataset(db, dataset.id);
-    throw err;
+    const r = await ingestCsvDataset(db, { target: file, tenant, label: o.label, replace: o.replace, hostCol: o.hostCol, countCol: o.countCol, noHeader: o.header === false });
+    for (const line of r.summary) console.log(line);
   } finally {
     db.close();
   }
@@ -212,67 +181,26 @@ function parseDuration(s: string): number {
   return Math.round(parseFloat(m[1]) * mult);
 }
 
-/** Shared atomic events import: temp dataset -> reader -> row_count -> label swap. */
-async function importEvents(target: string, o: ImportOpts, defaultLabel: string, read: (writer: EventWriter) => Promise<string>): Promise<void> {
-  const tenant = need(o.tenant, '--tenant <name> is required');
+async function importZeek(target: string, o: ImportOpts): Promise<void> {
+  const tenant = requireTenant(o.tenant);
   const db = openDb(resolveDbPath(o.db));
-  let dataset: Dataset | undefined;
   try {
-    const label = o.label ?? defaultLabel;
-    const existing = getDataset(db, tenant, label);
-    if (existing && !o.replace) {
-      throw new Error(`dataset '${label}' already exists for tenant '${tenant}' (imported ${existing.imported_at}). Use --replace to overwrite.`);
-    }
-    dataset = createDataset(db, tenant, `__import_tmp_${process.pid}_${Date.now()}`, 'events');
-    const writer = new EventWriter(db, dataset.id);
-    const summary = await read(writer);
-    writer.flush(); // otherwise the final buffered batch never reaches the table
-    const total = db.prepare('SELECT COUNT(*) AS n FROM events WHERE dataset_id = ?').get(dataset.id) as { n: number | bigint };
-    dataset.row_count = Number(total.n);
-    if (dataset.row_count === 0) throw new Error(`no usable events found in ${target}`);
-    db.prepare('UPDATE datasets SET row_count = ? WHERE id = ?').run(dataset.row_count, dataset.id);
-    db.exec('BEGIN');
-    try {
-      if (existing) deleteDataset(db, existing.id);
-      db.prepare('UPDATE datasets SET label = ? WHERE id = ?').run(label, dataset.id);
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-    dataset.label = label;
-
-    console.log(`imported ${dataset.row_count} events from ${target}`);
-    console.log(`tenant '${tenant}', dataset '${label}' | ${summary}`);
-  } catch (err) {
-    if (dataset) deleteDataset(db, dataset.id);
-    throw err;
+    const r = await ingestZeekDataset(db, { target, tenant, label: o.label, replace: o.replace });
+    for (const line of r.summary) console.log(line);
   } finally {
     db.close();
   }
 }
 
-async function importZeek(target: string, o: ImportOpts): Promise<void> {
-  const label = o.label ?? basename(target).replace(/\.(log|csv)(\.gz)?$/i, '');
-  await importEvents(target, o, label, async (writer) => {
-    const results = await readZeek(target, (e) => writer.add(e));
-    if (results.length === 0) throw new Error(`no Zeek log files (*.log, *.log.gz) found in ${target}`);
-    const byKind = new Map<string, number>();
-    for (const r of results) byKind.set(r.kind, (byKind.get(r.kind) ?? 0) + r.rows);
-    const parts = [...byKind.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join(', ');
-    const unsupported = [...new Set(results.filter((r) => !['conn', 'dns', 'http'].includes(r.kind)).map((r) => r.kind))];
-    if (unsupported.length) console.log(`skipped unsupported log types: ${unsupported.join(', ')}`);
-    return `events by log type - ${parts || 'none'}`;
-  });
-}
-
 async function importSiem(file: string, o: ImportOpts): Promise<void> {
-  const label = o.label ?? basename(file).replace(/\.csv$/i, '');
-  await importEvents(file, o, label, async (writer) => {
-    const res = await readSiem(file, (e) => writer.add(e));
-    if (res.skipped > 0) console.log(`skipped ${res.skipped} rows (empty or unsupported raw log types)`);
-    return `fortinet: ${res.fortinet}, iis: ${res.iis}`;
-  });
+  const tenant = requireTenant(o.tenant);
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const r = await ingestSiemDataset(db, { target: file, tenant, label: o.label, replace: o.replace });
+    for (const line of r.summary) console.log(line);
+  } finally {
+    db.close();
+  }
 }
 
 interface HuntOpts {
