@@ -80,6 +80,12 @@
   input[type="checkbox"] { accent-color: #1f6feb; }
   input:focus { outline: 1px solid var(--accent); }
   .ok { color: var(--green); padding: 8px 0; }
+  #evModal { position: fixed; inset: 0; background: rgba(1, 4, 9, 0.8); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #evPanel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; width: min(880px, 100%); max-height: 80vh; overflow: auto; padding: 16px 20px; }
+  #evHead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  #evHead span { font-weight: 600; }
+  .ev-btn { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+  .ev-btn:hover { border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -190,6 +196,12 @@
     <div id="dsListOut"></div>
   </section>
 </main>
+<div id="evModal" hidden>
+<div id="evPanel">
+<div id="evHead"><span id="evTitle"></span><button id="evClose" class="ev-btn">close</button></div>
+<div id="evBody"></div>
+</div>
+</div>
 <div id="lock" hidden>
   <form id="lockForm">
     <h2>Dashboard locked</h2>
@@ -513,7 +525,7 @@ async function runAll() {
   const label = $('huntDs').value;
   if (!label) return;
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'web', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
@@ -534,6 +546,7 @@ async function runAll() {
       ${renderLateral(results[6].findings)}
       ${renderPolicy(results[7].findings)}
       ${renderGaps(results[8])}
+      ${results[9] ? renderWeb(results[9].findings) : ''}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!results.some((r, i) => i !== ENSEMBLE && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3].findings);
@@ -775,6 +788,44 @@ $('runAll').onclick = runAll;
 $('runNet').onclick = runNet;
 $('runBaseline').onclick = runBaseline;
 for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
+
+// ---------- web anomalies + drill-down ----------
+const WEB_KINDS = { '404-burst': '404 burst', 'suspicious-ua': 'tooling UA', 'exploit-pattern': 'exploit probe' };
+function renderWeb(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Web anomalies (${rows.length})`, `
+    <p class="hint">HTTP-layer noise worth a look: scanners mining 404s, scripted clients posing as browsers, and URIs carrying traversal / command-injection patterns. Click events for the raw rows.</p>
+    <table><tr><th>score</th><th>kind</th><th>src</th><th>dst</th><th class="num">conns</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(WEB_KINDS[r.kind] ?? r.kind)}</td><td>${esc(r.src_ip)}</td><td>${esc(r.dst_ip ?? 'any')}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}${r.samples.length ? '<br>' + r.samples.map(esc).join('<br>') : ''}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip ?? '')}">events</button></td></tr>`).join('')}</table>`);
+}
+
+async function openEvents(src, dst) {
+  const modal = $('evModal');
+  modal.hidden = false;
+  $('evTitle').textContent = `events from ${src}${dst ? ` to ${dst}` : ''}`;
+  const body = $('evBody');
+  body.textContent = 'loading...';
+  try {
+    const r = await api('/api/events', { label: $('huntDs').value || undefined, src, dst, limit: 200 });
+    const evs = r.events;
+    if (!evs.length) { setHtml(body, '<div class="empty">no raw rows match this filter in the selected dataset</div>'); return; }
+    setHtml(body, `
+      <p class="hint">${evs.length} of ${r.dataset.row_count.toLocaleString()} rows - newest first</p>
+      <table><tr><th>time</th><th>src</th><th>dst</th><th class="num">port</th><th class="num">dur</th><th class="num">sent</th><th class="num">recv</th><th>http</th></tr>
+      ${evs.map((e) => {
+        const http = e.uri ? `${e.method ?? ''} ${e.uri}${e.status != null ? ' -> ' + e.status : ''}` : '';
+        return `<tr><td>${new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19)}</td><td>${esc(e.src_ip ?? '-')}</td><td>${esc(e.dst_ip ?? '-')}</td><td class="num">${e.dst_port ?? '-'}</td><td class="num">${fmtDuration(e.duration_ms)}</td><td class="num">${fmtBytes(e.bytes_sent)}</td><td class="num">${fmtBytes(e.bytes_recv)}</td><td class="hint">${esc(http)}</td></tr>`;
+      }).join('')}</table>`);
+  } catch (err) { showError(body, err); }
+}
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.ev-btn');
+  if (btn) openEvents(btn.dataset.src, btn.dataset.dst || null);
+});
+$('evClose').onclick = () => { $('evModal').hidden = true; };
+$('evModal').addEventListener('click', (e) => { if (e.target === $('evModal')) $('evModal').hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('evModal').hidden = true; });
 
 // ---------- ingest + train ----------
 $('ingestForm').onsubmit = async (ev) => {
