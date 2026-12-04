@@ -68,6 +68,20 @@ export function openDb(path: string): DatabaseSync {
       count INTEGER,
       PRIMARY KEY (dataset_id, hostname)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS assets (
+      id INTEGER PRIMARY KEY,
+      tenant TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      name TEXT,
+      cidr TEXT,
+      ip TEXT,
+      ip_start INTEGER,
+      ip_end INTEGER,
+      site TEXT,
+      role TEXT,
+      owner TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_assets_tenant ON assets(tenant, kind);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY,
       dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
