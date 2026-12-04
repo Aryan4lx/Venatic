@@ -313,6 +313,31 @@ test('GET /api/host returns one host profile', async () => {
   assert.equal(noIp.status, 400);
 });
 
+test('GET /api/events drills down into raw rows', async () => {
+  const all = await getJson('/api/events?tenant=prof-test&label=prof-w2');
+  assert.equal(all.status, 200);
+  assert.equal(all.body.dataset.label, 'prof-w2');
+  assert.equal(all.body.events.length, 3);
+  assert.equal(all.body.events[0].ts, 2600); // newest first
+  assert.equal(all.body.events[0].src_ip, '10.5.0.7');
+  assert.equal(all.body.events[2].dst_port, 445);
+  const srcOnly = await getJson('/api/events?tenant=acme&label=zeek-test&src=10.0.0.5');
+  assert.equal(srcOnly.status, 200);
+  assert.equal(srcOnly.body.events.length, 45);
+  assert.ok(srcOnly.body.events.every((e: any) => e.src_ip === '10.0.0.5' && e.dst_port === 443));
+  const pair = await getJson('/api/events?tenant=prof-test&label=prof-w2&src=10.5.0.5&dst=10.5.0.2');
+  assert.equal(pair.body.events.length, 2);
+  const capped = await getJson('/api/events?tenant=acme&label=zeek-test&limit=5');
+  assert.equal(capped.body.events.length, 5);
+  const badLimit = await getJson('/api/events?tenant=acme&label=zeek-test&limit=abc');
+  assert.equal(badLimit.status, 400);
+  const noTenant = await getJson('/api/events');
+  assert.equal(noTenant.status, 400);
+  const miss = await getJson('/api/events?tenant=acme&label=week1');
+  assert.equal(miss.status, 400);
+  assert.match(miss.body.error, /kind=dns/); // dns baselines are not drill-down targets
+});
+
 test('password auth guards the API when configured', async () => {
   const locked = await startServe({ db: dbPath, port: 0, open: false, password: 's3cret' });
   const lb = `http://127.0.0.1:${locked.port}`;

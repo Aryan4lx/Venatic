@@ -330,6 +330,31 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
             internal: isInternalIp(ip),
           });
         }
+        case url.pathname === '/api/events': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const ds = resolveEventsDataset(db, tenant, url.searchParams.get('label'));
+          const rawLimit = url.searchParams.get('limit');
+          let limit = 50;
+          if (rawLimit !== null) {
+            limit = Number(rawLimit);
+            if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer between 1 and 200');
+          }
+          const src = url.searchParams.get('src');
+          const dst = url.searchParams.get('dst');
+          // filters are boolean-selected constant fragments; values bind via ? placeholders
+          const sql =
+            'SELECT * FROM events WHERE dataset_id = ?' +
+            (src !== null ? ' AND src_ip = ?' : '') +
+            (dst !== null ? ' AND dst_ip = ?' : '') +
+            ' ORDER BY ts DESC LIMIT ?';
+          const params: (string | number)[] = [ds.id];
+          if (src !== null) params.push(src);
+          if (dst !== null) params.push(dst);
+          params.push(limit);
+          const events = db.prepare(sql).all(...params);
+          return sendJson(res, 200, { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, events });
+        }
         default:
           return sendJson(res, 404, { error: 'not found' });
       }
