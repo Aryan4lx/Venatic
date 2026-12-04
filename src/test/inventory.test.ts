@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { deflateRawSync, crc32 } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { readXlsx } from '../xlsx.js';
-import { parseInventorySheet, importInventory } from '../inventory.js';
+import { parseInventorySheet, importInventory, tenantInventory } from '../inventory.js';
 import { ip2long } from '../ranges.js';
-import { openDb } from '../store.js';
+import { openDb, createDataset } from '../store.js';
 
 // --- minimal stored/deflated zip builder (enough for our reader, real EOCD/central dir) ---
 type ZipEntry = { name: string; data: Buffer; method: 0 | 8 };
@@ -191,5 +191,94 @@ test('importInventory: upsert by key, replace clears the tenant first', () => {
     const count = db.prepare('SELECT COUNT(*) AS n FROM assets WHERE tenant = ?').get('acme') as { n: number };
     assert.equal(count.n, 3);
     assert.match(replaced.note ?? '', /name-only/);
+  });
+});
+
+// --- reconciliation (tenantInventory) ---
+
+interface EvFix {
+  ts?: number | null; src_ip?: string | null; src_port?: number | null; dst_ip?: string | null;
+  dst_port?: number | null; dst_host?: string | null; proto?: string | null; duration_ms?: number | null;
+  bytes_sent?: number | null; bytes_recv?: number | null; rcode?: number | null; qtype?: number | null; method?: string | null;
+}
+
+function insertEvent(db: DatabaseSync, ds: number, e: EvFix): void {
+  db.prepare(
+    'INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, method) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(
+    ds, e.ts ?? null, e.src_ip ?? null, e.src_port ?? null, e.dst_ip ?? null, e.dst_port ?? null,
+    e.dst_host ?? null, e.proto ?? null, e.duration_ms ?? null, e.bytes_sent ?? null, e.bytes_recv ?? null,
+    e.rcode ?? null, e.qtype ?? null, e.method ?? null
+  );
+}
+
+function setupTenant(db: DatabaseSync): number {
+  importInventory(db, 'acme', INVENTORY_ROWS, {});
+  return createDataset(db, 'acme', 'w1', 'events').id;
+}
+
+test('tenantInventory: observed internal ip outside declared ranges -> undeclared-ip 80', () => {
+  withDb((db) => {
+    const ds = setupTenant(db);
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.7.0.5', dst_ip: '10.9.9.9', dst_port: 443 });
+    const r = tenantInventory(db, 'acme');
+    const und = r.findings.filter((f) => f.kind === 'undeclared-ip');
+    assert.equal(und.length, 1);
+    assert.equal(und[0].subject, '10.9.9.9');
+    assert.equal(und[0].score, 80);
+    assert.equal(r.summary.observedIps, 2);
+    assert.equal(r.summary.undeclared, 1);
+  });
+});
+
+test('tenantInventory: declared host never observed -> declared-never-seen 40, clears once seen', () => {
+  withDb((db) => {
+    const ds = setupTenant(db);
+    const never = () => tenantInventory(db, 'acme').findings.filter((f) => f.kind === 'declared-never-seen');
+    assert.equal(never().length, 2); // srv01 (10.7.0.5) and legacy mainframe (name-only)
+    assert.match(never()[0].detail, /10\.7\.0\.5|legacy mainframe/);
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.7.0.5', dst_ip: '10.3.0.1', dst_port: 80 });
+    const left = never();
+    assert.equal(left.length, 1);
+    assert.match(left[0].detail, /legacy mainframe/);
+  });
+});
+
+test('tenantInventory: name-only asset matches by dst_host, case-insensitive', () => {
+  withDb((db) => {
+    const ds = setupTenant(db);
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.7.0.5', dst_ip: '10.3.0.1', dst_host: 'LEGACY Mainframe' });
+    const mainframe = tenantInventory(db, 'acme').findings.filter(
+      (f) => f.kind === 'declared-never-seen' && /mainframe/i.test(f.detail)
+    );
+    assert.equal(mainframe.length, 0); // matched by hostname despite undeclared IP
+  });
+});
+
+test('tenantInventory: declared server with no observed inbound service conns -> server-never-serving 35', () => {
+  withDb((db) => {
+    const ds = setupTenant(db);
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.7.0.5', dst_ip: '10.3.0.1', dst_port: 80 });
+    const serving = () => tenantInventory(db, 'acme').findings.filter((f) => f.kind === 'server-never-serving');
+    assert.equal(serving().length, 1);
+    assert.equal(serving()[0].subject, '10.7.0.5');
+    assert.equal(serving()[0].score, 35);
+    // inbound service conn clears it
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.3.0.1', dst_ip: '10.7.0.5', dst_port: 445 });
+    assert.equal(serving().length, 0);
+  });
+});
+
+test('tenantInventory: IPv6 hosts reconcile exactly by string, never flagged undeclared', () => {
+  withDb((db) => {
+    importInventory(db, 'acme', [
+      ['Server Name', 'IP Address'],
+      ['gw6', 'fe80::5'],
+    ], {});
+    const ds = createDataset(db, 'acme', 'w1', 'events').id;
+    insertEvent(db, ds, { ts: 1000, src_ip: 'fe80::5', dst_ip: 'fe80::6' });
+    const r = tenantInventory(db, 'acme');
+    assert.equal(r.findings.length, 0); // seen by exact string; v6 out of undeclared scope
+    assert.equal(r.summary.observedIps, 0); // observedIps counts internal v4 only
   });
 });

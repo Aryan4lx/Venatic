@@ -94,7 +94,9 @@ export function parseInventorySheet(rows: string[][]): ParsedSheet | { error: st
       });
       continue;
     }
-    const ip = ipRaw !== null && ip2long(ipRaw) !== null && isPrivateV4(ipRaw) ? ipRaw : null;
+    const isV4 = ipRaw !== null && ip2long(ipRaw) !== null && isPrivateV4(ipRaw);
+    const isV6 = ipRaw !== null && /^[0-9a-f:]{2,45}$/i.test(ipRaw); // v6 kept as exact-match string
+    const ip = isV4 || isV6 ? ipRaw : null;
     if (ip === null && name === null) {
       skipped++;
       continue;
@@ -147,4 +149,131 @@ export function importInventory(db: DatabaseSync, tenant: string, rows: string[]
     skipped: parsed.skipped,
     note: nameOnly > 0 ? `${nameOnly} name-only assets stored - they match observed traffic by hostname only (partial)` : undefined,
   };
+}
+
+// --- reconciliation: declared assets vs observed traffic ---
+
+export interface InvFinding {
+  kind: 'undeclared-ip' | 'declared-never-seen' | 'server-never-serving';
+  subject: string;
+  score: number;
+  detail: string;
+}
+
+export interface InventoryReport {
+  note?: string;
+  summary: { hosts: number; ranges: number; nameOnly: number; observedIps: number; undeclared: number };
+  findings: InvFinding[];
+}
+
+// resolves the missing-export RED: implemented to match the pinned tests
+const TENANT_SCOPE_SQL = "dataset_id IN (SELECT id FROM datasets WHERE tenant = ? AND kind = 'events')";
+const OBSERVED_IPS_SQL = `SELECT DISTINCT src_ip AS ip FROM events WHERE src_ip IS NOT NULL AND ${TENANT_SCOPE_SQL}
+  UNION
+  SELECT DISTINCT dst_ip AS ip FROM events WHERE dst_ip IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
+const OBSERVED_NAMES_SQL = `SELECT DISTINCT lower(dst_host) AS name FROM events WHERE dst_host IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
+const SERVER_SEEN_SQL = `SELECT DISTINCT dst_ip AS ip FROM events WHERE dst_port IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
+
+const SERVER_ROLE_RE = /serv|db|sql|app|web|file|dc|domain|nas|printer/i;
+
+interface DisjointRange { start: number; end: number }
+
+function mergeRanges(declared: { start: number; end: number }[]): DisjointRange[] {
+  const sorted = [...declared].sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: DisjointRange[] = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r.start <= last.end + 1) last.end = Math.max(last.end, r.end);
+    else out.push({ start: r.start, end: r.end });
+  }
+  return out;
+}
+
+function inRanges(merged: DisjointRange[], ip: number): boolean {
+  let lo = 0;
+  let hi = merged.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const r = merged[mid];
+    if (ip < r.start) hi = mid - 1;
+    else if (ip > r.end) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+export function tenantInventory(db: DatabaseSync, tenant: string): InventoryReport {
+  const assets = db.prepare('SELECT kind, name, cidr, ip, ip_start, ip_end, role FROM assets WHERE tenant = ?').all(tenant) as {
+    kind: string; name: string | null; cidr: string | null; ip: string | null;
+    ip_start: number | null; ip_end: number | null; role: string | null;
+  }[];
+  const hosts = assets.filter((a) => a.kind === 'host');
+  const ranges = assets.filter((a) => a.kind === 'range' && a.ip_start !== null && a.ip_end !== null);
+  const merged = mergeRanges(ranges.map((a) => ({ start: a.ip_start!, end: a.ip_end! })));
+
+  const observed = db.prepare(OBSERVED_IPS_SQL).all(tenant, tenant).map((r) => (r as { ip: string }).ip);
+  const observedV4 = new Set(observed.filter((ip) => IPV4_RE.test(ip) && isPrivateV4(ip)));
+  const observedAll = new Set(observed);
+  const observedNames = new Set(
+    (db.prepare(OBSERVED_NAMES_SQL).all(tenant) as { name: string }[]).map((r) => r.name)
+  );
+  const serverSeen = new Set(
+    (db.prepare(SERVER_SEEN_SQL).all(tenant) as { ip: string | null }[]).map((r) => r.ip).filter((ip): ip is string => ip !== null)
+  );
+
+  const summary = {
+    hosts: hosts.length,
+    ranges: ranges.length,
+    nameOnly: hosts.filter((a) => a.ip === null).length,
+    observedIps: observedV4.size,
+    undeclared: 0,
+  };
+
+  if (!db.prepare(`SELECT 1 FROM datasets WHERE tenant = ? AND kind = 'events' LIMIT 1`).get(tenant)) {
+    return {
+      note: `tenant '${tenant}' has no events datasets - import traffic first, then reconciliation compares the declared inventory against what was observed`,
+      summary: { hosts: summary.hosts, ranges: summary.ranges, nameOnly: summary.nameOnly, observedIps: 0, undeclared: 0 },
+      findings: [],
+    };
+  }
+
+  const declaredHostIps = new Set(hosts.map((a) => a.ip).filter((ip): ip is string => ip !== null));
+  const findings: InvFinding[] = [];
+
+  for (const ip of observedV4) {
+    const n = ip2long(ip);
+    if (n !== null && !inRanges(merged, n) && !declaredHostIps.has(ip)) {
+      findings.push({
+        kind: 'undeclared-ip',
+        subject: ip,
+        score: 80,
+        detail: 'internal host with observed traffic is not covered by the declared inventory - unknown asset or stale sheet',
+      });
+    }
+  }
+
+  for (const a of hosts) {
+    const seenByName = a.name !== null && observedNames.has(a.name.toLowerCase());
+    if (a.ip !== null ? !observedAll.has(a.ip) && !seenByName : !seenByName) {
+      findings.push({
+        kind: 'declared-never-seen',
+        subject: a.ip ?? a.name ?? '(unnamed)',
+        score: 40,
+        detail: `declared asset never observed in traffic: ${a.name ?? '(no name)'}${a.ip !== null ? ` (${a.ip})` : ' (no IP declared)'}`,
+      });
+    } else if (a.ip !== null && a.role !== null && SERVER_ROLE_RE.test(a.role) && !serverSeen.has(a.ip)) {
+      findings.push({
+        kind: 'server-never-serving',
+        subject: a.ip,
+        score: 35,
+        detail: `declared as '${a.role}' but no observed inbound service-port traffic reaches this IP - asset offline, moved, or NAT in front`,
+      });
+    }
+  }
+
+  summary.undeclared = findings.filter((f) => f.kind === 'undeclared-ip').length;
+  findings.sort((a, b) => b.score - a.score);
+  return { summary, findings };
 }
