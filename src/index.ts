@@ -47,6 +47,7 @@ import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
+import { huntGaps } from './gaps.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
 
 interface CommonOpts {
@@ -216,6 +217,8 @@ interface HuntOpts {
   minInterval?: string;
   minDuration?: string;
   by?: string;
+  from?: string;
+  to?: string;
 }
 
 interface InventoryOpts {
@@ -405,6 +408,24 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         if (!findings.length) console.log('no policy violations - the window matches what this tenant usually does');
         break;
       }
+      case 'gaps': {
+        const r = huntGaps(db, tenant, { fromLabel: o.from, toLabel: o.to, limit });
+        if (!r) {
+          console.log(`visibility gaps: tenant '${tenant}' needs at least two events datasets - import another window first`);
+          break;
+        }
+        if (o.json) return void console.log(JSON.stringify({ from: r.from.label, to: r.to.label, gaps: r.gaps }, null, 2));
+        console.log(`visibility gaps: ${r.from.label} vs ${r.to.label} (${r.gaps.length}):
+`);
+        for (const g of r.gaps) {
+          const sev = g.direction === 'vanished' ? c('yellow', 'vanished') : c('gray', 'new     ');
+          const seen = g.firstSeenMs !== null ? new Date(g.lastSeenMs ?? 0).toISOString().replace('T', ' ').slice(0, 16) : '-';
+          console.log(`  ${sev}  ${g.ip.padEnd(16)} ${String(g.conns).padStart(5)} conns  last seen ${seen}`);
+          console.log(`    ${c('gray', g.detail)}`);
+        }
+        if (!r.gaps.length) console.log('no visibility gaps - the same hosts are active in both windows');
+        break;
+      }
       case 'ensemble': {
         const { rows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
         if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, rows, notes }, null, 2));
@@ -526,10 +547,12 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, ensemble)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'ensemble']))
+  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, gaps, ensemble)')
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'gaps', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')
+  .option('--to <label>', 'gaps hunt: newer dataset label (default: newest events dataset)')
   .option('--json', 'print findings as JSON to stdout', false)
   .option('--limit <n>', 'max findings to show', '25')
   .option('--min-conns <n>', 'min connections per pair/domain (beaconing, dnstunnel)')
