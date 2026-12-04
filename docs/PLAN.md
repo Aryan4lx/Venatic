@@ -1,6 +1,6 @@
 # venatic - roadmap
 
-Status: Phase 1 shipped (DNS hostname diffing). Phase 2 in progress (network flow hunts from Zeek logs).
+Status: Phase 8 shipped (web anomalies + drill-down). Backlog: allow-lists, scheduled runs, feedback loop.
 
 ## Phase 1 - DNS baseline diffing (shipped)
 
@@ -24,8 +24,8 @@ Normalized `events` schema (one wide table; every source feeds every hunt):
       malformed-quote tolerant, timestamp built from date/time/timezone
 - [x] `.arpa` reverse-lookup zones excluded from `hunt dnstunnel` (PTR floods
       the unique-name counter but can't carry tunnel data)
-- [ ] web anomalies hunt (404 bursts, non-browser UAs, traversal/cmd= patterns) -
-      parser exists (IIS), hunt design pending review of the imported data
+- [x] web anomalies hunt: 404 bursts, tooling user-agents, exploit patterns
+      (traversal / cmd-injection / sqli / jndi) - see Phase 8
 - [ ] `venatic diff` for event datasets: first-seen destinations vs baseline (extend
       hosts-diff to `SELECT DISTINCT dst_host` on events)
 
@@ -42,7 +42,9 @@ comes before Phase 3.
       score bars and a top-talkers chart
 - [x] JSON API (`/api/tenants`, `/api/datasets`, `/api/diff`, `/api/hunt`)
       usable without the UI
-- [ ] drill-down: click a candidate to see the raw events behind it
+- [x] drill-down: click a candidate to see the raw events behind it (Phase 8:
+      every web-anomaly row carries an events button; `GET /api/events` filters
+      by src/dst for any hunt)
 - [ ] per-hunt severity thresholds / allow-list editing in the UI
 
 ## Phase 4 - scale & workflow
@@ -106,3 +108,26 @@ force-directed, no graph library; snapshot view, no animation.
 
 Non-goals: live capture/streaming, OS fingerprinting, cross-dataset host
 identity, animated network evolution.
+
+## Phase 8 - web anomalies + drill-down (shipped 2026-12-04)
+
+HTTP-layer hunting on the `events` http columns (uri/method/status/user_agent),
+plus raw-row drill-down from the dashboard.
+
+- [x] `th hunt web` + ensemble entry: 404 bursts (score scales past the 20
+      threshold), tooling user-agents (curl/wget/python/... gated by real-UA
+      presence, browser UA excluded, empty UA counts only when real ones
+      contrast), exploit patterns in URIs (path traversal, sensitive files,
+      cmd-injection param/value anchors, sqli probes, jndi) at score 90
+- [x] `GET /api/events`: raw-row drill-down (src/dst filters, limit 1..200,
+      newest first) behind the same auth gate
+- [x] dashboard: Web anomalies section in run-all; per-finding events button
+      opens a modal with the raw rows (time/src/dst/port/dur/bytes/http);
+      Esc/backdrop/close dismiss; stale-fetch race guard
+- [x] review pass: SHIP verdict, no P0/P1; P2 fixes (empty-UA gate, anchored
+      exploit regex, CLI help, race guard, dst-only + auth tests)
+
+Notes: exploit findings group by (src, dst, pattern tag) - one row per pattern
+with the matching URIs as samples; detection is anchored to ?&= or %3b
+boundaries so product words in ordinary paths (a /powershell-cheatsheet page)
+do not fire.
