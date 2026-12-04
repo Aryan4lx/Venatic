@@ -91,6 +91,7 @@
   <button class="tab active" data-tab="hunts" aria-selected="true">Hunts</button>
   <button class="tab" data-tab="diff" aria-selected="false">DNS baseline</button>
   <button class="tab" data-tab="net" aria-selected="false">Network</button>
+  <button class="tab" data-tab="baseline" aria-selected="false">Baseline</button>
   <button class="tab" data-tab="data" aria-selected="false">Data &amp; models</button>
 </nav>
 <main>
@@ -125,9 +126,17 @@
   <section id="tab-net" class="tabpane" hidden>
     <div class="toolbar">
       <button id="runNet" class="primary">Network map</button>
-      <span class="help" tabindex="0" title="Hosts with roles, a who-talked-to-whom graph and firewall zone flows for the selected events dataset.">?</span>
+      <span class="help" tabindex="0" title="Hosts with roles, a who-talked-to-whom graph and firewall zone flows for the selected events dataset. Click a node for its full profile.">?</span>
     </div>
     <div id="netOut"></div>
+  </section>
+
+  <section id="tab-baseline" class="tabpane" hidden>
+    <div class="toolbar">
+      <button id="runBaseline" class="primary">Build baseline</button>
+      <span class="help" tabindex="0" title="Profiles every host across ALL of this tenant's datasets - peers, ports, inferred proxies, coverage. This is the learned expectation the policy hunt judges each window against.">?</span>
+    </div>
+    <div id="baselineOut"></div>
   </section>
 
   <section id="tab-data" class="tabpane" hidden>
@@ -210,7 +219,7 @@ function showTab(name) {
     b.setAttribute('aria-selected', String(b.dataset.tab === name));
   }
   for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
-  $('scopebar').hidden = name === 'diff' || name === 'data';
+  $('scopebar').hidden = name === 'diff' || name === 'data' || name === 'baseline';
 }
 function fmtBytes(n) {
   if (n === null || n === undefined) return '-';
@@ -480,7 +489,7 @@ async function runAll() {
   const label = $('huntDs').value;
   if (!label) return;
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
@@ -499,6 +508,8 @@ async function runAll() {
       ${renderDnsTunnel(results[4].findings)}
       ${renderDnsClusters(results[5].findings)}
       ${renderLateral(results[6].findings)}
+      ${renderPolicy(results[7].findings)}
+      ${renderGaps(results[8])}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!results.some((r, i) => i !== ENSEMBLE && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3].findings);
@@ -581,10 +592,12 @@ function mountNetGraph(edges, inventory) {
   };
   let drag = -1;
   let raf = 0;
+  let downAt = null;
   svg.onpointerdown = (ev) => {
     const i = hit(svgPoint(ev));
     if (i >= 0) {
       drag = i; nodes[i].fixed = true; nodes[i].fx = nodes[i].x; nodes[i].fy = nodes[i].y;
+      downAt = { x: ev.clientX, y: ev.clientY };
       tick = 0;
       // the settle budget kills the rAF chain; a drag must restart it or later drags do nothing
       if (!raf) raf = requestAnimationFrame(step);
@@ -598,9 +611,17 @@ function mountNetGraph(edges, inventory) {
     nodes[drag].fx = Math.max(14, Math.min(W - 14, p.x));
     nodes[drag].fy = Math.max(14, Math.min(H - 14, p.y));
   };
-  const release = () => { if (drag >= 0) { nodes[drag].fixed = false; drag = -1; } };
+  const release = (ev) => {
+    if (drag < 0) return;
+    const i = drag;
+    drag = -1;
+    nodes[i].fixed = false;
+    const moved = downAt && ev && (Math.abs(ev.clientX - downAt.x) > 3 || Math.abs(ev.clientY - downAt.y) > 3);
+    downAt = null;
+    if (!moved) showHostCard(nodes[i].ip); // click without drag = inspect
+  };
   svg.onpointerup = release;
-  svg.onpointercancel = release;
+  svg.onpointercancel = () => { if (drag >= 0) { nodes[drag].fixed = false; drag = -1; downAt = null; } };
 
   function draw() {
     // SVG markup must be parsed in the SVG namespace - HTML parsing yields non-rendering HTMLUnknownElements
@@ -655,6 +676,26 @@ function mountNetGraph(edges, inventory) {
   step();
 }
 
+function renderPolicy(rows) {
+  if (!rows.length) return '';
+  const kindLabel = { 'client-as-server': 'client acting as server', 'proxy-bypass': 'proxy bypass', 'first-contact': 'first contact', 'silent-host': 'host went silent' };
+  return huntSection(`Policy violations (${rows.length})`, `
+    <p class="hint">judged against this tenant's own history: workstations exposing services, clients bypassing their inferred proxy, first-ever contacts, hosts that went dark.</p>
+    <table><tr><th>score</th><th>kind</th><th>src</th><th>dst</th><th class="num">conns</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(kindLabel[r.kind] ?? r.kind)}</td><td>${esc(r.src_ip)}</td><td>${esc(r.dst_ip ?? '-')}${r.dst_port !== null && r.dst_port !== undefined ? ':' + r.dst_port : ''}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
+function renderGaps(payload) {
+  const rows = payload.findings ?? [];
+  const head = payload.note ? `<h2>Visibility gaps</h2><div class="empty">${esc(payload.note)}</div>`
+    : rows.length ? '' : `<h2>Visibility gaps</h2><div class="empty">no gaps - the same hosts are active in both windows (${esc(payload.from ?? '?')} vs ${esc(payload.to ?? '?')})</div>`;
+  if (!rows.length) return head;
+  return huntSection(`Visibility gaps (${rows.length})`, `
+    <p class="hint">hosts seen in one window but not the other: new endpoints, decommissioned machines, or lost visibility. ${esc(payload.from)} vs ${esc(payload.to)}.</p>
+    <table><tr><th>ip</th><th>status</th><th class="num">conns</th><th>last seen</th><th>detail</th></tr>
+    ${rows.map((g) => `<tr><td>${esc(g.ip)}</td><td>${g.direction === 'vanished' ? '<span style="color:var(--yellow)">vanished</span>' : 'new'}</td><td class="num">${g.conns}</td><td>${fmtStamp(g.lastSeenMs)}</td><td class="hint">${esc(g.detail)}</td></tr>`).join('')}</table>`);
+}
+
 async function runNet() {
   const out = $('netOut');
   const label = $('huntDs').value;
@@ -662,14 +703,53 @@ async function runNet() {
   out.textContent = 'mapping...';
   try {
     const [inv, net] = await Promise.all([api('/api/inventory', { label }), api('/api/netmap', { label })]);
-    setHtml(out, renderNetGraph(net.edges) + renderInventory(inv) + renderZoneFlows(net.zoneFlows));
+    setHtml(out, renderNetGraph(net.edges) + '<div id="hostCard" hidden></div>' + renderInventory(inv) + renderZoneFlows(net.zoneFlows));
     mountNetGraph(net.edges, inv);
+  } catch (err) { showError(out, err); }
+}
+
+async function showHostCard(ip) {
+  const card = $('hostCard');
+  if (!card) return;
+  card.hidden = false;
+  card.textContent = `profiling ${ip}...`;
+  try {
+    const h = await api('/api/host', { ip });
+    setHtml(card, `
+      <h2>Host profile - ${esc(h.ip)}</h2>
+      <p class="hint">${h.internal ? 'internal' : 'external'} host, present in ${h.datasetsSeen} of this tenant's event datasets</p>
+      <table><tr><th class="num">peers</th><th class="num">external peers</th><th class="num">conns</th><th class="num">bytes</th><th>service surface</th><th>first seen</th><th>last seen</th></tr>
+      <tr><td class="num">${h.peers}</td><td class="num">${h.extPeerCount}</td><td class="num">${h.conns}</td><td class="num">${fmtBytes(h.bytes)}</td><td>${h.inboundServiceConns} conns from ${h.inboundServicePeers} peers</td><td>${fmtStamp(h.firstSeenMs)}</td><td>${fmtStamp(h.lastSeenMs)}</td></tr></table>
+      <p class="hint">ports: ${h.ports.length ? h.ports.map((p) => esc(String(p))).join(', ') : 'none recorded'} &middot; peers: ${h.peerIps.length ? h.peerIps.map(esc).join(', ') : 'none'}</p>`);
+  } catch (err) { showError(card, err); }
+}
+
+async function runBaseline() {
+  const out = $('baselineOut');
+  if (!state.tenant) return;
+  out.textContent = 'profiling...';
+  try {
+    const p = await api('/api/profile');
+    const cov = Object.keys(p.coverage).sort().map((k) => `${k} dataset${k === '1' ? '' : 's'}: ${p.coverage[k]} hosts`).join(' &middot; ');
+    setHtml(out, `
+      <h2>Tenant baseline - ${esc(state.tenant)}</h2>
+      <p class="hint">learned from every imported window of this tenant; the policy hunt judges new windows against it.</p>
+      <table><tr><th class="num">hosts</th><th class="num">internal</th><th class="num">external</th><th class="num">servers</th><th class="num">clients</th><th class="num">unknown</th></tr>
+      <tr><td class="num">${p.hosts}</td><td class="num">${p.internal}</td><td class="num">${p.external}</td><td class="num">${p.roles.server}</td><td class="num">${p.roles.client}</td><td class="num">${p.roles.unknown}</td></tr></table>
+      <h2>Inferred proxies</h2>
+      ${p.proxies.length ? `<table><tr><th>proxy</th><th class="num">clients</th><th class="num">ext targets</th><th class="num">users</th></tr>${p.proxies.map((x) => `<tr><td>${esc(x.ip)}</td><td class="num">${x.clients}</td><td class="num">${x.extTargets}</td><td class="num">${x.users}</td></tr>`).join('')}</table><p class="hint">heuristic: proxy-port fan-in from 3+ peers plus 8+ distinct external web targets - inferred, verify before acting.</p>` : '<div class="empty">none inferred - no host combines proxy-port fan-in with wide external web egress</div>'}
+      <h2>Dataset coverage</h2>
+      <p class="hint">${cov || 'no data yet'}</p>
+      <h2>Top hosts by traffic</h2>
+      <table><tr><th>ip</th><th>role</th><th class="num">peers</th><th class="num">external peers</th><th class="num">conns</th><th class="num">bytes</th><th class="num">datasets</th></tr>
+      ${p.top.map((h) => `<tr><td>${esc(h.ip)}</td><td>${esc(h.role)}</td><td class="num">${h.peers}</td><td class="num">${h.extPeerCount}</td><td class="num">${h.conns}</td><td class="num">${fmtBytes(h.bytes)}</td><td class="num">${h.datasetsSeen}</td></tr>`).join('')}</table>`);
   } catch (err) { showError(out, err); }
 }
 
 $('runDiff').onclick = runDiff;
 $('runAll').onclick = runAll;
 $('runNet').onclick = runNet;
+$('runBaseline').onclick = runBaseline;
 for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
 
 // ---------- ingest + train ----------

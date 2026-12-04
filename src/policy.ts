@@ -47,6 +47,33 @@ const DIRECT_EGRESS_SQL = `SELECT src_ip AS s, dst_ip AS d, dst_port AS p, COUNT
   WHERE dataset_id = ? AND dst_port IN (${WEB_PORT_SQL}) AND dst_ip IS NOT NULL AND src_ip <> dst_ip
   GROUP BY src_ip, dst_ip, dst_port`;
 
+/** A host the heuristic believes acts as a web proxy for its peers. Always presented as "inferred". */
+export interface InferredProxy {
+  ip: string;
+  clients: number;
+  /** distinct external web targets it fetched for its users */
+  extTargets: string[];
+  users: string[];
+}
+
+/**
+ * Proxy inference from history: inbound proxy-port conns from >=3 distinct peers AND outbound
+ * fan-out to >=8 distinct external web targets. Reused by huntPolicy and the profile summary.
+ */
+export function inferProxies(db: DatabaseSync, tenant: string, excludeDatasetId?: number): InferredProxy[] {
+  const scopeParams: (string | number | null)[] = [tenant, excludeDatasetId ?? null, excludeDatasetId ?? null];
+  const out: InferredProxy[] = [];
+  const candidates = db.prepare(PROXY_CANDIDATES_SQL).all(...scopeParams) as { p: string; clients: number }[];
+  for (const c of candidates) {
+    const users = db.prepare(PROXY_USERS_SQL).all(...scopeParams, c.p) as { u: string }[];
+    const ext = db.prepare(PROXY_EXT_SQL).all(...scopeParams, c.p) as { d: string }[];
+    const extSet = new Set(ext.map((r) => r.d).filter((d) => !isInternalIp(d)));
+    if (extSet.size < 8) continue;
+    out.push({ ip: c.p, clients: c.clients, extTargets: [...extSet], users: [...new Set(users.map((r) => r.u))].sort() });
+  }
+  return out;
+}
+
 export function huntPolicy(db: DatabaseSync, tenant: string, datasetId: number, opts: PolicyOpts = {}): PolicyFinding[] {
   const limit = opts.limit ?? 25;
   const findings: PolicyFinding[] = [];
@@ -141,25 +168,15 @@ export function huntPolicy(db: DatabaseSync, tenant: string, datasetId: number, 
       });
     }
 
-    // proxy-bypass: infer proxies from history, flag clients that used them going direct instead
-    const candidates = db
-      .prepare(PROXY_CANDIDATES_SQL)
-      .all(...scopeParams) as { p: string; clients: number }[];
-    for (const c of candidates) {
-      const users = db
-        .prepare(PROXY_USERS_SQL)
-        .all(...scopeParams, c.p) as { u: string }[];
-      const extTargets = db
-        .prepare(PROXY_EXT_SQL)
-        .all(...scopeParams, c.p) as { d: string }[];
-      const extSet = new Set(extTargets.map((r) => r.d).filter((d) => !isInternalIp(d)));
-      if (extSet.size < 8) continue; // not enough external fan-out to call this a proxy (heuristic, labeled as inferred in output)
-      const userSet = new Set(users.map((r) => r.u));
+    // proxy-bypass: inferred proxies from history, flag clients that used them going direct instead
+    for (const proxy of inferProxies(db, tenant, datasetId)) {
+      const extSet = new Set(proxy.extTargets);
+      const userSet = new Set(proxy.users);
       const direct = db
         .prepare(DIRECT_EGRESS_SQL)
         .all(datasetId) as { s: string; d: string; p: number | null; n: number }[];
       for (const r of direct) {
-        if (r.s === c.p || !userSet.has(r.s) || isInternalIp(r.d)) continue;
+        if (r.s === proxy.ip || !userSet.has(r.s) || isInternalIp(r.d)) continue;
         const sameTarget = extSet.has(r.d);
         findings.push({
           kind: 'proxy-bypass',
@@ -169,8 +186,8 @@ export function huntPolicy(db: DatabaseSync, tenant: string, datasetId: number, 
           conns: r.n,
           score: sameTarget ? 100 : 70,
           detail: sameTarget
-            ? `direct :${r.p ?? '?'} to ${r.d} - a target historically reached via inferred proxy ${c.p}`
-            : `direct :${r.p ?? '?'} to ${r.d} - this client historically used inferred proxy ${c.p}, not direct egress`,
+            ? `direct :${r.p ?? '?'} to ${r.d} - a target historically reached via inferred proxy ${proxy.ip}`
+            : `direct :${r.p ?? '?'} to ${r.d} - this client historically used inferred proxy ${proxy.ip}, not direct egress`,
         });
       }
     }

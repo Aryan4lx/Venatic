@@ -14,9 +14,12 @@ import {
   type Dataset,
 } from '../store.js';
 import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral } from '../hunts.js';
+import { huntPolicy, inferProxies } from '../policy.js';
+import { huntGaps } from '../gaps.js';
+import { isInternalIp, tenantProfile, type HostProfile } from '../profile.js';
 import { scoreHosts, trainAutoencoder } from '../nn.js';
 import { runEnsemble } from '../ensemble.js';
-import { hostInventory, netEdges, zoneFlows } from '../netmap.js';
+import { hostInventory, hostRoles, netEdges, zoneFlows, type Role } from '../netmap.js';
 import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset } from '../ingest.js';
 import { resolveDbPath } from '../config.js';
 
@@ -123,7 +126,7 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
   };
 }
 
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'ml-anomaly', 'ensemble'] as const;
+const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'ml-anomaly', 'ensemble'] as const;
 
 function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
@@ -170,6 +173,19 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
     case 'lateral':
       findings = huntLateral(db, ds.id, { minConns: num('min-conns'), limit: num('limit') });
       break;
+    case 'policy':
+      findings = huntPolicy(db, tenant, ds.id, { limit: num('limit') });
+      break;
+    case 'gaps': {
+      const g = huntGaps(db, tenant, { fromLabel: q.get('from') ?? undefined, toLabel: q.get('to') ?? undefined, limit: num('limit') });
+      const meta = (d: Pick<Dataset, 'label' | 'imported_at' | 'row_count'>) => ({ label: d.label, imported_at: d.imported_at, row_count: d.row_count });
+      if (!g) {
+        return { dataset: meta(ds), note: `visibility gaps need at least two events datasets - tenant '${tenant}' has fewer`, findings: [] };
+      }
+      const toDs = getDataset(db, tenant, g.to.label);
+      if (!toDs) throw new Error(`no dataset '${g.to.label}' for tenant '${tenant}'`);
+      return { dataset: meta(toDs), from: g.from.label, to: g.to.label, findings: g.gaps };
+    }
     case 'dnstunnel':
       findings = huntDnsTunnel(db, ds.id, { minConns: num('min-conns'), limit: num('limit') });
       break;
@@ -180,6 +196,43 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
       findings = await runEnsemble(db, ds.id, resolveDbPath(q.get('db') ?? undefined), tenant, num('limit') ?? 50);
   }
   return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, findings };
+}
+
+interface ProfileSummary {
+  hosts: number;
+  internal: number;
+  external: number;
+  roles: { server: number; client: number; unknown: number };
+  coverage: Record<string, number>;
+  proxies: { ip: string; clients: number; extTargets: number; users: number }[];
+  top: { ip: string; role: Role; peers: number; extPeerCount: number; conns: number; bytes: number; datasetsSeen: number }[];
+}
+
+function profileSummary(db: DatabaseSync, tenant: string): ProfileSummary {
+  const hosts = [...tenantProfile(db, tenant).values()];
+  const latest = db.prepare("SELECT id FROM datasets WHERE tenant = ? AND kind = 'events' ORDER BY imported_at DESC, id DESC LIMIT 1").get(tenant) as { id: number } | undefined;
+  const rolesMap: Map<string, Role> = latest ? hostRoles(db, latest.id) : new Map<string, Role>();
+  const roles = { server: 0, client: 0, unknown: 0 };
+  const roleOf = (h: HostProfile): Role => rolesMap.get(h.ip) ?? 'unknown';
+  for (const h of hosts) roles[roleOf(h)]++;
+  const coverage: Record<string, number> = {};
+  for (const h of hosts) {
+    const bucket = h.datasetsSeen >= 3 ? '3+' : String(h.datasetsSeen);
+    coverage[bucket] = (coverage[bucket] ?? 0) + 1;
+  }
+  return {
+    hosts: hosts.length,
+    internal: hosts.filter((h) => isInternalIp(h.ip)).length,
+    external: hosts.filter((h) => !isInternalIp(h.ip)).length,
+    roles,
+    coverage,
+    // heuristic inference, labeled "inferred" wherever shown
+    proxies: inferProxies(db, tenant).map((p) => ({ ip: p.ip, clients: p.clients, extTargets: p.extTargets.length, users: p.users.length })),
+    top: hosts
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, 25)
+      .map((h) => ({ ip: h.ip, role: roleOf(h), peers: h.peers, extPeerCount: h.extPeerCount, conns: h.conns, bytes: h.bytes, datasetsSeen: h.datasetsSeen })),
+  };
 }
 
 export async function startServe(o: ServeOpts = {}): Promise<{ port: number; close(): void; url: string }> {
@@ -236,6 +289,33 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           if (!tenant) throw new Error('tenant is required');
           const ds = resolveEventsDataset(db, tenant, url.searchParams.get('label'));
           return sendJson(res, 200, { edges: netEdges(db, ds.id), zoneFlows: zoneFlows(db, ds.id) });
+        }
+        case url.pathname === '/api/profile': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, profileSummary(db, tenant));
+        }
+        case url.pathname === '/api/host': {
+          const tenant = url.searchParams.get('tenant');
+          const ip = url.searchParams.get('ip');
+          if (!tenant || !ip) throw new Error('tenant and ip are required');
+          const hp = tenantProfile(db, tenant).get(ip);
+          if (!hp) return sendJson(res, 404, { error: `unknown host '${ip}' for tenant '${tenant}'` });
+          return sendJson(res, 200, {
+            ip: hp.ip,
+            peers: hp.peers,
+            peerIps: [...hp.peerIps].sort((a, b) => a.localeCompare(b)),
+            ports: [...hp.ports].sort((a, b) => a - b),
+            extPeerCount: hp.extPeerCount,
+            conns: hp.conns,
+            bytes: hp.bytes,
+            inboundServiceConns: hp.inboundServiceConns,
+            inboundServicePeers: hp.inboundServicePeers,
+            firstSeenMs: hp.firstSeenMs,
+            lastSeenMs: hp.lastSeenMs,
+            datasetsSeen: hp.datasetsSeen,
+            internal: isInternalIp(ip),
+          });
         }
         default:
           return sendJson(res, 404, { error: 'not found' });

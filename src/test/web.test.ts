@@ -41,6 +41,19 @@ for (let i = 0; i < 30; i++) {
 }
 mlw.flush();
 
+// deterministic tenant for the profile/baseline endpoints: two events windows
+const prof1 = createDataset(db, 'prof-test', 'prof-w1', 'events');
+const p1 = new EventWriter(db, prof1.id);
+p1.add({ ts: 1000, src_ip: '10.5.0.5', dst_ip: '10.5.0.2', dst_port: 445, proto: 'tcp' });
+p1.add({ ts: 1500, src_ip: '10.5.0.6', dst_ip: '10.5.0.2', dst_port: 445, proto: 'tcp' });
+p1.flush();
+const prof2 = createDataset(db, 'prof-test', 'prof-w2', 'events');
+const p2 = new EventWriter(db, prof2.id);
+p2.add({ ts: 2000, src_ip: '10.5.0.5', dst_ip: '10.5.0.2', dst_port: 445, proto: 'tcp' });
+p2.add({ ts: 2500, src_ip: '10.5.0.5', dst_ip: '10.5.0.2', dst_port: 445, proto: 'tcp' });
+p2.add({ ts: 2600, src_ip: '10.5.0.7', dst_ip: '10.5.0.9', dst_port: 80, proto: 'tcp' });
+p2.flush();
+
 const server = await startServe({ db: dbPath, port: 0, open: false });
 const base = `http://127.0.0.1:${server.port}`;
 
@@ -59,7 +72,11 @@ test('server serves the dashboard html and chart.js asset', async () => {
 
 test('GET /api/tenants lists tenants', async () => {
   const { body } = await getJson('/api/tenants');
-  assert.deepEqual(body, [{ tenant: 'acme', datasets: 3, hosts: 2 + 2 }, { tenant: 'ml-gui', datasets: 1, hosts: 0 }]);
+  assert.deepEqual(body, [
+    { tenant: 'acme', datasets: 3, hosts: 2 + 2 },
+    { tenant: 'ml-gui', datasets: 1, hosts: 0 },
+    { tenant: 'prof-test', datasets: 2, hosts: 0 },
+  ]);
 });
 
 test('GET /api/datasets filters by tenant', async () => {
@@ -236,6 +253,64 @@ test('GET /api/hunt supports the lateral hunt', async () => {
   const { status, body } = await getJson('/api/hunt?tenant=acme&hunt=lateral');
   assert.equal(status, 200);
   assert.ok(Array.isArray(body.findings));
+});
+
+test('GET /api/hunt supports the policy hunt', async () => {
+  const { status, body } = await getJson('/api/hunt?tenant=prof-test&hunt=policy');
+  assert.equal(status, 200);
+  assert.ok(Array.isArray(body.findings));
+  const bad = await getJson('/api/hunt?tenant=prof-test&hunt=policy&limit=abc');
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /invalid limit/);
+});
+
+test('GET /api/hunt supports the gaps hunt with new and vanished hosts', async () => {
+  const { status, body } = await getJson('/api/hunt?tenant=prof-test&hunt=gaps');
+  assert.equal(status, 200);
+  assert.equal(body.from, 'prof-w1');
+  assert.equal(body.to, 'prof-w2');
+  assert.equal(body.findings.length, 3); // .7/.9 new in w2, .6 vanished from w1
+  const reversed = await getJson('/api/hunt?tenant=prof-test&hunt=gaps&from=prof-w2&to=prof-w1');
+  assert.equal(reversed.status, 200);
+  assert.equal(reversed.body.from, 'prof-w2');
+});
+
+test('gaps hunt is honestly empty with a single events dataset', async () => {
+  const { status, body } = await getJson('/api/hunt?tenant=ml-gui&hunt=gaps');
+  assert.equal(status, 200);
+  assert.deepEqual(body.findings, []);
+  assert.match(body.note, /two events datasets/);
+});
+
+test('GET /api/profile summarizes tenant history', async () => {
+  const r = await getJson('/api/profile?tenant=prof-test');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.hosts, 5); // .5 .6 .2 .7 .9
+  assert.equal(r.body.internal, 5);
+  assert.equal(r.body.external, 0);
+  assert.deepEqual(r.body.proxies, []);
+  assert.equal(r.body.coverage['1'], 3);
+  assert.equal(r.body.coverage['2'], 2);
+  assert.equal(r.body.roles.client, 2); // .5 and .2 in the newest window
+  const noTenant = await getJson('/api/profile');
+  assert.equal(noTenant.status, 400);
+  const empty = await getJson('/api/profile?tenant=ghost');
+  assert.equal(empty.status, 200);
+  assert.equal(empty.body.hosts, 0);
+});
+
+test('GET /api/host returns one host profile', async () => {
+  const r = await getJson('/api/host?tenant=prof-test&ip=10.5.0.5');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.ip, '10.5.0.5');
+  assert.equal(r.body.peers, 1);
+  assert.deepEqual(r.body.ports, [445]);
+  assert.equal(r.body.datasetsSeen, 2);
+  assert.equal(r.body.internal, true);
+  const miss = await getJson('/api/host?tenant=prof-test&ip=10.9.9.9');
+  assert.equal(miss.status, 404);
+  const noIp = await getJson('/api/host?tenant=prof-test');
+  assert.equal(noIp.status, 400);
 });
 
 test('server closes cleanly', () => {
