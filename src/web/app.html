@@ -109,7 +109,7 @@
   <section id="tab-hunts" class="tabpane">
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, ML outliers - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, policy violations, visibility gaps, ML outliers - and ranks everything into one triage queue.">?</span>
     </div>
     <div id="huntOut"></div>
   </section>
@@ -213,8 +213,8 @@ function setHtml(el, html) {
   el.replaceChildren(...new DOMParser().parseFromString(html, 'text/html').body.childNodes);
 }
 async function api(path, params = {}) {
-  const qs = new URLSearchParams({ tenant: state.tenant, ...params }).toString();
-  const res = await fetch(`${path}?${qs}`, { headers: tokenHeaders() });
+  const qs = new URLSearchParams(Object.entries({ tenant: state.tenant, ...params }).filter(([, v]) => v !== null && v !== undefined)).toString();
+  const res = await fetch(qs ? `${path}?${qs}` : path, { headers: tokenHeaders() });
   if (res.status === 401) { promptToken(); throw new Error('dashboard is locked - enter the password to continue'); }
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || res.statusText);
@@ -286,7 +286,7 @@ function showError(container, err) {
 
 // ---------- tenants + datasets ----------
 async function loadTenants() {
-  const tenants = await (await fetch('/api/tenants')).json();
+  const tenants = await api('/api/tenants');
   const sel = $('tenant');
   setHtml(sel, tenants.map((t) => `<option>${esc(t.tenant)}</option>`).join(''));
   setHtml($('tenantOpts'), tenants.map((t) => `<option value="${esc(t.tenant)}">`).join(''));
@@ -807,14 +807,20 @@ $('trainForm').onsubmit = async (ev) => {
   } catch (err) { showError(out, err); }
 };
 
-loadTenants().catch((err) => showError(document.querySelector('main'), err));
+// a boot error must not wipe the tab panes - only legacy layouts without panes render into main
+function bootFail(err) {
+  const main = document.querySelector('main');
+  if (main.querySelector('.tabpane')) { showTab('hunts'); showError($('huntOut'), err); }
+  else showError(main, err);
+}
+loadTenants().catch(bootFail);
 
 $('lockForm').onsubmit = (ev) => {
   ev.preventDefault();
   sessionStorage.setItem('venatic-token', $('lockPw').value);
   $('lockPw').value = '';
   $('lock').hidden = true;
-  loadTenants().catch((err) => showError(document.querySelector('main'), err));
+  loadTenants().catch(bootFail);
 };
 </script>
 </body>
