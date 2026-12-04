@@ -63,7 +63,7 @@ test('suspicious-ua: tooling agents flagged, browsers and normal traffic not', (
     httpEvent(db, ds, '10.0.0.5', '/api/y', 200, 'curl/8.0.1');
     httpEvent(db, ds, '10.0.0.5', '/api/z', 200, 'python-requests/2.31');
     httpEvent(db, ds, '10.0.0.6', '/page', 200, 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0');
-    httpEvent(db, ds, '10.0.0.8', '/p', 200, null); // empty UA is its own signal
+    httpEvent(db, ds, '10.0.0.8', '/p', 200, null); // empty UA is its own signal (the dataset has real UAs to contrast)
     const r = huntWeb(db, ds);
     const uas = r.filter((f) => f.kind === 'suspicious-ua');
     assert.equal(uas.length, 3); // (src, ua) groups: .5+curl, .5+python-requests, .8+empty
@@ -74,6 +74,36 @@ test('suspicious-ua: tooling agents flagged, browsers and normal traffic not', (
     assert.equal(curl.score, 50);
     assert.ok(uas.some((f) => f.src_ip === '10.0.0.8'));
     assert.ok(!uas.some((f) => f.src_ip === '10.0.0.6'));
+  });
+});
+
+test('suspicious-ua: a dataset with no user-agents at all is not flagged (nothing to contrast)', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 5; i++) httpEvent(db, ds, '10.0.0.5', `/p${i}`, 200, null);
+    httpEvent(db, ds, '10.0.0.6', '/p', 200, '');
+    const r = huntWeb(db, ds);
+    assert.ok(!r.some((f) => f.kind === 'suspicious-ua'));
+  });
+});
+
+test('exploit-pattern: bare product words in ordinary paths are not flagged', () => {
+  withTempDb((db, ds) => {
+    httpEvent(db, ds, '10.0.0.6', '/powershell-cheatsheet.html', 200, 'Mozilla/5.0');
+    httpEvent(db, ds, '10.0.0.6', '/docs/uname-and-uname-utilities', 200, 'Mozilla/5.0');
+    assert.ok(!huntWeb(db, ds).some((f) => f.kind === 'exploit-pattern'));
+  });
+});
+
+test('exploit-pattern: sqli probes pinned (encoded union select, quote-or-equals)', () => {
+  withTempDb((db, ds) => {
+    httpEvent(db, ds, '10.0.0.5', '/search?q=union%20select%20password', 200, 'Mozilla/5.0');
+    httpEvent(db, ds, '10.0.0.5', "/login?u=admin' or '1'='1", 200, 'Mozilla/5.0');
+    const ex = huntWeb(db, ds).filter((f) => f.kind === 'exploit-pattern');
+    // same (src, dst, tag) -> one finding, both probe uris as samples
+    assert.equal(ex.length, 1);
+    assert.equal(ex[0].conns, 2);
+    assert.equal(ex[0].samples.length, 2);
+    assert.ok(ex[0].detail.includes('sqli-probe'));
   });
 });
 

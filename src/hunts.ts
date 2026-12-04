@@ -602,10 +602,10 @@ const BROWSER_UA_RE = /(mozilla|chrome|safari|firefox|edge|opera|msie)/i;
 const EXPLOIT_PATTERNS: { tag: string; re: RegExp }[] = [
   { tag: 'path-traversal', re: /\.\.[\\/]|%2e%2e/i },
   { tag: 'sensitive-file', re: /etc\/passwd|proc\/self|win\.ini|boot\.ini/i },
-  { tag: 'cmd-injection', re: /[?&](cmd|exec|command)=|whoami|uname|powershell|%3b\s*(id|cat)\b/i },
+  { tag: 'cmd-injection', re: /[?&](?:cmd|exec|command)=|[?&=](?:whoami|uname|powershell)(?:\b|&|$)|%3b\s*(?:id|cat)\b/i },
   { tag: 'jndi-lookup', re: /\$\{jndi:/i },
   { tag: 'xss-probe', re: /<script|%3cscript/i },
-  { tag: 'sqli-probe', re: /union[\s+%20]+select|%20or%201%3d1|'?\s*or\s*'?1'?'?=%'?1/i },
+  { tag: 'sqli-probe', re: /union(?:\s|\+|%20)+select|%20or%201%3d1|'\s*or\s*'1'\s*=\s*'1/i },
 ];
 
 interface HttpGroup {
@@ -634,6 +634,8 @@ export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: num
   const limit = opts.limit ?? 25;
   const min404 = opts.min404 ?? 20;
   const groups = httpGroups(db, datasetId);
+  // a dataset that never carries user-agents says nothing about tooling - only flag empty UA when real ones exist to contrast with
+  const hasRealUa = groups.some((g) => g.ua !== null && g.ua !== '');
   const findings: WebFinding[] = [];
 
   const notFound = new Map<string, { conns: number; uris: Set<string> }>();
@@ -646,7 +648,10 @@ export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: num
       st.uris.add(g.uri);
       notFound.set(g.src, st);
     }
-    if (g.ua === null || g.ua === '' || (TOOL_UA_RE.test(g.ua) && !BROWSER_UA_RE.test(g.ua))) {
+    const uaFlag = g.ua === null || g.ua === ''
+      ? hasRealUa
+      : TOOL_UA_RE.test(g.ua) && !BROWSER_UA_RE.test(g.ua);
+    if (uaFlag) {
       const key = `${g.src}|${g.ua ?? ''}`;
       const st = uas.get(key) ?? { src: g.src, ua: g.ua, conns: 0, uris: new Set<string>() };
       st.conns += g.n;

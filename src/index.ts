@@ -560,7 +560,7 @@ program
   .option('--to <label>', 'gaps hunt: newer dataset label (default: newest events dataset)')
   .option('--json', 'print findings as JSON to stdout', false)
   .option('--limit <n>', 'max findings to show', '25')
-  .option('--min-conns <n>', 'min connections per pair/domain (beaconing, dnstunnel)')
+  .option('--min-conns <n>', 'min connections per pair/domain (beaconing, dnstunnel) / min 404s (web)')
   .option('--max-cv <x>', 'beaconing: max interval coefficient of variation (default 0.2; lower = stricter)')
   .option('--min-interval <dur>', 'beaconing: ignore pairs with mean interval below this (e.g. 500ms, 5s; default 1s)')
   .option('--min-duration <dur>', 'long-conns: minimum duration (e.g. 90m, 2h; default 1h)')

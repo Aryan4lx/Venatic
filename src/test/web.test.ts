@@ -336,6 +336,10 @@ test('GET /api/events drills down into raw rows', async () => {
   assert.ok(srcOnly.body.events.every((e: any) => e.src_ip === '10.0.0.5' && e.dst_port === 443));
   const pair = await getJson('/api/events?tenant=prof-test&label=prof-w2&src=10.5.0.5&dst=10.5.0.2');
   assert.equal(pair.body.events.length, 2);
+  const dstOnly = await getJson('/api/events?tenant=prof-test&label=prof-w2&dst=10.5.0.2');
+  assert.equal(dstOnly.status, 200);
+  assert.equal(dstOnly.body.events.length, 2);
+  assert.ok(dstOnly.body.events.every((e: any) => e.dst_ip === '10.5.0.2'));
   const capped = await getJson('/api/events?tenant=acme&label=zeek-test&limit=5');
   assert.equal(capped.body.events.length, 5);
   const badLimit = await getJson('/api/events?tenant=acme&label=zeek-test&limit=abc');
@@ -354,6 +358,8 @@ test('password auth guards the API when configured', async () => {
   assert.equal(shell.status, 200); // the app shell loads, then the UI prompts
   const noTok = await fetch(lb + '/api/tenants');
   assert.equal(noTok.status, 401);
+  const noTokEvents = await fetch(lb + '/api/events');
+  assert.equal(noTokEvents.status, 401); // the drill-down route sits behind the same gate
   const bad = await fetch(lb + '/api/tenants', { headers: { 'x-venatic-token': 'wrong' } });
   assert.equal(bad.status, 401);
   const ok = await fetch(lb + '/api/tenants', { headers: { 'x-venatic-token': 's3cret' } });

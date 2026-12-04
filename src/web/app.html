@@ -84,8 +84,8 @@
   #evPanel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; width: min(880px, 100%); max-height: 80vh; overflow: auto; padding: 16px 20px; }
   #evHead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   #evHead span { font-weight: 600; }
-  .ev-btn { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; }
-  .ev-btn:hover { border-color: var(--accent); }
+  .ev-btn, #evClose { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+  .ev-btn:hover, #evClose:hover { border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -198,7 +198,7 @@
 </main>
 <div id="evModal" hidden>
 <div id="evPanel">
-<div id="evHead"><span id="evTitle"></span><button id="evClose" class="ev-btn">close</button></div>
+<div id="evHead"><span id="evTitle"></span><button id="evClose">close</button></div>
 <div id="evBody"></div>
 </div>
 </div>
@@ -790,6 +790,8 @@ $('runBaseline').onclick = runBaseline;
 for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
 
 // ---------- web anomalies + drill-down ----------
+// generation token: rapid re-clicks must not let a stale fetch overwrite a newer modal render
+let evRun = 0;
 const WEB_KINDS = { '404-burst': '404 burst', 'suspicious-ua': 'tooling UA', 'exploit-pattern': 'exploit probe' };
 function renderWeb(rows) {
   if (!rows.length) return '';
@@ -800,6 +802,7 @@ function renderWeb(rows) {
 }
 
 async function openEvents(src, dst) {
+  const run = ++evRun;
   const modal = $('evModal');
   modal.hidden = false;
   $('evTitle').textContent = `events from ${src}${dst ? ` to ${dst}` : ''}`;
@@ -808,6 +811,7 @@ async function openEvents(src, dst) {
   try {
     const r = await api('/api/events', { label: $('huntDs').value || undefined, src, dst, limit: 200 });
     const evs = r.events;
+    if (run !== evRun) return;
     if (!evs.length) { setHtml(body, '<div class="empty">no raw rows match this filter in the selected dataset</div>'); return; }
     setHtml(body, `
       <p class="hint">${evs.length} of ${r.dataset.row_count.toLocaleString()} rows - newest first</p>
@@ -815,8 +819,9 @@ async function openEvents(src, dst) {
       ${evs.map((e) => {
         const http = e.uri ? `${e.method ?? ''} ${e.uri}${e.status != null ? ' -> ' + e.status : ''}` : '';
         return `<tr><td>${new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19)}</td><td>${esc(e.src_ip ?? '-')}</td><td>${esc(e.dst_ip ?? '-')}</td><td class="num">${e.dst_port ?? '-'}</td><td class="num">${fmtDuration(e.duration_ms)}</td><td class="num">${fmtBytes(e.bytes_sent)}</td><td class="num">${fmtBytes(e.bytes_recv)}</td><td class="hint">${esc(http)}</td></tr>`;
-      }).join('')}</table>`);
-  } catch (err) { showError(body, err); }
+        }).join('')}</table>`);
+    if (run !== evRun) return;
+  } catch (err) { if (run === evRun) showError(body, err); }
 }
 
 document.addEventListener('click', (e) => {
