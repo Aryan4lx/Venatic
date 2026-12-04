@@ -35,6 +35,7 @@
   .chip small { color: var(--muted); text-transform: uppercase; font-size: 10px; letter-spacing: 1px; }
   .chip.new b { color: var(--red); } .chip.removed b { color: var(--muted); }
   .chip.changed b { color: var(--yellow); } .chip.unchanged b { color: var(--green); }
+  .cap { display: inline-block; border: 1px solid var(--border); border-radius: 4px; padding: 1px 7px; margin: 1px 3px 1px 0; font-size: 11px; color: var(--muted); }
   table { border-collapse: collapse; width: 100%; margin: 8px 0 4px; }
   th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
@@ -103,6 +104,7 @@
   <button class="tab" data-tab="diff" aria-selected="false">DNS baseline</button>
   <button class="tab" data-tab="net" aria-selected="false">Network</button>
   <button class="tab" data-tab="baseline" aria-selected="false">Baseline</button>
+  <button class="tab" data-tab="coverage" aria-selected="false">Coverage</button>
   <button class="tab" data-tab="data" aria-selected="false">Data &amp; models</button>
 </nav>
 <main>
@@ -148,6 +150,26 @@
       <span class="help" tabindex="0" title="Profiles every host across ALL of this tenant's datasets - peers, ports, inferred proxies, coverage. This is the learned expectation the policy hunt judges each window against.">?</span>
     </div>
     <div id="baselineOut"></div>
+  </section>
+
+  <section id="tab-coverage" class="tabpane" hidden>
+    <h2>Import asset inventory (.xlsx)</h2>
+    <form id="invForm" class="form">
+      <label for="invPath">xlsx path</label>
+      <div><input id="invPath" type="text" required placeholder="C:\inventory\cmdb.xlsx">
+        <span class="help" tabindex="0" title="An Excel file on the machine running venatic serve - columns are matched by header synonyms (server/hostname, ip/address, subnet/range, site/location, role/type, owner/team). Read directly, nothing is uploaded.">?</span></div>
+      <label for="invReplace">replace</label>
+      <div><input id="invReplace" type="checkbox"> <span class="hint">clear this tenant's inventory first</span>
+        <span class="help" tabindex="0" title="Deletes the tenant's stored asset list before importing. Off = matching assets update in place instead of duplicating.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Import inventory</button></div>
+    </form>
+    <div id="invOut"></div>
+    <div class="toolbar">
+      <button id="runCoverage" class="primary">Audit coverage</button>
+      <span class="help" tabindex="0" title="Three tenant-wide audits: which ranges each data source can see (and which are blind), where external egress concentrates (proxy/NAT chokepoints), and whether observed traffic matches the declared inventory.">?</span>
+    </div>
+    <div id="coverageOut"></div>
   </section>
 
   <section id="tab-data" class="tabpane" hidden>
@@ -255,7 +277,7 @@ function showTab(name) {
     b.setAttribute('aria-selected', String(b.dataset.tab === name));
   }
   for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
-  $('scopebar').hidden = name === 'diff' || name === 'data' || name === 'baseline';
+  $('scopebar').hidden = name === 'diff' || name === 'data' || name === 'baseline' || name === 'coverage';
 }
 function fmtBytes(n) {
   if (n === null || n === undefined) return '-';
@@ -831,6 +853,110 @@ document.addEventListener('click', (e) => {
 $('evClose').onclick = () => { $('evModal').hidden = true; };
 $('evModal').addEventListener('click', (e) => { if (e.target === $('evModal')) $('evModal').hidden = true; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('evModal').hidden = true; });
+
+// ---------- coverage audit ----------
+const COV_FINDING_LABELS = {
+  'dns-dark': 'DNS-dark range', 'narrow-coverage': 'narrow coverage',
+  'range-funnel': 'egress funnel', 'bypasser': 'funnel bypasser', 'dark-hop': 'dark hop',
+  'undeclared-ip': 'undeclared host', 'declared-never-seen': 'declared, never seen', 'server-never-serving': 'server never served',
+};
+function findingTable(rows) {
+  if (!rows.length) return '<div class="empty">none</div>';
+  return `<table><tr><th>score</th><th>kind</th><th>subject</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(COV_FINDING_LABELS[r.kind] ?? r.kind)}</td>
+      <td><b>${esc(r.subject ?? r.range ?? r.ip ?? '-')}</b></td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`;
+}
+
+function renderCoverageMatrix(p) {
+  if (!p) return '';
+  if (p.note) return `<h2>Coverage matrix</h2><div class="empty">${esc(p.note)}</div>`;
+  const flagged = new Set(p.findings.map((f) => f.range));
+  return `<h2>Coverage matrix (${p.matrix.length})</h2>
+    <p class="hint">what each internal range looks like across every imported source; dimmed rows carry blind-spot findings below.</p>
+    <table><tr><th>range</th><th>origin</th><th>capabilities</th><th class="num">hosts</th><th class="num">conns</th><th>seen by</th></tr>
+    ${p.matrix.map((r) => `<tr${flagged.has(r.range) ? ' style="opacity:.55"' : ''}>
+      <td><b>${esc(r.range)}</b></td><td class="hint">${esc(r.origin)}</td>
+      <td>${r.capabilities.map((c) => `<span class="cap">${esc(c)}</span>`).join('')}</td>
+      <td class="num">${r.hosts}</td><td class="num">${r.conns}</td>
+      <td class="hint">${esc(r.datasets.join(', '))}</td></tr>`).join('')}</table>
+    <h2>Blind-spot findings (${p.findings.length})</h2>${findingTable(p.findings)}`;
+}
+
+function renderChokepoints(p) {
+  if (!p) return '';
+  if (p.note) return `<h2>Egress chokepoints</h2><div class="empty">${esc(p.note)}</div>`;
+  const fun = (r) => (r.funnelHop ? `${esc(r.funnelHop)} (${Math.round(r.funnelRatio * 100)}%)` : '-');
+  return `<h2>Egress paths per range</h2>
+    <p class="hint">how each range reaches the outside: directly, or through an inferred proxy/NAT hop. A range funneled through one hop means losing that box takes the visibility with it.</p>
+    <table><tr><th>range</th><th class="num">ext hosts</th><th class="num">direct</th><th class="num">via hop</th><th class="num">no egress seen</th><th>funnel</th></tr>
+    ${p.ranges.map((r) => `<tr><td><b>${esc(r.range)}</b></td><td class="num">${r.extHosts}</td><td class="num">${r.direct}</td>
+      <td class="num">${r.viaHop}</td><td class="num">${r.noEgressSeen}</td><td class="hint">${fun(r)}</td></tr>`).join('')}</table>
+    <h2>Inferred hops (${p.hops.length})</h2>
+    ${p.hops.length ? `<table><tr><th>ip</th><th>kind</th><th class="num">clients</th><th class="num">ext targets</th></tr>
+      ${p.hops.map((h) => `<tr><td><b>${esc(h.ip)}</b></td><td>${esc(h.kind)}</td><td class="num">${h.clients}</td><td class="num">${h.extTargets}</td></tr>`).join('')}</table>
+      <p class="hint">heuristic gates (proxy-port fan-in, NAT-style fan-out) - likely path, not proven routing; verify before acting.</p>` : '<div class="empty">no proxy/NAT hop inferred</div>'}
+    ${p.resolverHops.length ? `<p class="hint">DNS-resolver-shaped hubs excluded from funnel analysis: ${p.resolverHops.map(esc).join(', ')}</p>` : ''}
+    <h2>Chokepoint findings (${p.findings.length})</h2>${findingTable(p.findings)}`;
+}
+
+function renderReconciliation(p) {
+  if (!p) return '';
+  if (p.note) return `<h2>Inventory reconciliation</h2><div class="empty">${esc(p.note)}</div>`;
+  const s = p.summary;
+  return `<h2>Inventory reconciliation</h2>
+    <p class="hint">declared assets (imported .xlsx) vs observed traffic: unknown devices, dead inventory rows, servers that never served.</p>
+    <div class="chips">
+      <div class="chip"><b>${s.hosts}</b><small>host assets</small></div>
+      <div class="chip"><b>${s.ranges}</b><small>range assets</small></div>
+      <div class="chip"><b>${s.nameOnly}</b><small>name-only</small></div>
+      <div class="chip"><b>${s.observedIps}</b><small>observed ips</small></div>
+      <div class="chip"><b>${s.undeclared}</b><small>undeclared</small></div>
+    </div>
+    <h2>Reconciliation findings (${p.findings.length})</h2>${findingTable(p.findings)}`;
+}
+
+function renderAssets(a) {
+  if (!a.assets.length) return '<h2>Stored assets</h2><div class="empty">no inventory imported yet - the audit runs on auto-derived ranges alone</div>';
+  const shown = a.assets.slice(0, 50);
+  return `<h2>Stored assets (${a.assets.length})</h2>${a.assets.length > shown.length ? `<span class="hint">showing first ${shown.length}</span>` : ''}
+    <table><tr><th>kind</th><th>name</th><th>ip / cidr</th><th>site</th><th>role</th><th>owner</th></tr>
+    ${shown.map((r) => `<tr><td>${esc(r.kind)}</td><td>${esc(r.name ?? '-')}</td>
+      <td>${esc(r.ip ?? r.cidr ?? '-')}</td><td class="hint">${esc(r.site ?? '-')}</td>
+      <td class="hint">${esc(r.role ?? '-')}</td><td class="hint">${esc(r.owner ?? '-')}</td></tr>`).join('')}</table>`;
+}
+
+async function runCoverage() {
+  const out = $('coverageOut');
+  if (!state.tenant) return;
+  out.innerHTML = '<div class="empty">auditing...</div>';
+  try {
+    // allSettled: a tenant with no events data yet fails all three hunts with the same honest message
+    const settled = await Promise.allSettled(['coverage', 'chokepoints', 'inventory'].map((n) => api('/api/hunt', { hunt: n })));
+    const vals = settled.map((s) => (s.status === 'fulfilled' ? s.value : null));
+    const errs = [...new Set(settled.filter((s) => s.status === 'rejected').map((s) => s.reason?.message ?? 'failed'))];
+    const assets = await api('/api/assets');
+    setHtml(out, `
+      ${errs.length ? `<div class="empty">${esc(errs.join('; '))}</div>` : ''}
+      ${renderCoverageMatrix(vals[0])}
+      ${renderChokepoints(vals[1])}
+      ${renderReconciliation(vals[2])}
+      ${renderAssets(assets)}`);
+  } catch (err) { showError(out, err); }
+}
+
+$('runCoverage').onclick = runCoverage;
+$('invForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('invOut');
+  if (!state.tenant) return;
+  const path = $('invPath').value.trim();
+  if (!path) return;
+  try {
+    const r = await apiPost('/api/import-inventory', { tenant: state.tenant, path, replace: $('invReplace').checked });
+    setHtml(out, `<div class="meta">imported: ${r.added} added, ${r.updated} updated, ${r.skipped} skipped</div>${r.note ? `<div class="hint">${esc(r.note)}</div>` : ''}`);
+    await runCoverage();
+  } catch (err) { showError(out, err); }
+};
 
 // ---------- ingest + train ----------
 $('ingestForm').onsubmit = async (ev) => {
