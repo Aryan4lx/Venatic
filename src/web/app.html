@@ -864,7 +864,7 @@ function findingTable(rows) {
   if (!rows.length) return '<div class="empty">none</div>';
   return `<table><tr><th>score</th><th>kind</th><th>subject</th><th>detail</th></tr>
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(COV_FINDING_LABELS[r.kind] ?? r.kind)}</td>
-      <td><b>${esc(r.subject ?? r.range ?? r.ip ?? '-')}</b></td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`;
+      <td><b>${esc(r.subject ?? r.ip ?? r.range ?? '-')}</b></td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`;
 }
 
 function renderCoverageMatrix(p) {
