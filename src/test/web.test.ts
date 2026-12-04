@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
@@ -378,6 +378,105 @@ test('VENATIC_PASSWORD env enables the same guard', async () => {
   } finally {
     delete process.env.VENATIC_PASSWORD;
   }
+});
+
+// --- coverage / inventory endpoints (phase 9) ---
+
+// minimal STORED (uncompressed) zip builder - same trick as inventory.test.ts but method 0
+type ZipPart = { name: string; data: Buffer };
+function buildXlsxStored(parts: ZipPart[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const p of parts) {
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(0, 8);
+    head.writeUInt32LE(p.data.length, 18); head.writeUInt32LE(p.data.length, 22); head.writeUInt16LE(p.name.length, 26);
+    locals.push(head, Buffer.from(p.name), p.data);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0, 10);
+    c.writeUInt32LE(p.data.length, 20); c.writeUInt32LE(p.data.length, 24); c.writeUInt16LE(p.name.length, 28); c.writeUInt32LE(offset, 42);
+    centrals.push(c, Buffer.from(p.name));
+    offset += head.length + p.name.length + p.data.length;
+  }
+  const central = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(parts.length, 8); end.writeUInt16LE(parts.length, 10);
+  end.writeUInt32LE(central.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, central, end]);
+}
+const cell = (ref: string, v: string) => `<c r="${ref}" t="inlineStr"><is><t>${v}</t></is></c>`;
+const invSheet = (header: string, row2: string) => `<?xml version="1.0"?><worksheet><sheetData><row r="1">${header}</row><row r="2">${row2}</row></sheetData></worksheet>`;
+
+function xlsxWithSheet(sheetXml: string): Buffer {
+  return buildXlsxStored([
+    { name: 'xl/workbook.xml', data: Buffer.from('<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Assets" sheetId="1" r:id="rId1"/></sheets></workbook>') },
+    { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>') },
+    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml) },
+  ]);
+}
+
+test('coverage endpoints: assets list, xlsx import, coverage hunts', async () => {
+  // 1. no assets yet -> empty list
+  const empty = await getJson('/api/assets?tenant=acme');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body, { hosts: 0, ranges: 0, nameOnly: 0, assets: [] });
+
+  // 2. import a valid xlsx via the API
+  const xlsxPath = join(dir, 'assets-api.xlsx');
+  writeFileSync(
+    xlsxPath,
+    xlsxWithSheet(
+      `<?xml version="1.0"?><worksheet><sheetData>` +
+        `<row r="1">${cell('A1', 'Server Name')}${cell('B1', 'IP Address')}${cell('C1', 'Subnet')}${cell('D1', 'Role')}</row>` +
+        `<row r="2">${cell('A2', 'srv01')}${cell('B2', '10.0.0.5')}${cell('D2', 'server')}</row>` +
+        `<row r="3">${cell('A3', 'branch net')}${cell('C3', '10.0.0.0/24')}</row>` +
+        `</sheetData></worksheet>`
+    )
+  );
+  const imp = await postJson('/api/import-inventory', { tenant: 'acme', path: xlsxPath });
+  assert.equal(imp.status, 200);
+  assert.equal(imp.body.added, 2);
+
+  // 3. assets now listed (host + range rows)
+  const listed = await getJson('/api/assets?tenant=acme');
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.hosts, 1);
+  assert.equal(listed.body.ranges, 1);
+  assert.equal(listed.body.assets[0].name, 'srv01');
+
+  // 4. garbage headers -> 400 with the parser message
+  const junkPath = join(dir, 'junk.xlsx');
+  writeFileSync(junkPath, xlsxWithSheet(invSheet(cell('A1', 'nonsense header'), cell('A2', 'x'))));
+  const junk = await postJson('/api/import-inventory', { tenant: 'acme', path: junkPath });
+  assert.equal(junk.status, 400);
+  assert.match(junk.body.error, /no recognizable columns/);
+
+  // 5. missing path / missing file -> 400
+  const noPath = await postJson('/api/import-inventory', { tenant: 'acme' });
+  assert.equal(noPath.status, 400);
+  assert.match(noPath.body.error, /path is required/);
+  const noFile = await postJson('/api/import-inventory', { tenant: 'acme', path: join(dir, 'nope.xlsx') });
+  assert.equal(noFile.status, 400);
+
+  // 6. coverage hunts are tenant-scoped and carry the dataset meta
+  const cov = await getJson('/api/hunt?tenant=acme&hunt=coverage');
+  assert.equal(cov.status, 200);
+  assert.ok(Array.isArray(cov.body.matrix));
+  assert.ok(Array.isArray(cov.body.findings));
+  assert.equal(cov.body.dataset.label, 'zeek-test');
+  const choke = await getJson('/api/hunt?tenant=acme&hunt=chokepoints');
+  assert.equal(choke.status, 200);
+  assert.ok(Array.isArray(choke.body.hops));
+  assert.ok(Array.isArray(choke.body.resolverHops));
+  const inv = await getJson('/api/hunt?tenant=acme&hunt=inventory');
+  assert.equal(inv.status, 200);
+  assert.equal(inv.body.summary.hosts, 1);
+
+  // 7. unknown hunt name still rejected
+  const bad = await getJson('/api/hunt?tenant=acme&hunt=coverage2');
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /unknown hunt/);
 });
 
 test('server closes cleanly', () => {

@@ -85,7 +85,11 @@ export function parseInventorySheet(rows: string[][]): ParsedSheet | { error: st
       skipped++;
       continue;
     }
-    const bounds = cidrRaw ? rangeBounds(cidrRaw) : null;
+    // a specific ip makes the row a host asset (subnet column is context); a cidr with no ip is a range
+    const isV4 = ipRaw !== null && ip2long(ipRaw) !== null && isPrivateV4(ipRaw);
+    const isV6 = ipRaw !== null && /^[0-9a-f:]{2,45}$/i.test(ipRaw); // v6 kept as exact-match string
+    const ip = isV4 || isV6 ? ipRaw : null;
+    const bounds = ip === null && cidrRaw ? rangeBounds(cidrRaw) : null;
     if (bounds) {
       assets.push({
         kind: 'range', name, ip: null, cidr: cidrRaw,
@@ -94,9 +98,6 @@ export function parseInventorySheet(rows: string[][]): ParsedSheet | { error: st
       });
       continue;
     }
-    const isV4 = ipRaw !== null && ip2long(ipRaw) !== null && isPrivateV4(ipRaw);
-    const isV6 = ipRaw !== null && /^[0-9a-f:]{2,45}$/i.test(ipRaw); // v6 kept as exact-match string
-    const ip = isV4 || isV6 ? ipRaw : null;
     if (ip === null && name === null) {
       skipped++;
       continue;

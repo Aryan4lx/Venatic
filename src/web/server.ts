@@ -21,6 +21,10 @@ import { isInternalIp, tenantProfile, type HostProfile } from '../profile.js';
 import { scoreHosts, trainAutoencoder } from '../nn.js';
 import { runEnsemble } from '../ensemble.js';
 import { hostInventory, hostRoles, netEdges, zoneFlows, type Role } from '../netmap.js';
+import { tenantRanges } from '../ranges.js';
+import { tenantChokepoints } from '../chokepoints.js';
+import { tenantInventory, importInventory } from '../inventory.js';
+import { readXlsx } from '../xlsx.js';
 import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset } from '../ingest.js';
 import { resolveDbPath } from '../config.js';
 
@@ -129,7 +133,7 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
   };
 }
 
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'web', 'ml-anomaly', 'ensemble'] as const;
+const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'ml-anomaly', 'ensemble'] as const;
 
 function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
@@ -182,6 +186,13 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
     case 'policy':
       findings = huntPolicy(db, tenant, ds.id, { limit: num('limit') });
       break;
+    // tenant-scoped coverage hunts: full result spread alongside the dataset meta
+    case 'coverage':
+      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantRanges(db, tenant) };
+    case 'chokepoints':
+      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantChokepoints(db, tenant) };
+    case 'inventory':
+      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantInventory(db, tenant) };
     case 'gaps': {
       const g = huntGaps(db, tenant, { fromLabel: q.get('from') ?? undefined, toLabel: q.get('to') ?? undefined, limit: num('limit') });
       const meta = (d: Pick<Dataset, 'label' | 'imported_at' | 'row_count'>) => ({ label: d.label, imported_at: d.imported_at, row_count: d.row_count });
@@ -305,6 +316,26 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           if (!tenant) throw new Error('tenant is required');
           const ds = resolveEventsDataset(db, tenant, url.searchParams.get('label'));
           return sendJson(res, 200, { edges: netEdges(db, ds.id), zoneFlows: zoneFlows(db, ds.id) });
+        }
+        case req.method === 'POST' && url.pathname === '/api/import-inventory': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; path?: unknown; replace?: boolean };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.path !== 'string' || b.path.trim() === '') throw new Error('path is required');
+          const rows = readXlsx(readFileSync(b.path));
+          return sendJson(res, 200, { ok: true, ...importInventory(db, b.tenant.trim(), rows, { replace: b.replace === true }) });
+        }
+        case url.pathname === '/api/assets': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const rows = db.prepare('SELECT kind, name, cidr, ip, site, role, owner FROM assets WHERE tenant = ? ORDER BY kind, name').all(tenant) as {
+            kind: string; name: string | null; cidr: string | null; ip: string | null; site: string | null; role: string | null; owner: string | null;
+          }[];
+          return sendJson(res, 200, {
+            hosts: rows.filter((r) => r.kind === 'host').length,
+            ranges: rows.filter((r) => r.kind === 'range').length,
+            nameOnly: rows.filter((r) => r.kind === 'host' && r.ip === null).length,
+            assets: rows,
+          });
         }
         case url.pathname === '/api/profile': {
           const tenant = url.searchParams.get('tenant');

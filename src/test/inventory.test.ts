@@ -143,6 +143,17 @@ test('parseInventorySheet: synonym headers, cidr vs ip vs name-only rows, garbag
   assert.ok(nameOnly);
   assert.equal(nameOnly.name, 'legacy mainframe');
 
+  // a row with BOTH an ip and a subnet is a host - the subnet column is context, not a range declaration
+  const both = parseInventorySheet([
+    ['Server Name', 'IP Address', 'Subnet'],
+    ['srv02', '10.7.0.6', '10.7.0.0/24'],
+  ]);
+  assert.ok(!('error' in both));
+  assert.equal(both.assets.length, 1);
+  assert.equal(both.assets[0].kind, 'host');
+  assert.equal(both.assets[0].ip, '10.7.0.6');
+  assert.equal(both.assets[0].cidr, null);
+
   const garbage = parseInventorySheet([['quarterly notes'], ['please review the numbers']]);
   assert.ok('error' in garbage);
   assert.match(garbage.error, /no recognizable columns/);
