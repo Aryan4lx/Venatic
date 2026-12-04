@@ -46,6 +46,7 @@ import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset, requireTenant }
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
+import { huntPolicy } from './policy.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
 
 interface CommonOpts {
@@ -390,6 +391,20 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       case 'lateral':
         renderLateral(huntLateral(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
         break;
+      case 'policy': {
+        const findings = huntPolicy(db, tenant, ds.id, { limit });
+        if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, findings }, null, 2));
+        console.log(`policy violations vs tenant history (${findings.length}):
+`);
+        for (const p of findings) {
+          const sev = p.score >= 70 ? c('red', String(p.score).padStart(3)) : p.score >= 40 ? c('yellow', String(p.score).padStart(3)) : c('gray', String(p.score).padStart(3));
+          const subj = p.dst_ip === null ? p.src_ip : `${p.src_ip} -> ${p.dst_ip}${p.dst_port ? `:${p.dst_port}` : ''}`;
+          console.log(`${sev}  ${p.kind.padEnd(16)} ${subj}`);
+          console.log(`    ${c('gray', p.detail)}`);
+        }
+        if (!findings.length) console.log('no policy violations - the window matches what this tenant usually does');
+        break;
+      }
       case 'ensemble': {
         const { rows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
         if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, rows, notes }, null, 2));
@@ -511,8 +526,8 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, ensemble)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'ensemble']))
+  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, ensemble)')
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--json', 'print findings as JSON to stdout', false)

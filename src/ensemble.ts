@@ -2,6 +2,7 @@
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
 import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral } from './hunts.js';
+import { huntPolicy } from './policy.js';
 import { scoreHosts } from './nn.js';
 
 export interface EnsembleRow {
@@ -50,6 +51,9 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const f of huntLateral(db, datasetId, { limit: 15 })) {
     rows.push({ hunt: 'lateral', subject: pair(f.src_ip, f.dst_ip, f.dst_port), score: f.score, detail: `${f.conns} conns${f.crossSubnet ? ', cross-subnet' : ''} between non-server hosts` });
+  }
+  for (const p of huntPolicy(db, tenant, datasetId, { limit: 15 })) {
+    rows.push({ hunt: 'policy', subject: p.dst_ip === null ? p.src_ip : pair(p.src_ip, p.dst_ip, p.dst_port), score: p.score, detail: `${p.kind}: ${p.detail}` });
   }
   for (const c of huntDnsClusters(db, datasetId, { limit: 5 }).clusters) {
     if (c.weirdness < 1.0) continue;
