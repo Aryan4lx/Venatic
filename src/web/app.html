@@ -55,6 +55,11 @@
   .tab:hover { color: var(--fg); }
   .tab.active { color: var(--accent); border-color: var(--border); background: var(--bg); margin-bottom: -1px; }
   [hidden] { display: none !important; }
+  #lock { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; background: rgba(1, 4, 9, 0.92); }
+  #lock form { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 22px 26px; display: grid; grid-template-columns: auto minmax(0, 300px); gap: 10px 12px; align-items: center; }
+  #lock h2 { margin: 0; grid-column: 1 / -1; }
+  #lock .hint { margin: 0; grid-column: 1 / -1; }
+  #lock button { grid-column: 2; justify-self: start; }
   .scopebar { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
   .lbl { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
   .help {
@@ -185,6 +190,15 @@
     <div id="dsListOut"></div>
   </section>
 </main>
+<div id="lock" hidden>
+  <form id="lockForm">
+    <h2>Dashboard locked</h2>
+    <p class="hint">this dashboard is password protected</p>
+    <label for="lockPw">password</label>
+    <input id="lockPw" type="password" autocomplete="current-password" required>
+    <button class="primary" type="submit">unlock</button>
+  </form>
+</div>
 
 <script>
 'use strict';
@@ -200,16 +214,26 @@ function setHtml(el, html) {
 }
 async function api(path, params = {}) {
   const qs = new URLSearchParams({ tenant: state.tenant, ...params }).toString();
-  const res = await fetch(`${path}?${qs}`);
+  const res = await fetch(`${path}?${qs}`, { headers: tokenHeaders() });
+  if (res.status === 401) { promptToken(); throw new Error('dashboard is locked - enter the password to continue'); }
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || res.statusText);
   return body;
 }
 async function apiPost(path, body) {
-  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeaders() }, body: JSON.stringify(body) });
+  if (res.status === 401) { promptToken(); throw new Error('dashboard is locked - enter the password to continue'); }
   const b = await res.json();
   if (!res.ok) throw new Error(b.error || res.statusText);
   return b;
+}
+function tokenHeaders() {
+  const t = sessionStorage.getItem('venatic-token');
+  return t ? { 'x-venatic-token': t } : {};
+}
+function promptToken() {
+  $('lock').hidden = false;
+  $('lockPw').focus();
 }
 
 // ---------- tabs ----------
@@ -784,6 +808,14 @@ $('trainForm').onsubmit = async (ev) => {
 };
 
 loadTenants().catch((err) => showError(document.querySelector('main'), err));
+
+$('lockForm').onsubmit = (ev) => {
+  ev.preventDefault();
+  sessionStorage.setItem('venatic-token', $('lockPw').value);
+  $('lockPw').value = '';
+  $('lock').hidden = true;
+  loadTenants().catch((err) => showError(document.querySelector('main'), err));
+};
 </script>
 </body>
 </html>

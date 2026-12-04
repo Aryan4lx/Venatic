@@ -1,6 +1,7 @@
 // Local web dashboard: thin JSON API over the exact engine the CLI uses.
 // Binds 127.0.0.1 only - this is a workstation tool, not a network service.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
 import { readFileSync, existsSync } from 'node:fs';
@@ -27,6 +28,8 @@ export interface ServeOpts {
   db?: string;
   port?: number;
   open?: boolean;
+  /** when set, every /api call must carry header x-venatic-token (also via VENATIC_PASSWORD) */
+  password?: string;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -247,6 +250,15 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
       // Browsers omit a default :80 from Host - accept the bare names on port 80.
       if (host !== `127.0.0.1:${addr.port}` && host !== `localhost:${addr.port}` && !(addr.port === 80 && (host === '127.0.0.1' || host === 'localhost'))) {
         return sendJson(res, 403, { error: 'forbidden - the dashboard is local-only' });
+      }
+      // optional shared-password auth: the app shell loads, then the UI prompts
+      const password = o.password ?? process.env.VENATIC_PASSWORD ?? '';
+      if (password && url.pathname.startsWith('/api/')) {
+        const given = Buffer.from(String(req.headers['x-venatic-token'] ?? ''), 'utf8');
+        const want = Buffer.from(password, 'utf8');
+        if (!(given.length === want.length && timingSafeEqual(given, want))) {
+          return sendJson(res, 401, { error: 'unauthorized - set the x-venatic-token header to the dashboard password' });
+        }
       }
       switch (true) {
         case req.method === 'POST' && url.pathname === '/api/import':

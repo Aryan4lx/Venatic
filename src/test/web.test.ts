@@ -313,6 +313,33 @@ test('GET /api/host returns one host profile', async () => {
   assert.equal(noIp.status, 400);
 });
 
+test('password auth guards the API when configured', async () => {
+  const locked = await startServe({ db: dbPath, port: 0, open: false, password: 's3cret' });
+  const lb = `http://127.0.0.1:${locked.port}`;
+  const shell = await fetch(lb + '/');
+  assert.equal(shell.status, 200); // the app shell loads, then the UI prompts
+  const noTok = await fetch(lb + '/api/tenants');
+  assert.equal(noTok.status, 401);
+  const bad = await fetch(lb + '/api/tenants', { headers: { 'x-venatic-token': 'wrong' } });
+  assert.equal(bad.status, 401);
+  const ok = await fetch(lb + '/api/tenants', { headers: { 'x-venatic-token': 's3cret' } });
+  assert.equal(ok.status, 200);
+  locked.close();
+});
+
+test('VENATIC_PASSWORD env enables the same guard', async () => {
+  process.env.VENATIC_PASSWORD = 'envpass';
+  try {
+    const srv = await startServe({ db: dbPath, port: 0, open: false });
+    const b = `http://127.0.0.1:${srv.port}`;
+    assert.equal((await fetch(b + '/api/tenants')).status, 401);
+    assert.equal((await fetch(b + '/api/tenants', { headers: { 'x-venatic-token': 'envpass' } })).status, 200);
+    srv.close();
+  } finally {
+    delete process.env.VENATIC_PASSWORD;
+  }
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);
