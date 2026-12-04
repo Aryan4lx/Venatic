@@ -45,6 +45,7 @@ import {
 import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset, requireTenant } from './ingest.js';
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
+import { tenantProfile } from './profile.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
 
 interface CommonOpts {
@@ -268,6 +269,34 @@ function cmdInventory(o: InventoryOpts): void {
       console.log(`${r.ip.padEnd(17)} ${role} ${String(r.peers).padStart(5)} ${String(r.conns).padStart(6)} ${formatBytes(r.bytes).padStart(10)}  ${fmtSeen(r.firstSeenMs).padEnd(16)} ${c('gray', names)}`);
     }
     if (rows.length > limit) console.log(c('gray', `... ${rows.length - limit} more hosts (use --limit)`));
+  } finally {
+    db.close();
+  }
+}
+
+function cmdProfile(o: InventoryOpts): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const rows = [...tenantProfile(db, tenant).values()].sort((a, b) => b.bytes - a.bytes || a.ip.localeCompare(b.ip));
+    if (o.json) {
+      console.log(JSON.stringify({ tenant, rows: rows.map((r) => ({ ...r, peerIps: [...r.peerIps], ports: [...r.ports] })) }, null, 2));
+      return;
+    }
+    if (!rows.length) {
+      console.log(`tenant '${tenant}' has no event datasets or no traffic - import logs first`);
+      return;
+    }
+    console.log(`tenant profile: ${rows.length} hosts learned across all events datasets`);
+    console.log('');
+    const limit = parseLimit(o.limit, 50);
+    console.log(`${'IP'.padEnd(17)} ${'PEERS'.padStart(5)} ${'EXT'.padStart(4)} ${'PORTS'.padStart(5)} ${'CONNS'.padStart(6)} ${'BYTES'.padStart(10)}  ${'DATASETS'.padStart(8)}  ${'FIRST SEEN'.padEnd(16)}`);
+    for (const r of rows.slice(0, limit)) {
+      console.log(`${r.ip.padEnd(17)} ${String(r.peers).padStart(5)} ${String(r.extPeerCount).padStart(4)} ${String(r.ports.size).padStart(5)} ${String(r.conns).padStart(6)} ${formatBytes(r.bytes).padStart(10)}  ${String(r.datasetsSeen).padStart(8)}  ${fmtSeen(r.firstSeenMs).padEnd(16)}`);
+    }
+    if (rows.length > limit) console.log(c('gray', `... ${rows.length - limit} more hosts (use --limit)`));
+    console.log('');
+    console.log(c('gray', "the profile is what the policy hunt (th hunt policy) compares new behavior against"));
   } finally {
     db.close();
   }
@@ -505,6 +534,15 @@ program
   .option('--limit <n>', 'hosts shown in terminal output', '50')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: InventoryOpts) => cmdInventory(o));
+
+program
+  .command('profile')
+  .description('per-tenant learned behavior profile across all events datasets (what the policy hunt compares against)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print rows as JSON to stdout', false)
+  .option('--limit <n>', 'hosts to show (default 50)')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: InventoryOpts) => cmdProfile(o));
 
 program
   .command('netmap')
