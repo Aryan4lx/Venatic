@@ -255,6 +255,15 @@ test('GET /api/hunt supports the lateral hunt', async () => {
   assert.ok(Array.isArray(body.findings));
 });
 
+test('GET /api/hunt supports the web hunt and rejects bad min-404', async () => {
+  const { status, body } = await getJson('/api/hunt?tenant=acme&hunt=web');
+  assert.equal(status, 200);
+  assert.ok(Array.isArray(body.findings));
+  const bad = await getJson('/api/hunt?tenant=acme&hunt=web&min-404=-3');
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /invalid min-404/);
+});
+
 test('GET /api/hunt supports the policy hunt', async () => {
   const { status, body } = await getJson('/api/hunt?tenant=prof-test&hunt=policy');
   assert.equal(status, 200);
