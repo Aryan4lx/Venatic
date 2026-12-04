@@ -70,12 +70,12 @@ test('server serves the dashboard html and chart.js asset', async () => {
   assert.match(js.headers.get('content-type') ?? '', /javascript/);
 });
 
-test('GET /api/tenants lists tenants', async () => {
+test('GET /api/tenants lists tenants with distinct host counts from events', async () => {
   const { body } = await getJson('/api/tenants');
   assert.deepEqual(body, [
-    { tenant: 'acme', datasets: 3, hosts: 2 + 2 },
-    { tenant: 'ml-gui', datasets: 1, hosts: 0 },
-    { tenant: 'prof-test', datasets: 2, hosts: 0 },
+    { tenant: 'acme', datasets: 3, hosts: 4 }, // 10.0.0.5, 10.0.0.9, 10.0.0.2, 203.0.113.66 - dns rows are not hosts
+    { tenant: 'ml-gui', datasets: 1, hosts: 31 },
+    { tenant: 'prof-test', datasets: 2, hosts: 5 },
   ]);
 });
 

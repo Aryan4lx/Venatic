@@ -91,15 +91,19 @@ test('first-contact: established host reaching a never-seen peer flagged, brand-
   });
 });
 
-test('silent-host: active in first half then gone in final quarter flagged, steady host not', () => {
-  withTwoDatasets((db, h, w) => {
-    // window 1000..8000: mid 4500, q3 6250
-    for (let t = 1000; t <= 3500; t += 500) insertEvent(db, w, { ts: t, src_ip: '10.0.0.5', dst_ip: '10.0.0.2', dst_port: 445 }); // 6 early events
-    for (let t = 1000; t <= 8000; t += 1000) insertEvent(db, w, { ts: t, src_ip: '10.0.0.6', dst_ip: '10.0.0.2', dst_port: 22 }); // steady
+test('silent-host: active across minutes in first half then gone in final quarter flagged, bursts and steady hosts not', () => {
+  withTwoDatasets((db, _h, w) => {
+    // window 1000..301000: mid 151000, q3 226000
+    const minute = 60000;
+    for (let k = 0; k < 6; k++) insertEvent(db, w, { ts: 1000 + k * minute, src_ip: '10.0.0.5', dst_ip: '10.0.0.2', dst_port: 445 }); // 6 early events across 6 distinct minutes
+    for (let k = 0; k < 6; k++) insertEvent(db, w, { ts: 2000 + k * 10, src_ip: '10.0.0.8', dst_ip: '10.0.0.2', dst_port: 445 }); // 6-event burst inside ONE minute = not "went dark"
+    for (let t = 1000; t <= 8000; t += 1000) insertEvent(db, w, { ts: t, src_ip: '10.0.0.6', dst_ip: '10.0.0.2', dst_port: 22 }); // minute-poor: also not flagged
+    for (const t of [601000, 601500, 602000]) insertEvent(db, w, { ts: t, src_ip: '10.0.0.9', dst_ip: '10.0.0.2', dst_port: 80 }); // late anchor pins the window so .5 stays "first half"
     const fs = kinds(db, 't1', w);
     const silent = find(fs, 'silent-host', '10.0.0.5');
     assert.equal(silent.length, 1);
     assert.equal(silent[0].score, 55);
+    assert.equal(find(fs, 'silent-host', '10.0.0.8').length, 0);
     assert.equal(find(fs, 'silent-host', '10.0.0.6').length, 0);
   });
 });
@@ -121,7 +125,7 @@ test('single-dataset tenant: window-only rules still fire, history rules stay qu
 });
 
 test('limit caps the ranked findings list', () => {
-  withTwoDatasets((db, h, w) => {
+  withTwoDatasets((db, _h, w) => {
     // 3 client-as-server hosts -> ranked list; limit 2 keeps top 2
     for (const host of ['10.0.0.21', '10.0.0.22', '10.0.0.23']) {
       insertEvent(db, w, { ts: 1000, src_ip: '10.0.0.5', dst_ip: host, dst_port: 445 });

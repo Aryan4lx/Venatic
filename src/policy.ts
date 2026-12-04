@@ -115,9 +115,10 @@ export function huntPolicy(db: DatabaseSync, tenant: string, datasetId: number, 
            SELECT dst_ip AS ip, ts FROM events WHERE dataset_id = ? AND ts IS NOT NULL AND dst_ip IS NOT NULL
          )
          GROUP BY ip
-         HAVING SUM(CASE WHEN ts < ? THEN 1 ELSE 0 END) >= 6 AND SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) = 0`,
+          HAVING SUM(CASE WHEN ts < ? THEN 1 ELSE 0 END) >= 6 AND SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) = 0
+               AND COUNT(DISTINCT CASE WHEN ts < ? THEN ts / 60000 END) >= 6`,
       )
-      .all(mid, datasetId, datasetId, mid, q3) as { ip: string; early: number }[];
+      .all(mid, datasetId, datasetId, mid, q3, mid) as { ip: string; early: number }[];
     for (const r of silent) {
       findings.push({
         kind: 'silent-host',
@@ -126,7 +127,7 @@ export function huntPolicy(db: DatabaseSync, tenant: string, datasetId: number, 
         dst_port: null,
         conns: r.early,
         score: 55,
-        detail: `active in the first half (${r.early} events), silent in the final quarter - endpoint went dark or visibility was lost`,
+        detail: `active across ${r.early} events in the first half, silent in the final quarter - endpoint went dark or visibility was lost`,
       });
     }
   }

@@ -165,8 +165,19 @@ export function listDatasets(db: DatabaseSync, tenant?: string): Dataset[] {
 }
 
 export function listTenants(db: DatabaseSync): { tenant: string; datasets: number; hosts: number }[] {
-  const rows = db.prepare('SELECT tenant, COUNT(*) AS datasets, SUM(row_count) AS hosts FROM datasets GROUP BY tenant ORDER BY tenant').all() as Row[];
-  return rows.map((r) => ({ tenant: String(r.tenant), datasets: num(r, 'datasets'), hosts: num(r, 'hosts') }));
+  const tenants = db.prepare('SELECT tenant, COUNT(*) AS datasets FROM datasets GROUP BY tenant ORDER BY tenant').all() as Row[];
+  const ips = db
+    .prepare(
+      `SELECT d.tenant AS tenant FROM datasets d
+       JOIN (SELECT dataset_id, src_ip AS ip FROM events WHERE src_ip IS NOT NULL
+             UNION SELECT dataset_id, dst_ip AS ip FROM events WHERE dst_ip IS NOT NULL) e
+         ON e.dataset_id = d.id
+       GROUP BY d.tenant, e.ip`,
+    )
+    .all() as { tenant: string }[];
+  const counts = new Map<string, number>();
+  for (const r of ips) counts.set(r.tenant, (counts.get(r.tenant) ?? 0) + 1);
+  return tenants.map((r) => ({ tenant: String(r.tenant), datasets: num(r, 'datasets'), hosts: counts.get(String(r.tenant)) ?? 0 }));
 }
 
 /**
