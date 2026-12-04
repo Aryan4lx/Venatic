@@ -170,14 +170,18 @@ export function huntPolicy(db: DatabaseSync, tenant: string, datasetId: number, 
     }
 
     // proxy-bypass: inferred proxies from history, flag clients that used them going direct instead
-    for (const proxy of inferProxies(db, tenant, datasetId)) {
+    const proxies = inferProxies(db, tenant, datasetId);
+    const proxyIps = new Set(proxies.map((p) => p.ip));
+    for (const proxy of proxies) {
       const extSet = new Set(proxy.extTargets);
       const userSet = new Set(proxy.users);
       const direct = db
         .prepare(DIRECT_EGRESS_SQL)
         .all(datasetId) as { s: string; d: string; p: number | null; n: number }[];
       for (const r of direct) {
-        if (r.s === proxy.ip || !userSet.has(r.s) || isInternalIp(r.d)) continue;
+        // skip the proxy itself, other inferred proxies, external sources (scanners),
+        // non-clients of this proxy, and internal targets
+        if (proxyIps.has(r.s) || !userSet.has(r.s) || isInternalIp(r.d) || !isInternalIp(r.s)) continue;
         const sameTarget = extSet.has(r.d);
         findings.push({
           kind: 'proxy-bypass',

@@ -64,12 +64,17 @@ test('tenantProfile: aggregates across all events datasets of the tenant', () =>
     assert.equal(p5.lastSeenMs, 4000);
     assert.equal(p5.datasetsSeen, 2);
 
-    // file server learns inbound service stats from both datasets
+    // file server learns inbound service stats from both datasets...
     const p2 = all.get('10.0.0.2');
     assert.ok(p2);
     assert.equal(p2.inboundServiceConns, 3);
     assert.equal(p2.inboundServicePeers, 2);
     assert.equal(p2.datasetsSeen, 2);
+    // ...and its stamps/traffic come from being a DST too (reviewer P1/P2: dst-only hosts)
+    assert.equal(p2.conns, 3);
+    assert.equal(p2.bytes, 350);
+    assert.equal(p2.firstSeenMs, 1000);
+    assert.equal(p2.lastSeenMs, 3000);
   });
 });
 

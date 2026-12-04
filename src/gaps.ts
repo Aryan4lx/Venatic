@@ -57,7 +57,7 @@ export function huntGaps(db: DatabaseSync, tenant: string, opts: GapsOpts = {}):
 
   const pick = (label: string | undefined, fallback: Pick<Dataset, 'id' | 'label'> | undefined): Pick<Dataset, 'id' | 'label'> => {
     if (label === undefined) {
-      if (!fallback) throw new Error(`no events dataset '${label}' for tenant '${tenant}'`);
+      if (!fallback) throw new Error(`tenant '${tenant}' has no events datasets - import another window first`);
       return fallback;
     }
     const hit = getDataset(db, tenant, label);

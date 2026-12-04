@@ -24,6 +24,7 @@ export interface HostProfile {
   ports: Set<number>;
   /** distinct non-internal peers */
   extPeerCount: number;
+  /** total events involving this host, inbound + outbound */
   conns: number;
   bytes: number;
   inboundServiceConns: number;
@@ -46,18 +47,16 @@ export function tenantProfile(db: DatabaseSync, tenant: string, excludeDatasetId
     .get(...scopeParams) as { n: number };
   if (Number(scoped.n) === 0) return profile;
 
-  // outbound behavior: src host -> dst peers/ports
+  // outbound peer/port behavior: src host -> dst peers/ports (totals live in dsRows)
   const out = db
     .prepare(
-      `SELECT src_ip AS ip, dst_ip AS peer, dst_port AS port, COUNT(*) AS n,
-              SUM(COALESCE(bytes_sent, 0) + COALESCE(bytes_recv, 0)) AS b,
-              MIN(ts) AS f, MAX(ts) AS l
+      `SELECT DISTINCT src_ip AS ip, dst_ip AS peer, dst_port AS port
        FROM events
        WHERE dataset_id IN (SELECT id FROM datasets WHERE tenant = ? AND kind = 'events' AND (? IS NULL OR id <> ?))
          AND src_ip IS NOT NULL AND dst_ip IS NOT NULL
        GROUP BY src_ip, dst_ip, dst_port`,
     )
-    .all(...scopeParams) as { ip: string; peer: string; port: number | null; n: number; b: number | null; f: number | null; l: number | null }[];
+    .all(...scopeParams) as { ip: string; peer: string; port: number | null }[];
 
   // inbound service-port behavior: who reaches this host on its service surface?
   const inn = db
@@ -70,22 +69,30 @@ export function tenantProfile(db: DatabaseSync, tenant: string, excludeDatasetId
     )
     .all(...scopeParams) as { ip: string; peer: string; port: number | null; n: number }[];
 
-  // per-(ip,peer) rollup so peers/datasetsSeen stay distinct-accurate
-  const roll = new Map<string, { peers: Set<string>; extPeers: Set<string>; ds: Set<number>; first: number | null; last: number | null }>();
+  // per-(ip,peer) rollup so peers/datasetsSeen stay distinct-accurate; dsRows carries the
+  // bidirectional totals (a host's stamps/traffic must include events where it is the dst)
+  const roll = new Map<string, { peers: Set<string>; extPeers: Set<string>; ds: Set<number>; conns: number; bytes: number; first: number | null; last: number | null }>();
   const dsRows = db
     .prepare(
-      `SELECT ip, dataset_id AS ds FROM (
-         SELECT src_ip AS ip, dataset_id FROM events
+      `SELECT ip, dataset_id AS ds, COUNT(*) AS n,
+              SUM(COALESCE(bytes_sent, 0) + COALESCE(bytes_recv, 0)) AS b,
+              MIN(ts) AS f, MAX(ts) AS l
+       FROM (
+         SELECT src_ip AS ip, dataset_id, ts, bytes_sent, bytes_recv FROM events
          WHERE dataset_id IN (SELECT id FROM datasets WHERE tenant = ? AND kind = 'events' AND (? IS NULL OR id <> ?)) AND src_ip IS NOT NULL
          UNION ALL
-         SELECT dst_ip AS ip, dataset_id FROM events
+         SELECT dst_ip AS ip, dataset_id, ts, bytes_sent, bytes_recv FROM events
          WHERE dataset_id IN (SELECT id FROM datasets WHERE tenant = ? AND kind = 'events' AND (? IS NULL OR id <> ?)) AND dst_ip IS NOT NULL
        ) GROUP BY ip, dataset_id`,
     )
-    .all(...scopeParams, ...scopeParams) as { ip: string; ds: number }[];
+    .all(...scopeParams, ...scopeParams) as { ip: string; ds: number; n: number; b: number | null; f: number | null; l: number | null }[];
   for (const r of dsRows) {
-    const e = roll.get(r.ip) ?? { peers: new Set<string>(), extPeers: new Set<string>(), ds: new Set<number>(), first: null, last: null };
+    const e = roll.get(r.ip) ?? { peers: new Set<string>(), extPeers: new Set<string>(), ds: new Set<number>(), conns: 0, bytes: 0, first: null, last: null };
     e.ds.add(r.ds);
+    e.conns += r.n;
+    e.bytes += Number(r.b ?? 0);
+    if (r.f !== null && (e.first === null || r.f < e.first)) e.first = r.f;
+    if (r.l !== null && (e.last === null || r.l > e.last)) e.last = r.l;
     roll.set(r.ip, e);
   }
 
@@ -100,15 +107,11 @@ export function tenantProfile(db: DatabaseSync, tenant: string, excludeDatasetId
 
   for (const r of out) {
     const p = get(r.ip);
-    p.conns += r.n;
-    p.bytes += Number(r.b ?? 0);
     p.peerIps.add(r.peer);
     if (r.port !== null) p.ports.add(r.port);
-    const e = roll.get(r.ip) ?? { peers: new Set<string>(), extPeers: new Set<string>(), ds: new Set<number>(), first: null, last: null };
+    const e = roll.get(r.ip) ?? { peers: new Set<string>(), extPeers: new Set<string>(), ds: new Set<number>(), conns: 0, bytes: 0, first: null, last: null };
     e.peers.add(r.peer);
     if (!isInternalIp(r.peer)) e.extPeers.add(r.peer);
-    if (r.f !== null && (e.first === null || r.f < e.first)) e.first = r.f;
-    if (r.l !== null && (e.last === null || r.l > e.last)) e.last = r.l;
     roll.set(r.ip, e);
   }
 
@@ -131,6 +134,8 @@ export function tenantProfile(db: DatabaseSync, tenant: string, excludeDatasetId
     p.peers = e.peers.size;
     p.extPeerCount = e.extPeers.size;
     p.datasetsSeen = e.ds.size;
+    p.conns = e.conns;
+    p.bytes = e.bytes;
     p.firstSeenMs = e.first;
     p.lastSeenMs = e.last;
   }

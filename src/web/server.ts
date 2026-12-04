@@ -1,7 +1,7 @@
 // Local web dashboard: thin JSON API over the exact engine the CLI uses.
 // Binds 127.0.0.1 only - this is a workstation tool, not a network service.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
 import { readFileSync, existsSync } from 'node:fs';
@@ -254,9 +254,10 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
       // optional shared-password auth: the app shell loads, then the UI prompts
       const password = o.password ?? process.env.VENATIC_PASSWORD ?? '';
       if (password && url.pathname.startsWith('/api/')) {
-        const given = Buffer.from(String(req.headers['x-venatic-token'] ?? ''), 'utf8');
-        const want = Buffer.from(password, 'utf8');
-        if (!(given.length === want.length && timingSafeEqual(given, want))) {
+        // compare sha256 digests so wrong-length guesses get no timing signal
+        const given = createHash('sha256').update(String(req.headers['x-venatic-token'] ?? ''), 'utf8').digest();
+        const want = createHash('sha256').update(password, 'utf8').digest();
+        if (!timingSafeEqual(given, want)) {
           return sendJson(res, 401, { error: 'unauthorized - set the x-venatic-token header to the dashboard password' });
         }
       }
