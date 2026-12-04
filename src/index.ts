@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command, Argument } from 'commander';
 import { basename } from 'node:path';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, readFileSync } from 'node:fs';
 import { resolveDbPath } from './config.js';
 import { readHosts, type CsvParseOptions } from './csv.js';
 import {
@@ -50,6 +50,10 @@ import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
 import { huntGaps } from './gaps.js';
+import { tenantRanges } from './ranges.js';
+import { tenantChokepoints } from './chokepoints.js';
+import { tenantInventory, importInventory } from './inventory.js';
+import { readXlsx } from './xlsx.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
 
 interface CommonOpts {
@@ -431,6 +435,72 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         if (!r.gaps.length) console.log('no visibility gaps - the same hosts are active in both windows');
         break;
       }
+      case 'coverage': {
+        const r = tenantRanges(db, tenant);
+        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        if (r.note) {
+          console.log(c('gray', `coverage: ${r.note}`));
+          break;
+        }
+        console.log(`range coverage matrix (${r.matrix.length} ranges; capability columns: ${r.capabilities.join(', ') || 'none observed'}):\n`);
+        for (const row of r.matrix) {
+          console.log(`  ${row.range.padEnd(20)} ${row.capabilities.join('+').padEnd(18)} ${String(row.hosts).padStart(4)} hosts  seen in [${row.datasets.join(', ')}]`);
+        }
+        if (r.findings.length) console.log('');
+        for (const f of r.findings) {
+          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          console.log(`${sev}  ${f.kind.padEnd(16)} ${f.range}`);
+          console.log(`    ${c('gray', f.detail)}`);
+        }
+        if (!r.findings.length) console.log('no coverage blind spots found - every active range has matching DNS visibility');
+        break;
+      }
+      case 'chokepoints': {
+        const r = tenantChokepoints(db, tenant);
+        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        if (r.note) {
+          console.log(c('gray', `chokepoints: ${r.note}`));
+          break;
+        }
+        console.log(`egress chokepoints (${r.ranges.length} ranges):\n`);
+        for (const h of r.hops) {
+          console.log(`  ${c('yellow', h.kind.padEnd(6))} ${h.ip.padEnd(16)} ${h.clients} clients -> ${h.extTargets} external targets`);
+        }
+        for (const ip of r.resolverHops) console.log(`  ${c('gray', 'dns   ')} ${ip.padEnd(16)} excluded - resolver, not a chokepoint`);
+        for (const e of r.ranges) {
+          if (e.noEgressSeen) {
+            console.log(`  ${c('gray', e.range.padEnd(20))} no external egress observed`);
+          } else {
+            const via = e.viaHop ? ` via ${e.viaHop} (${Math.round((e.funnelRatio ?? 0) * 100)}%)` : ' (spread across direct connections)';
+            console.log(`  ${e.range.padEnd(20)} ${String(e.extHosts).padStart(3)} ext targets, ${e.direct} direct${via}`);
+          }
+        }
+        if (r.findings.length) console.log('');
+        for (const f of r.findings) {
+          const sev = c(f.score >= 70 ? 'red' : 'yellow', String(f.score).padStart(3));
+          console.log(`${sev}  ${f.kind.padEnd(12)} ${f.range ?? f.ip ?? ''}`);
+          console.log(`    ${c('gray', f.detail)}`);
+        }
+        if (!r.hops.length && !r.findings.length) console.log('no egress chokepoints found - ranges reach the internet directly');
+        break;
+      }
+      case 'inventory': {
+        const r = tenantInventory(db, tenant);
+        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        if (r.note) {
+          console.log(c('gray', `inventory: ${r.note}`));
+          break;
+        }
+        const s = r.summary;
+        console.log(`inventory reconciliation: ${s.hosts} hosts, ${s.ranges} ranges declared (${s.nameOnly} name-only); ${s.observedIps} internal IPs observed, ${s.undeclared} undeclared:\n`);
+        for (const f of r.findings) {
+          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          console.log(`${sev}  ${f.kind.padEnd(20)} ${f.subject}`);
+          console.log(`    ${c('gray', f.detail)}`);
+        }
+        if (!r.findings.length) console.log('reconciliation clean - declared assets match observed traffic (import sheets with: th inventory-import <file.xlsx> -t ' + tenant + ')');
+        break;
+      }
       case 'ensemble': {
         const { rows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
         if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, rows, notes }, null, 2));
@@ -553,7 +623,7 @@ program
 program
   .command('hunt')
   .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, gaps, web, ensemble)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'gaps', 'web', 'ensemble']))
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')
@@ -615,6 +685,27 @@ program
   .option('--epochs <n>', 'training epochs', '60')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; label?: string; epochs?: string; db?: string }) => cmdMlTrain(o));
+
+program
+  .command('inventory-import')
+  .description('import an enterprise asset sheet (.xlsx: name/ip/cidr/site/role/owner columns) for reconciliation against observed traffic')
+  .argument('<file>', 'asset workbook (.xlsx, first visible sheet is read)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--replace', 'delete this tenant\'s previously declared assets first', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: { tenant?: string; replace?: boolean; db?: string }) => {
+    const tenant = requireTenant(o.tenant);
+    const db = openDb(resolveDbPath(o.db));
+    try {
+      const rows = readXlsx(readFileSync(file));
+      const res = importInventory(db, tenant, rows, { replace: o.replace === true });
+      console.log(`inventory imported for '${tenant}': ${res.added} added, ${res.updated} updated, ${res.skipped} rows skipped`);
+      if (res.note) console.log(c('gray', `note: ${res.note}`));
+      console.log(`reconcile with: th hunt inventory -t ${tenant}`);
+    } finally {
+      db.close();
+    }
+  });
 
 program
   .command('list')
