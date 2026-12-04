@@ -1,7 +1,7 @@
 // Ensemble hunt: run every detector, merge into one ranked triage queue.
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral } from './hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntWeb } from './hunts.js';
 import { huntPolicy } from './policy.js';
 import { scoreHosts } from './nn.js';
 
@@ -54,6 +54,9 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const p of huntPolicy(db, tenant, datasetId, { limit: 15 })) {
     rows.push({ hunt: 'policy', subject: p.dst_ip === null ? p.src_ip : pair(p.src_ip, p.dst_ip, p.dst_port), score: p.score, detail: `${p.kind}: ${p.detail}` });
+  }
+  for (const w of huntWeb(db, datasetId, { limit: 15 })) {
+    rows.push({ hunt: 'web', subject: w.dst_ip === null ? w.src_ip : pair(w.src_ip, w.dst_ip, null), score: w.score, detail: `${w.kind}: ${w.detail}` });
   }
   for (const c of huntDnsClusters(db, datasetId, { limit: 5 }).clusters) {
     if (c.weirdness < 1.0) continue;

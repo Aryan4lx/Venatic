@@ -345,8 +345,6 @@ export interface DnsClusterResult {
   scatter: { q: string; x: number; y: number; c: number }[]; // pca projection for the dashboard
 }
 
-const FEATURES = ['length', 'labels', 'maxLabel', 'entropy', 'digitRatio', 'rarity'] as const;
-
 /**
  * Hoelzer's DBSCAN approach: engineer numeric features per unique DNS query
  * name, density-cluster the population, and let "the weird" fall into its own
@@ -584,5 +582,133 @@ export function renderDnsTunnel(f: DnsFinding[], o: HuntOpts): void {
     const sev = x.score >= 60 ? c('red', `score ${x.score}`) : x.score >= 35 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
     console.log(`${sev}  ${x.base}`);
     console.log(`     ${x.conns} queries | ${x.uniqueQnames} unique names | nx ${(x.nxRatio * 100).toFixed(0)}% | max label ${x.maxLabelLen} chars | avg entropy ${x.avgEntropy.toFixed(2)} | txt ${(x.txtShare * 100).toFixed(0)}%`);
+  }
+}
+
+// ---------- web anomalies ----------
+
+export interface WebFinding {
+  kind: '404-burst' | 'suspicious-ua' | 'exploit-pattern';
+  src_ip: string;
+  dst_ip: string | null;
+  conns: number;
+  score: number;
+  samples: string[];
+  detail: string;
+}
+
+const TOOL_UA_RE = /(curl|wget|python|go-http-client|java\/|libwww|okhttp|scrapy|masscan|nmap|nikto|dirbuster|gobuster|sqlmap|wfuzz|ffuf|nessus|zgrab|fuzzer)/i;
+const BROWSER_UA_RE = /(mozilla|chrome|safari|firefox|edge|opera|msie)/i;
+const EXPLOIT_PATTERNS: { tag: string; re: RegExp }[] = [
+  { tag: 'path-traversal', re: /\.\.[\\/]|%2e%2e/i },
+  { tag: 'sensitive-file', re: /etc\/passwd|proc\/self|win\.ini|boot\.ini/i },
+  { tag: 'cmd-injection', re: /[?&](cmd|exec|command)=|whoami|uname|powershell|%3b\s*(id|cat)\b/i },
+  { tag: 'jndi-lookup', re: /\$\{jndi:/i },
+  { tag: 'xss-probe', re: /<script|%3cscript/i },
+  { tag: 'sqli-probe', re: /union[\s+%20]+select|%20or%201%3d1|'?\s*or\s*'?1'?'?=%'?1/i },
+];
+
+interface HttpGroup {
+  src: string;
+  dst: string | null;
+  uri: string;
+  status: number | null;
+  ua: string | null;
+  n: number;
+}
+
+function httpGroups(db: DatabaseSync, datasetId: number): HttpGroup[] {
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, uri, status, user_agent, COUNT(*) AS n
+       FROM events
+       WHERE dataset_id = ? AND uri IS NOT NULL AND src_ip IS NOT NULL
+       GROUP BY src_ip, dst_ip, uri, status, user_agent`,
+    )
+    .all(datasetId) as { src_ip: string; dst_ip: string | null; uri: string; status: number | null; user_agent: string | null; n: number }[];
+  return rows.map((r) => ({ src: r.src_ip, dst: r.dst_ip, uri: r.uri, status: r.status === null ? null : Number(r.status), ua: r.user_agent, n: Number(r.n) }));
+}
+
+/** HTTP-layer abuse: path scanning (404 bursts), tooling user-agents, exploit patterns in URIs. */
+export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: number; min404?: number } = {}): WebFinding[] {
+  const limit = opts.limit ?? 25;
+  const min404 = opts.min404 ?? 20;
+  const groups = httpGroups(db, datasetId);
+  const findings: WebFinding[] = [];
+
+  const notFound = new Map<string, { conns: number; uris: Set<string> }>();
+  const uas = new Map<string, { src: string; ua: string | null; conns: number; uris: Set<string> }>();
+  const exploits = new Map<string, { src: string; dst: string | null; tag: string; conns: number; uris: Set<string> }>();
+  for (const g of groups) {
+    if (g.status === 404) {
+      const st = notFound.get(g.src) ?? { conns: 0, uris: new Set<string>() };
+      st.conns += g.n;
+      st.uris.add(g.uri);
+      notFound.set(g.src, st);
+    }
+    if (g.ua === null || g.ua === '' || (TOOL_UA_RE.test(g.ua) && !BROWSER_UA_RE.test(g.ua))) {
+      const key = `${g.src}|${g.ua ?? ''}`;
+      const st = uas.get(key) ?? { src: g.src, ua: g.ua, conns: 0, uris: new Set<string>() };
+      st.conns += g.n;
+      st.uris.add(g.uri);
+      uas.set(key, st);
+    }
+    for (const p of EXPLOIT_PATTERNS) {
+      if (!p.re.test(g.uri)) continue;
+      const key = `${g.src}|${g.dst}|${p.tag}`;
+      const st = exploits.get(key) ?? { src: g.src, dst: g.dst, tag: p.tag, conns: 0, uris: new Set<string>() };
+      st.conns += g.n;
+      st.uris.add(g.uri);
+      exploits.set(key, st);
+    }
+  }
+
+  for (const [src, st] of notFound) {
+    if (st.conns < min404) continue;
+    findings.push({
+      kind: '404-burst',
+      src_ip: src,
+      dst_ip: null,
+      conns: st.conns,
+      score: Math.min(90, 55 + Math.floor((st.conns - min404) / 20) * 5),
+      samples: [...st.uris].slice(0, 3),
+      detail: `${st.conns} requests returned 404 - scanning for paths`,
+    });
+  }
+  for (const st of uas.values()) {
+    findings.push({
+      kind: 'suspicious-ua',
+      src_ip: st.src,
+      dst_ip: null,
+      conns: st.conns,
+      score: 50,
+      samples: [...st.uris].slice(0, 3),
+      detail: st.ua === null || st.ua === '' ? `${st.conns} requests with no user-agent` : `${st.conns} requests with tooling user-agent '${st.ua}'`,
+    });
+  }
+  for (const st of exploits.values()) {
+    findings.push({
+      kind: 'exploit-pattern',
+      src_ip: st.src,
+      dst_ip: st.dst,
+      conns: st.conns,
+      score: 90,
+      samples: [...st.uris].slice(0, 3),
+      detail: `uri matches ${st.tag} pattern`,
+    });
+  }
+
+  findings.sort((a, b) => b.score - a.score || b.conns - a.conns || a.src_ip.localeCompare(b.src_ip));
+  return findings.slice(0, limit);
+}
+
+export function renderWeb(f: WebFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`web anomalies: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.kind.padEnd(16)} ${x.src_ip}${x.dst_ip ? ` -> ${x.dst_ip}` : ''}  ${x.conns} reqs`);
+    console.log(`     ${x.detail}`);
+    if (x.samples.length) console.log(`     ${c('gray', x.samples.join(' | '))}`);
   }
 }

@@ -38,6 +38,8 @@ import {
   renderDnsClusters,
   huntLateral,
   renderLateral,
+  huntWeb,
+  renderWeb,
   huntHeader,
   c,
   formatBytes,
@@ -394,6 +396,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       case 'lateral':
         renderLateral(huntLateral(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
         break;
+      case 'web':
+        renderWeb(huntWeb(db, ds.id, { min404: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
+        break;
       case 'policy': {
         const findings = huntPolicy(db, tenant, ds.id, { limit });
         if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, findings }, null, 2));
@@ -547,8 +552,8 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, gaps, ensemble)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'gaps', 'ensemble']))
+  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, gaps, web, ensemble)')
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'gaps', 'web', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')
