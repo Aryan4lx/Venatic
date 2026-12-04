@@ -33,6 +33,19 @@ const insertEvent = (db: DatabaseSync, datasetId: number, row: EvRow): void => {
 
 const eventsDataset = (db: DatabaseSync, label: string): number => createDataset(db, 'acme', label, 'events').id;
 
+test('capability probes are scoped per dataset (dns rcode probe must not leak across datasets)', () => {
+  withTempDb((db) => {
+    const traffic = eventsDataset(db, 'traffic-only');
+    insertEvent(db, traffic, { ts: 1000, src_ip: '10.20.1.5', dst_ip: '203.0.113.9', dst_port: 443 });
+    const dns = eventsDataset(db, 'dns-only');
+    insertEvent(db, dns, { ts: 1000, src_ip: '10.20.1.5', dst_ip: '10.20.1.53', qtype: 'A', rcode: 0 });
+    const r = tenantRanges(db, 'acme');
+    const byLabel = new Map(r.datasets.map((d) => [d.label, d.capabilities]));
+    assert.deepEqual(byLabel.get('traffic-only'), ['traffic', 'egress']);
+    assert.ok(byLabel.get('dns-only')?.includes('dns'));
+  });
+});
+
 test('ip2long and v4Prefix math', () => {
   assert.equal(ip2long('10.0.0.5'), 167772165);
   assert.equal(ip2long('not-an-ip'), null);

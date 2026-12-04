@@ -62,6 +62,16 @@ const colIndex = (ref: string): number => {
   return idx - 1;
 };
 
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const decodeEntities = (s: string): string =>
+  s.replace(/&(?:#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g, (m) => {
+    if (m[1] === '#') {
+      const n = m[2] === 'x' || m[2] === 'X' ? parseInt(m.slice(3), 16) : parseInt(m.slice(2), 10);
+      return Number.isFinite(n) ? String.fromCodePoint(n) : m;
+    }
+    return ENTITIES[m.slice(1, -1)] ?? m;
+  });
+
 function sheetGrid(xml: string, shared: string[]): string[][] {
   const rows: string[][] = [];
   for (const rowMatch of xml.matchAll(/<row[^>]*?>([\s\S]*?)<\/row>/g)) {
@@ -82,6 +92,7 @@ function sheetGrid(xml: string, shared: string[]): string[][] {
       } else {
         value = /<v>([^<]*)<\/v>/.exec(inner)?.[1] ?? '';
       }
+      value = decodeEntities(value);
       if (ref) cells[colIndex(ref)] = value;
       else cells.push(value);
     }

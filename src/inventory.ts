@@ -2,6 +2,7 @@
 // columns) and upsert it as tenant-scoped assets for later reconciliation against observed traffic.
 import type { DatabaseSync } from 'node:sqlite';
 import { ip2long, isPrivateV4 } from './ranges.js';
+import { SERVICE_PORTS } from './netmap.js';
 
 export interface AssetRow {
   kind: 'host' | 'range';
@@ -173,7 +174,7 @@ const OBSERVED_IPS_SQL = `SELECT DISTINCT src_ip AS ip FROM events WHERE src_ip 
   UNION
   SELECT DISTINCT dst_ip AS ip FROM events WHERE dst_ip IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
 const OBSERVED_NAMES_SQL = `SELECT DISTINCT lower(dst_host) AS name FROM events WHERE dst_host IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
-const SERVER_SEEN_SQL = `SELECT DISTINCT dst_ip AS ip FROM events WHERE dst_port IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
+const SERVER_SEEN_SQL = `SELECT DISTINCT dst_ip AS ip, dst_port AS port FROM events WHERE dst_ip IS NOT NULL AND dst_port IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
 
 const SERVER_ROLE_RE = /serv|db|sql|app|web|file|dc|domain|nas|printer/i;
 
@@ -221,7 +222,9 @@ export function tenantInventory(db: DatabaseSync, tenant: string): InventoryRepo
     (db.prepare(OBSERVED_NAMES_SQL).all(tenant) as { name: string }[]).map((r) => r.name)
   );
   const serverSeen = new Set(
-    (db.prepare(SERVER_SEEN_SQL).all(tenant) as { ip: string | null }[]).map((r) => r.ip).filter((ip): ip is string => ip !== null)
+    (db.prepare(SERVER_SEEN_SQL).all(tenant) as { ip: string | null; port: number | null }[])
+      .filter((r) => r.ip !== null && r.port !== null && SERVICE_PORTS.has(Number(r.port)))
+      .map((r) => r.ip as string),
   );
 
   const summary = {
@@ -257,19 +260,20 @@ export function tenantInventory(db: DatabaseSync, tenant: string): InventoryRepo
 
   for (const a of hosts) {
     const seenByName = a.name !== null && observedNames.has(a.name.toLowerCase());
-    if (a.ip !== null ? !observedAll.has(a.ip) && !seenByName : !seenByName) {
-      findings.push({
-        kind: 'declared-never-seen',
-        subject: a.ip ?? a.name ?? '(unnamed)',
-        score: 40,
-        detail: `declared asset never observed in traffic: ${a.name ?? '(no name)'}${a.ip !== null ? ` (${a.ip})` : ' (no IP declared)'}`,
-      });
-    } else if (a.ip !== null && a.role !== null && SERVER_ROLE_RE.test(a.role) && !serverSeen.has(a.ip)) {
+    const seen = seenByName || (a.ip !== null && observedAll.has(a.ip));
+    if (seen && a.ip !== null && a.role !== null && SERVER_ROLE_RE.test(a.role) && !serverSeen.has(a.ip)) {
       findings.push({
         kind: 'server-never-serving',
         subject: a.ip,
         score: 35,
         detail: `declared as '${a.role}' but no observed inbound service-port traffic reaches this IP - asset offline, moved, or NAT in front`,
+      });
+    } else if (!seen) {
+      findings.push({
+        kind: 'declared-never-seen',
+        subject: a.ip ?? a.name ?? '(unnamed)',
+        score: 40,
+        detail: `declared asset never observed in traffic: ${a.name ?? '(no name)'}${a.ip !== null ? ` (${a.ip})` : ' (no IP declared)'}`,
       });
     }
   }

@@ -61,13 +61,13 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   for (const w of huntWeb(db, datasetId, { limit: 15 })) {
     rows.push({ hunt: 'web', subject: w.dst_ip === null ? w.src_ip : pair(w.src_ip, w.dst_ip, null), score: w.score, detail: `${w.kind}: ${w.detail}` });
   }
-  for (const f of tenantRanges(db, tenant).findings) {
+  for (const f of tenantRanges(db, tenant).findings.slice(0, 15)) {
     rows.push({ hunt: 'coverage', subject: f.range, score: f.score, detail: `${f.kind}: ${f.detail}` });
   }
-  for (const f of tenantChokepoints(db, tenant).findings) {
+  for (const f of tenantChokepoints(db, tenant).findings.slice(0, 15)) {
     rows.push({ hunt: 'chokepoints', subject: f.range ?? f.ip ?? 'network', score: f.score, detail: `${f.kind}: ${f.detail}` });
   }
-  for (const f of tenantInventory(db, tenant).findings) {
+  for (const f of tenantInventory(db, tenant).findings.slice(0, 15)) {
     rows.push({ hunt: 'inventory', subject: f.subject, score: f.score, detail: `${f.kind}: ${f.detail}` });
   }
   for (const c of huntDnsClusters(db, datasetId, { limit: 5 }).clusters) {

@@ -86,7 +86,7 @@ const EGRESS_PROBE_SQL =
 
 const CAP_PROBE_SQLS = {
   traffic: 'SELECT 1 FROM events WHERE dataset_id = ? AND dst_port IS NOT NULL LIMIT 1',
-  dns: 'SELECT 1 FROM events WHERE dataset_id = ? AND qtype IS NOT NULL OR rcode IS NOT NULL LIMIT 1',
+  dns: 'SELECT 1 FROM events WHERE dataset_id = ? AND (qtype IS NOT NULL OR rcode IS NOT NULL) LIMIT 1',
   http: 'SELECT 1 FROM events WHERE dataset_id = ? AND uri IS NOT NULL LIMIT 1',
 } as const;
 

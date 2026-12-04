@@ -94,8 +94,23 @@ const WORKBOOK_HIDDEN_FIRST = {
     '<row r="2"><c r="A2"><v>42</v></c><c r="B2" t="inlineStr"><is><t>hello world</t></is></c></row>' +
     '</sheetData></worksheet>',
   'xl/sharedStrings.xml':
-    '<?xml version="1.0"?><sst><si><t>Server Name</t></si><si><t>IP Address</t></si></sst>',
+     '<?xml version="1.0"?><sst><si><t>Server Name</t></si><si><t>IP Address</t></si></sst>',
 };
+
+test('readXlsx decodes XML entities in shared and inline text', () => {
+  const entries = {
+    ...WORKBOOK_HIDDEN_FIRST,
+    'xl/sharedStrings.xml':
+      '<?xml version="1.0"?><sst><si><t>AT&amp;T &#80;roxy</t></si><si><t>&lt;Server&gt; Name</t></si></sst>',
+    'xl/worksheets/audit.xml':
+      '<worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>R&amp;D &lt;lab&gt;</t></is></c></row>' +
+      '</sheetData></worksheet>',
+  };
+  const grid = readXlsx(buildXlsx(entries));
+  assert.equal(grid[0][0], 'AT&T Proxy'); // shared string: named + numeric entity
+  assert.equal(grid[0][1], 'R&D <lab>'); // inline string: named entities
+});
 
 test('readXlsx picks the first VISIBLE sheet via workbook.xml, not sheet1.xml', () => {
   const entries = {
@@ -274,6 +289,9 @@ test('tenantInventory: declared server with no observed inbound service conns ->
     assert.equal(serving().length, 1);
     assert.equal(serving()[0].subject, '10.7.0.5');
     assert.equal(serving()[0].score, 35);
+    // non-service inbound ports must NOT clear it (finding detail says service-port)
+    insertEvent(db, ds, { ts: 1500, src_ip: '10.3.0.9', dst_ip: '10.7.0.5', dst_port: 6881 });
+    assert.equal(serving().length, 1);
     // inbound service conn clears it
     insertEvent(db, ds, { ts: 2000, src_ip: '10.3.0.1', dst_ip: '10.7.0.5', dst_port: 445 });
     assert.equal(serving().length, 0);
