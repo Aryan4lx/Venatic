@@ -76,6 +76,38 @@ test('declared host deviating from its peer group is flagged', () => {
   });
 });
 
+test('zero-history declared hosts do not dilute peer medians', () => {
+  withTempDb((db) => {
+    const week = eventsDataset(db, 'learn-week');
+    const row = (ip: string, conns: number, bytes: number): void => {
+      for (let i = 0; i < conns; i++) {
+        insertEvent(db, week.id, { ts: Date.UTC(2026, 0, 12, 10, i), src_ip: ip, dst_ip: '10.7.0.200', dst_port: 443, bytes_sent: bytes, bytes_recv: bytes });
+      }
+    };
+    row('10.7.0.1', 30, 100);
+    row('10.7.0.9', 40, 300); // bytes/conn 600 = 3x the active peer: must NOT fire
+    row('10.7.0.10', 40, 2500); // bytes/conn 5000: must fire, median 600
+    // byte-less learned hosts: conns recorded but no byte columns -> bpc 0 in the median
+    for (const ip of ['10.7.0.11', '10.7.0.12', '10.7.0.13']) {
+      for (let i = 0; i < 30; i++) {
+        insertEvent(db, week.id, { ts: Date.UTC(2026, 0, 12, 10, i), src_ip: ip, dst_ip: '10.7.0.200', dst_port: 443 });
+      }
+    }
+    declareAsset(db, 'PC-01', '10.7.0.1', 'workstation', 'hq');
+    declareAsset(db, 'PC-09', '10.7.0.9', 'workstation', 'hq');
+    declareAsset(db, 'PC-10', '10.7.0.10', 'workstation', 'hq');
+    declareAsset(db, 'PC-11', '10.7.0.11', 'workstation', 'hq');
+    declareAsset(db, 'PC-12', '10.7.0.12', 'workstation', 'hq');
+    declareAsset(db, 'PC-13', '10.7.0.13', 'workstation', 'hq');
+    const r = tenantPeers(db, 'acme');
+    const out = byKind(r.findings, 'peer-outlier');
+    assert.ok(!out.some((f) => f.subject === '10.7.0.9'), '3x active peers must stay under the gate once silent hosts are excluded');
+    const hit = out.find((f) => f.subject === '10.7.0.10');
+    assert.ok(hit, 'extreme outlier must still fire');
+    assert.match(hit.detail, /peer median 600/);
+  });
+});
+
 test('conns deviation fires the same finding kind', () => {
   withTempDb((db) => {
     const week = eventsDataset(db, 'learn-week');

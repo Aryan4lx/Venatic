@@ -20,6 +20,7 @@ const MAX_FINDINGS = 50;
 
 const median = (xs: number[]): number => {
   const s = [...xs].sort((a, b) => a - b);
+  if (!s.length) return 0; // empty sample = no signal, gates stay off
   const mid = s.length >> 1;
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 };
@@ -75,8 +76,10 @@ export function tenantPeers(db: DatabaseSync, tenant: string): PeersResult {
     }
     if (members.length < MIN_GROUP) continue;
     groupsScored += 1;
+    // byte-less learned hosts (conns but no byte columns) carry no volume signal
+    // and would drag the median toward zero - keep them out of the byte sample
     const medConns = median(members.map((m) => m.s.conns));
-    const medBpc = median(members.map((m) => m.s.bytesSum / Math.max(1, m.s.conns)));
+    const medBpc = median(members.map((m) => m.s.bytesSum / Math.max(1, m.s.conns)).filter((v) => v > 0));
     for (const { ip, s } of members) {
       if (s.conns < MIN_CONNS) continue;
       hostsScored += 1;
