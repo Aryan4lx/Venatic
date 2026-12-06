@@ -1,0 +1,179 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { tenantDrift } from '../drift.js';
+import { openDb, createDataset } from '../store.js';
+
+function withTempDb(fn: (db: DatabaseSync) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'th-drift-'));
+  const db = openDb(join(dir, 'test.db'));
+  try {
+    fn(db);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+type EvRow = Partial<{
+  ts: number; src_ip: string; dst_ip: string; dst_port: number; proto: string;
+  rcode: string; qtype: string; dst_host: string; bytes_sent: number; bytes_recv: number;
+}>;
+
+const insertEvent = (db: DatabaseSync, datasetId: number, row: EvRow): void => {
+  db.prepare(
+    'INSERT INTO events (dataset_id, ts, src_ip, dst_ip, dst_port, proto, rcode, qtype, dst_host, bytes_sent, bytes_recv) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    datasetId,
+    row.ts ?? null, row.src_ip ?? null, row.dst_ip ?? null, row.dst_port ?? null, row.proto ?? null,
+    row.rcode ?? null, row.qtype ?? null, row.dst_host ?? null, row.bytes_sent ?? null, row.bytes_recv ?? null,
+  );
+};
+
+const eventsDataset = (db: DatabaseSync, label: string): { id: number } =>
+  createDataset(db, 'acme', label, 'events');
+
+// Normal week: 4 hosts, office hours 09-17 UTC, plain names.
+function makeBaseline(db: DatabaseSync, label = 'base-week'): { id: number } {
+  const ds = eventsDataset(db, label);
+  const at = (h: number): number => Date.UTC(2026, 0, 5, h, 0, 0);
+  for (let i = 1; i <= 4; i++) {
+    insertEvent(db, ds.id, { ts: at(9 + i), src_ip: `10.7.0.${i}`, dst_ip: `10.7.0.9`, dst_port: 443, bytes_sent: 10, bytes_recv: 10 });
+  }
+  insertEvent(db, ds.id, { ts: at(12), src_ip: '10.7.0.1', dst_ip: '203.0.113.1', dst_port: 443, dst_host: 'Portal.Example.com', bytes_sent: 5, bytes_recv: 5 });
+  // volume-gate fixture: host with 12 learned conns of tiny bytes (bytes/conn = 10)
+  for (let i = 0; i < 12; i++) {
+    insertEvent(db, ds.id, { ts: at(10 + (i % 7)), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445, bytes_sent: 5, bytes_recv: 5 });
+  }
+  // fanout-gate fixture: host with 6 learned peers
+  for (let p = 1; p <= 6; p++) {
+    insertEvent(db, ds.id, { ts: at(11), src_ip: '10.7.0.6', dst_ip: `10.8.0.${p}`, dst_port: 80, bytes_sent: 5, bytes_recv: 5 });
+  }
+  return ds;
+}
+
+const byKind = (findings: { kind: string; subject: string; score: number; detail: string }[], kind: string) =>
+  findings.filter((f) => f.kind === kind);
+
+test('new-host/new-pair/new-name pinned with undeclared annotation', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.9.9.9', dst_ip: '203.0.113.9', dst_port: 443, dst_host: 'fresh.example.com' });
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 5, 0), src_ip: '10.7.0.1', dst_ip: '10.9.9.9', dst_port: 445 });
+    const r = tenantDrift(db, 'acme');
+    const host = byKind(r.findings, 'new-host');
+    assert.equal(host.length, 1);
+    assert.equal(host[0].subject, '10.9.9.9');
+    assert.equal(host[0].score, 70);
+    assert.match(host[0].detail, /not in declared inventory/);
+    const pair = byKind(r.findings, 'new-pair');
+    assert.ok(pair.some((f) => f.subject === '10.9.9.9|203.0.113.9' && f.score === 55));
+    const name = byKind(r.findings, 'new-name');
+    assert.equal(name.length, 1);
+    assert.equal(name[0].subject, 'fresh.example.com');
+    assert.equal(name[0].score, 45);
+  });
+});
+
+test('external ip never becomes a subject; its pair still surfaces', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.7.0.2', dst_ip: '198.51.100.5', dst_port: 443 });
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 1, 0), src_ip: '10.7.0.2', dst_ip: '198.51.100.5', dst_port: 443 });
+    const r = tenantDrift(db, 'acme');
+    assert.ok(!r.findings.some((f) => f.subject === '198.51.100.5'), 'external host must not be a subject');
+    assert.ok(byKind(r.findings, 'new-pair').some((f) => f.subject === '10.7.0.2|198.51.100.5'));
+  });
+});
+
+test('volume-spike gated at 10 learned conns', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    for (let i = 0; i < 3; i++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, i, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445, bytes_sent: 1000, bytes_recv: 1000 });
+    }
+    // learned conns = 3 < gate: never fires even with huge bytes
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.7.0.8', dst_ip: '10.7.0.9', dst_port: 80, bytes_sent: 50000, bytes_recv: 50000 });
+    const r = tenantDrift(db, 'acme');
+    const spikes = byKind(r.findings, 'volume-spike');
+    assert.ok(spikes.some((f) => f.subject === '10.7.0.7' && f.score === 65));
+    assert.ok(!spikes.some((f) => f.subject === '10.7.0.8'), '3-conn host must stay under the gate');
+  });
+});
+
+test('fanout-spike gated at 5 learned peers', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    const ts = Date.UTC(2026, 0, 12, 11, 0, 0);
+    for (let p = 10; p <= 29; p++) {
+      insertEvent(db, subject.id, { ts, src_ip: '10.7.0.6', dst_ip: `10.8.1.${p}`, dst_port: 80, bytes_sent: 5, bytes_recv: 5 });
+    }
+    // learned peers = 2 < gate: 7 subject peers would clear the 3x ratio but never fires
+    for (let p = 30; p <= 36; p++) {
+      insertEvent(db, subject.id, { ts, src_ip: '10.7.0.5', dst_ip: `10.8.1.${p}`, dst_port: 80, bytes_sent: 5, bytes_recv: 5 });
+    }
+    const r = tenantDrift(db, 'acme');
+    const spikes = byKind(r.findings, 'fanout-spike');
+    assert.ok(spikes.some((f) => f.subject === '10.7.0.6' && f.score === 65));
+    assert.ok(!spikes.some((f) => f.subject === '10.7.0.5'), '2-peer host must stay under the gate');
+  });
+});
+
+test('off-hours pinned', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 3, 0, 0), src_ip: '10.7.0.1', dst_ip: '10.7.0.9', dst_port: 443 });
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 3, 30, 0), src_ip: '10.7.0.2', dst_ip: '10.7.0.9', dst_port: 443 });
+    const r = tenantDrift(db, 'acme');
+    const off = byKind(r.findings, 'off-hours');
+    assert.equal(off.length, 1);
+    assert.equal(off[0].subject, '03:00 UTC');
+    assert.equal(off[0].score, 60);
+  });
+});
+
+test('declared context annotation', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    db.prepare(`INSERT INTO assets (tenant, kind, name, ip, role, site) VALUES ('acme', 'host', 'NEWBOX', '10.9.9.9', 'workstation', 'Branch')`).run();
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.9.9.9', dst_ip: '10.7.0.9', dst_port: 443 });
+    const r = tenantDrift(db, 'acme');
+    const host = byKind(r.findings, 'new-host').find((f) => f.subject === '10.9.9.9');
+    assert.ok(host, 'new-host finding expected');
+    assert.match(host.detail, /declared as NEWBOX \(workstation, Branch\)/);
+  });
+});
+
+test('honest note when there is nothing learned yet', () => {
+  withTempDb((db) => {
+    const only = eventsDataset(db, 'lone-week');
+    insertEvent(db, only.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.7.0.1', dst_ip: '10.7.0.9', dst_port: 443 });
+    const r = tenantDrift(db, 'acme');
+    assert.match(r.note ?? '', /no learned baseline yet/);
+    assert.deepEqual(r.findings, []);
+  });
+});
+
+test('sorted desc and newest dataset named as subject', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 3, 0, 0), src_ip: '10.9.9.9', dst_ip: '10.7.0.9', dst_port: 443 });
+    const r = tenantDrift(db, 'acme');
+    assert.equal(r.summary.subject, 'subject-week');
+    const scores = r.findings.map((f) => f.score);
+    for (let i = 1; i < scores.length; i++) assert.ok(scores[i - 1] >= scores[i], 'findings sorted desc');
+    assert.ok(r.summary.hosts > 0 && r.summary.pairs > 0 && r.summary.names > 0);
+    assert.deepEqual(r.summary.folded, ['base-week']);
+  });
+});
