@@ -5,17 +5,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { tenantDrift } from '../drift.js';
+import { runEnsemble } from '../ensemble.js';
 import { openDb, createDataset } from '../store.js';
 
-function withTempDb(fn: (db: DatabaseSync) => void): void {
+function withTempDb(fn: (db: DatabaseSync) => void | Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'th-drift-'));
   const db = openDb(join(dir, 'test.db'));
-  try {
-    fn(db);
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-  }
+  return (async () => {
+    try {
+      await fn(db);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  })();
 }
 
 type EvRow = Partial<{
@@ -175,5 +178,16 @@ test('sorted desc and newest dataset named as subject', () => {
     for (let i = 1; i < scores.length; i++) assert.ok(scores[i - 1] >= scores[i], 'findings sorted desc');
     assert.ok(r.summary.hosts > 0 && r.summary.pairs > 0 && r.summary.names > 0);
     assert.deepEqual(r.summary.folded, ['base-week']);
+  });
+});
+
+test('ensemble includes drift rows', async () => {
+  await withTempDb(async (db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.9.9.9', dst_ip: '203.0.113.9', dst_port: 443 });
+    const { rows } = await runEnsemble(db, subject.id, join(tmpdir(), 'unused-model'), 'acme', 50);
+    const driftRows = rows.filter((r) => r.hunt === 'drift');
+    assert.ok(driftRows.some((r) => r.subject === '10.9.9.9' && r.score === 70), 'new-host drift row expected in ensemble');
   });
 });

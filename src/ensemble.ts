@@ -6,6 +6,7 @@ import { huntPolicy } from './policy.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
 import { tenantInventory } from './inventory.js';
+import { tenantDrift } from './drift.js';
 import { scoreHosts } from './nn.js';
 
 export interface EnsembleRow {
@@ -69,6 +70,9 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const f of tenantInventory(db, tenant).findings.slice(0, 15)) {
     rows.push({ hunt: 'inventory', subject: f.subject, score: f.score, detail: `${f.kind}: ${f.detail}` });
+  }
+  for (const f of tenantDrift(db, tenant).findings.slice(0, 15)) {
+    rows.push({ hunt: 'drift', subject: f.subject, score: f.score, detail: `${f.kind}: ${f.detail}` });
   }
   for (const c of huntDnsClusters(db, datasetId, { limit: 5 }).clusters) {
     if (c.weirdness < 1.0) continue;
