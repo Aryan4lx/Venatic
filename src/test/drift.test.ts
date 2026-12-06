@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { tenantDrift } from '../drift.js';
+import { tenantEpochs } from '../epochs.js';
 import { runEnsemble } from '../ensemble.js';
 import { openDb, createDataset, deleteDataset } from '../store.js';
 
@@ -184,11 +185,35 @@ test('sorted desc and newest dataset named as subject', () => {
 test('ensemble includes drift rows', async () => {
   await withTempDb(async (db) => {
     makeBaseline(db);
+    // two prior weeks (one dataset each - epochs bucket a dataset by its max ts) so
+    // host-gone (10.7.0.8 silent in base-week) and week-spike (W02 volume) both fire
+    for (const label of ['old-w51', 'old-w52']) {
+      const wk = eventsDataset(db, label);
+      insertEvent(db, wk.id, { ts: label === 'old-w51' ? Date.UTC(2025, 11, 22, 10, 0, 0) : Date.UTC(2025, 11, 29, 10, 0, 0), src_ip: '10.7.0.8', dst_ip: '10.7.0.9', dst_port: 443 });
+    }
     const subject = eventsDataset(db, 'subject-week');
-    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.9.9.9', dst_ip: '203.0.113.9', dst_port: 443 });
+    for (let i = 0; i < 100; i++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, i), src_ip: '10.9.9.9', dst_ip: '203.0.113.9', dst_port: 443 });
+    }
     const { rows } = await runEnsemble(db, subject.id, join(tmpdir(), 'unused-model'), 'acme', 50);
     const driftRows = rows.filter((r) => r.hunt === 'drift');
     assert.ok(driftRows.some((r) => r.subject === '10.9.9.9' && r.score === 70), 'new-host drift row expected in ensemble');
+    assert.ok(rows.some((r) => r.hunt === 'epochs' && r.detail.startsWith('week-spike:')), 'week-spike epoch row expected in ensemble');
+    assert.ok(!rows.some((r) => r.hunt === 'peers'), 'no peers rows without declared inventory');
+  });
+});
+
+test('drift findings are stable after an epochs run folded the subject (self-healing baseline)', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.9.9.9', dst_ip: '203.0.113.9', dst_port: 443 });
+    const fresh = tenantDrift(db, 'acme');
+    assert.ok(fresh.findings.some((f) => f.kind === 'new-host' && f.subject === '10.9.9.9'));
+    tenantEpochs(db, 'acme'); // folds everything, including the drift subject
+    const after = tenantDrift(db, 'acme');
+    assert.deepEqual(after.findings, fresh.findings, 'epochs fold must not poison the drift baseline');
+    assert.deepEqual(after.summary.folded, ['base-week']);
   });
 });
 

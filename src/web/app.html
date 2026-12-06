@@ -152,8 +152,8 @@
     <div id="baselineOut"></div>
     <h2>Network learning</h2>
     <div class="toolbar">
-      <button id="runDrift" class="primary">Check drift</button>
-      <span class="help" tabindex="0" title="Learns normal network behavior from every import and scores the newest dataset against it: new hosts, new talker pairs, new DNS names, off-hours activity, volume and fan-out spikes.">?</span>
+      <button id="runDrift" class="primary">Check learning</button>
+      <span class="help" tabindex="0" title="Three learned-state reports: drift scores the newest dataset against everything learned from older imports (new hosts, pairs, names, off-hours, volume and fan-out spikes); peer groups compare each declared host to its role/site peers; epochs report weekly lifecycle (hosts gone silent, week-over-week volume).">?</span>
     </div>
     <div id="driftOut"></div>
   </section>
@@ -831,12 +831,54 @@ function renderDrift(r) {
     <h2>Drift findings (${r.findings.length})</h2>${findingTable(r.findings)}`;
 }
 
+function renderPeers(r) {
+  if (!r) return '';
+  if (r.note) return `<h2>Peer groups</h2><div class="empty">${esc(r.note)}</div>`;
+  const s = r.summary;
+  return `<h2>Peer groups - ${s.groups} role/site groups</h2>
+    <p class="hint">each declared host is scored against the learned medians of its role x site group: a compromised box whose own history looks consistent still stands out among its peers.</p>
+    <div class="chips">
+      <div class="chip"><b>${s.groups}</b><small>groups</small></div>
+      <div class="chip"><b>${s.hostsScored}</b><small>hosts scored</small></div>
+      <div class="chip"><b>${s.declared}</b><small>declared hosts</small></div>
+    </div>
+    <h2>Peer outliers (${r.findings.length})</h2>${findingTable(r.findings)}`;
+}
+
+function renderEpochs(r) {
+  if (!r) return '';
+  if (r.note) return `<h2>Weekly epochs</h2><div class="empty">${esc(r.note)}</div>`;
+  const s = r.summary;
+  return `<h2>Weekly epochs - ${s.weeks.length} weeks learned</h2>
+    <p class="hint">each import lands in the ISO week of its own timestamps: hosts that go silent after weeks of activity and week-over-week volume jumps show up here.</p>
+    <div class="chips">
+      <div class="chip"><b>${esc(s.weeks.join(', '))}</b><small>weeks</small></div>
+      <div class="chip"><b>${s.active}</b><small>active this week</small></div>
+      <div class="chip"><b>${s.new}</b><small>new this week</small></div>
+      <div class="chip"><b>${s.gone}</b><small>gone</small></div>
+      <div class="chip"><b>${s.hosts}</b><small>hosts total</small></div>
+    </div>
+    <h2>Epoch findings (${r.findings.length})</h2>${findingTable(r.findings)}`;
+}
+
 async function runDrift() {
   const out = $('driftOut');
   if (!state.tenant) return;
   out.innerHTML = '<div class="empty">learning...</div>';
   try {
-    setHtml(out, renderDrift(await api('/api/hunt', { hunt: 'drift' })));
+    const [d, p, e] = await Promise.allSettled([
+      api('/api/hunt', { hunt: 'drift' }),
+      api('/api/hunt', { hunt: 'peers' }),
+      api('/api/hunt', { hunt: 'epochs' }),
+    ]);
+    const errs = [d, p, e].filter((x) => x.status === 'rejected').map((x) => String(x.reason && x.reason.message ? x.reason.message : x.reason));
+    const parts = [
+      d.status === 'fulfilled' ? renderDrift(d.value) : '',
+      p.status === 'fulfilled' ? renderPeers(p.value) : '',
+      e.status === 'fulfilled' ? renderEpochs(e.value) : '',
+    ];
+    if (errs.length) parts.push(`<div class="empty">${esc([...new Set(errs)].join('; '))}</div>`);
+    setHtml(out, parts.join(''));
   } catch (err) { showError(out, err); }
 }
 $('runDrift').onclick = runDrift;

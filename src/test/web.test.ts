@@ -490,6 +490,19 @@ test('GET /api/hunt drift: learned baseline findings + honest single-dataset not
   assert.match(single.body.note ?? '', /no learned baseline yet/);
 });
 
+test('GET /api/hunt peers + epochs: payload shape and honest notes', async () => {
+  const peers = await getJson('/api/hunt?tenant=prof-test&hunt=peers');
+  assert.equal(peers.status, 200);
+  assert.equal(peers.body.dataset.label, 'prof-w2');
+  assert.match(peers.body.note ?? '', /no peer groups yet/); // prof-test has no declared assets
+  const bad = await getJson('/api/hunt?tenant=acme&hunt=peers2');
+  assert.equal(bad.status, 400);
+  const epochs = await getJson('/api/hunt?tenant=prof-test&hunt=epochs');
+  assert.equal(epochs.status, 200);
+  assert.match(epochs.body.note ?? '', /at least two weeks/); // prof fixtures all land in 1970-W01
+  assert.ok(Array.isArray(epochs.body.summary.weeks) && epochs.body.summary.weeks.length >= 1);
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);

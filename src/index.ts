@@ -54,6 +54,8 @@ import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
 import { tenantInventory, importInventory } from './inventory.js';
 import { tenantDrift } from './drift.js';
+import { tenantPeers } from './peers.js';
+import { tenantEpochs } from './epochs.js';
 import { readXlsx } from './xlsx.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
 
@@ -519,6 +521,42 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         if (!r.findings.length) console.log('no drift - the newest window matches the learned baseline');
         break;
       }
+      case 'peers': {
+        const r = tenantPeers(db, tenant);
+        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        if (r.note) {
+          console.log(c('gray', `peers: ${r.note}`));
+          break;
+        }
+        const s = r.summary;
+        console.log(`peer groups: ${s.hostsScored} learned hosts scored across ${s.groups} role/site groups (${s.declared} declared hosts):
+`);
+        for (const f of r.findings) {
+          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          console.log(`${sev}  ${f.kind.padEnd(14)} ${f.subject}`);
+          console.log(`    ${c('gray', f.detail)}`);
+        }
+        if (!r.findings.length) console.log('no peer outliers - every declared host behaves like its role/site group');
+        break;
+      }
+      case 'epochs': {
+        const r = tenantEpochs(db, tenant);
+        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        if (r.note) {
+          console.log(c('gray', `epochs: ${r.note}`));
+          break;
+        }
+        const s = r.summary;
+        console.log(`epochs: ${s.weeks.length} weeks learned [${s.weeks.join(', ')}]; ${s.active} active / ${s.new} new / ${s.gone} gone of ${s.hosts} hosts:
+`);
+        for (const f of r.findings) {
+          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          console.log(`${sev}  ${f.kind.padEnd(14)} ${f.subject}`);
+          console.log(`    ${c('gray', f.detail)}`);
+        }
+        if (!r.findings.length) console.log('no epoch changes - host lifecycle stable and weekly volume comparable');
+        break;
+      }
       case 'ensemble': {
         const { rows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
         if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, rows, notes }, null, 2));
@@ -640,8 +678,8 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, gaps, web, ensemble, drift)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'ensemble']))
+  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, policy, gaps, web, ensemble, drift, peers, epochs)')
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')

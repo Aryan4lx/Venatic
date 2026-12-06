@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { foldDatasets } from './learn.js';
+import { foldDatasets, rebuildNetbase } from './learn.js';
 import { isPrivateV4 } from './ranges.js';
 import { latestDataset } from './store.js';
 
@@ -80,7 +80,15 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
   if (!newest) {
     return { note: 'no events datasets for tenant - import network traffic first', summary: emptySummary('', []), findings: [] };
   }
+  // peers/epochs fold everything (state reports per plan), so the subject may already sit
+  // in the baseline; rebuild without it so drift findings never depend on hunt order
+  const subjectMarked = db.prepare('SELECT 1 FROM netbase_datasets WHERE tenant = ? AND dataset_id = ?').get(tenant, newest.id) !== undefined;
+  if (subjectMarked) rebuildNetbase(db, tenant, newest.id);
   const fold = foldDatasets(db, tenant, newest.id);
+  if (subjectMarked) {
+    const marked = db.prepare('SELECT d.label AS label FROM netbase_datasets nd JOIN datasets d ON d.id = nd.dataset_id WHERE nd.tenant = ?').all(tenant) as { label: string }[];
+    fold.datasets = marked.map((r) => r.label).sort((a, b) => a.localeCompare(b));
+  }
   const learned = loadLearned(db, tenant);
   // gate on learned state, not fold count: after the first fold every later run folds 0
   const learnedEmpty = learned.hosts.size + learned.pairs.size + learned.names.size + learned.hourTotal === 0;
