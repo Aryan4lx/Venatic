@@ -567,6 +567,16 @@ test('stage rejects bodies over the size cap', async () => {
   }
 });
 
+test('cleanup removes the whole staged dir even when importing a single staged file', async () => {
+  const bytes = readFileSync(join(zeekFixture, 'conn.log'));
+  const s = await postRaw('/api/stage?name=conn.log', bytes);
+  assert.equal(s.status, 200);
+  // per-file importers get dir/file - cleanup must still remove the dir
+  const imp = await postJson('/api/import', { kind: 'zeek', path: `${s.body.dir}\\conn.log`, tenant: 'stage-test', label: 'staged-single', cleanup: true });
+  assert.equal(imp.status, 200);
+  assert.equal(existsSync(s.body.dir), false, 'upload dir removed, not just the file');
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);

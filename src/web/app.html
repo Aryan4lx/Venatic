@@ -206,6 +206,25 @@
     </form>
     <div id="ingestOut"></div>
 
+    <h2>Upload logs from this browser</h2>
+    <form id="uploadForm" class="form">
+      <label for="upFiles">files</label>
+      <div><input id="upFiles" type="file" multiple>
+        <span class="help" tabindex="0" title="Pick one or more logs. Each file is detected by its content: Zeek (# headers), SIEM key=value exports, or DNS baseline CSVs.">?</span></div>
+      <label for="upFolder">or a folder</label>
+      <div><input id="upFolder" type="file" webkitdirectory>
+        <span class="help" tabindex="0" title="Pick a whole folder - e.g. a Zeek log directory. The Zeek logs inside are imported as one dataset named after the folder.">?</span></div>
+      <label for="upLabel">label</label>
+      <div><input id="upLabel" type="text" placeholder="optional - defaults to the folder/file name">
+        <span class="help" tabindex="0" title="Used when the upload produces a single dataset; mixed uploads get per-file names.">?</span></div>
+      <label for="upReplace">replace</label>
+      <div><input id="upReplace" type="checkbox"> <span class="hint">re-import over an existing label</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Upload</button></div>
+    </form>
+    <p class="hint">Uploads are staged in a temp folder on this machine, imported into the local database, and the staging copy is deleted. Nothing leaves the machine.</p>
+    <div id="uploadOut"></div>
+
     <h2>Train the ML model</h2>
     <form id="trainForm" class="form">
       <label for="trainDs">events dataset</label>
@@ -1048,6 +1067,98 @@ $('ingestForm').onsubmit = async (ev) => {
     localStorage.setItem('tenant', tenant);
     await loadTenants();
   } catch (err) { showError(out, err); }
+};
+
+// ---------- browser upload: detect -> stage -> import ----------
+
+// kind detection mirrors the CLI importers: Zeek by # headers, SIEM exports by
+// key=value lines, DNS baseline by .csv; .gz is assumed Zeek (.log.gz).
+async function sniffKind(file) {
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.csv')) return 'dns-csv';
+  if (name.endsWith('.gz')) return 'zeek';
+  const head = await file.slice(0, 4096).text();
+  const first = head.split('\n').find((l) => l.trim() !== '') ?? '';
+  if (first.startsWith('#separator')) return 'zeek'; // zeek-specific directive (IIS W3C also uses # lines)
+  if (first.startsWith('#')) return 'siem';
+  if (/^[A-Za-z_][\w.-]*=/.test(first)) return 'siem';
+  return null;
+}
+
+async function stageFile(file, dir) {
+  const q = `?name=${encodeURIComponent(file.name)}${dir ? `&dir=${encodeURIComponent(dir)}` : ''}`;
+  const res = await fetch(`/api/stage${q}`, { method: 'POST', headers: tokenHeaders(), body: file });
+  if (res.status === 401) { promptToken(); throw new Error('dashboard is locked - enter the password to continue'); }
+  const b = await res.json();
+  if (!res.ok) throw new Error(b.error || `staging ${file.name} failed (${res.status})`);
+  return `${b.dir}/${b.file}`; // per-file importers want the file path; the zeek importer accepts a dir too
+}
+
+$('uploadForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('uploadOut');
+  const tenant = $('ingTenant').value.trim(); // the Data tab has one tenant field
+  if (!tenant) { showError(out, new Error('tenant name is required')); return; }
+  const picked = [...$('upFiles').files, ...$('upFolder').files];
+  if (!picked.length) { showError(out, new Error('pick files or a folder first')); return; }
+  const label = $('upLabel').value.trim();
+  const replace = $('upReplace').checked;
+  const btn = $('uploadForm').querySelector('button');
+  btn.disabled = true;
+  const lines = [];
+  let imported = 0;
+  const finish = () => {
+    btn.disabled = false;
+    setHtml(out, lines.join(''));
+    $('upFiles').value = '';
+    $('upFolder').value = '';
+  };
+  try {
+    const plan = new Map(); // kind -> File[]
+    for (const f of picked) {
+      const kind = await sniffKind(f);
+      if (!kind) { lines.push(`<div class="meta">skipped ${esc(f.name)} - not a recognizable log (Zeek # headers, SIEM key=value, or .csv)</div>`); continue; }
+      if (!plan.has(kind)) plan.set(kind, []);
+      plan.get(kind).push(f);
+    }
+    const doImport = async (kind, path, dsLabel) => {
+      try {
+        const r = await apiPost('/api/import', { kind, path, tenant, label: dsLabel || undefined, replace, cleanup: true });
+        imported++;
+        lines.push(`<div class="ok">imported '${esc(r.label)}' - ${r.rows.toLocaleString()} rows</div><div class="meta">${esc(r.summary.join(' | '))}</div>`);
+      } catch (err) {
+        lines.push(`<div class="bad">${esc(path.split(/[\\/]/).pop())}: ${esc(err.message)}</div>`);
+      }
+    };
+    const stem = (f) => f.name.replace(/\.(log|csv)(\.gz)?$/i, '');
+    const zeek = plan.get('zeek') ?? [];
+    const folderFiles = zeek.filter((f) => f.webkitRelativePath);
+    if (folderFiles.length) {
+      // a picked folder is one Zeek dataset, named after the folder
+      let dir = '';
+      for (const f of folderFiles) dir = await stageFile(f, dir ? dir.slice(0, dir.lastIndexOf('/')) : undefined);
+      const folder = folderFiles[0].webkitRelativePath.split('/')[0];
+      await doImport('zeek', dir.slice(0, dir.lastIndexOf('/')), label || folder);
+    }
+    for (const f of zeek.filter((x) => !x.webkitRelativePath)) {
+      const path = await stageFile(f);
+      await doImport('zeek', path, picked.length === 1 ? label || stem(f) : stem(f));
+    }
+    for (const kind of ['siem', 'dns-csv']) {
+      for (const f of plan.get(kind) ?? []) {
+        const path = await stageFile(f);
+        await doImport(kind, path, stem(f));
+      }
+    }
+    if (imported > 1 && label) lines.push(`<div class="meta">note: the label '${esc(label)}' was not applied - the upload produced ${imported} datasets, each got a per-file name</div>`);
+    if (!imported && !lines.length) lines.push('<div class="bad">nothing importable in the selection</div>');
+    localStorage.setItem('tenant', tenant);
+    finish();
+    await loadTenants();
+  } catch (err) {
+    lines.push(`<div class="bad">${esc(err.message)}</div>`);
+    finish();
+  }
 };
 
 $('trainForm').onsubmit = async (ev) => {

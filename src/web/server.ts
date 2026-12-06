@@ -8,7 +8,7 @@ import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from 'node:os';
 import { exec } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   openDb, listTenants, listDatasets, getDataset, latestDataset, diffCounts,
@@ -77,9 +77,16 @@ async function readBody(req: IncomingMessage): Promise<string> {
 
 interface ImportBody { kind?: string; path?: string; tenant?: string; label?: string; replace?: boolean; cleanup?: boolean }
 
-// browser uploads land here; /api/import may delete a target only inside this root
+// staged uploads land here; /api/import may delete a target only inside this root
 const STAGE_ROOT = join(tmpdir(), 'venatic-stage');
 const STAGE_CAP_MB_DEFAULT = 512;
+
+/** remove the whole upload-XXXX dir a staged path lives in (never the root itself) */
+function rmStagedUpload(path: string): void {
+  const rel = relative(STAGE_ROOT, resolve(path));
+  const top = rel.split(sep)[0];
+  if (rel && top && top !== '..' && !isAbsolute(top)) rmSync(join(STAGE_ROOT, top), { recursive: true, force: true });
+}
 
 function inStageRoot(p: string): boolean {
   const r = resolve(p);
@@ -135,14 +142,23 @@ async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true
   // Local workstation tool: like the CLI, it reads whatever local path the
   // operator points it at. Local-only bind + Host guard keep others out.
   const opts = { target: path, tenant: b.tenant, label: b.label, replace: b.replace };
-  const r = b.kind === 'zeek' ? await ingestZeekDataset(db, opts)
-    : b.kind === 'siem' ? await ingestSiemDataset(db, opts)
-    : b.kind === 'dns-csv' ? await ingestCsvDataset(db, opts)
-    : null;
-  if (!r) throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv)`);
+  const r = await (async () => {
+    try {
+      const res = b.kind === 'zeek' ? await ingestZeekDataset(db, opts)
+        : b.kind === 'siem' ? await ingestSiemDataset(db, opts)
+        : b.kind === 'dns-csv' ? await ingestCsvDataset(db, opts)
+        : null;
+      if (!res) throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv)`);
+      return res;
+    } catch (err) {
+      // a failed staged import has nowhere else to go - drop its staging copy too
+      if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
+      throw err;
+    }
+  })();
   // staged uploads ask for cleanup: the files are fully consumed into sqlite.
   // only ever delete inside the staging root - a caller-named path is never removed.
-  if (b.cleanup === true && inStageRoot(path)) rmSync(resolve(path), { recursive: true, force: true });
+  if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
   return { ok: true, label: r.label, rows: r.rows, summary: r.summary };
 }
 
