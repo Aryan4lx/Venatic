@@ -4,10 +4,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { readFileSync, existsSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { exec } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   openDb, listTenants, listDatasets, getDataset, latestDataset, diffCounts,
@@ -37,6 +38,8 @@ export interface ServeOpts {
   open?: boolean;
   /** when set, every /api call must carry header x-venatic-token (also via VENATIC_PASSWORD) */
   password?: string;
+  /** per-file cap for staged uploads (/api/stage), megabytes */
+  stageCapMb?: number;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -60,25 +63,86 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(buf);
 }
 
+/** a handler can set statusCode on its error to override the default 400 */
+function statusOf(err: unknown): number {
+  const s = (err as { statusCode?: unknown } | null)?.statusCode;
+  return typeof s === 'number' ? s : 400;
+}
+
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);
   return Buffer.concat(chunks).toString('utf8');
 }
 
-interface ImportBody { kind?: string; path?: string; tenant?: string; label?: string; replace?: boolean }
+interface ImportBody { kind?: string; path?: string; tenant?: string; label?: string; replace?: boolean; cleanup?: boolean }
+
+// browser uploads land here; /api/import may delete a target only inside this root
+const STAGE_ROOT = join(tmpdir(), 'venatic-stage');
+const STAGE_CAP_MB_DEFAULT = 512;
+
+function inStageRoot(p: string): boolean {
+  const r = resolve(p);
+  return r === STAGE_ROOT || r.startsWith(STAGE_ROOT + sep);
+}
+
+interface StageResult { ok: true; dir: string; file: string }
+
+/** POST /api/stage?name=<file>[&dir=<staging dir>] - raw body streamed to disk, one file per call. */
+async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promise<StageResult> {
+  // browsers may send a path-ish name; only the basename is honored (traversal guard)
+  const name = (url.searchParams.get('name') ?? '').replace(/^.*[\\/]/, '');
+  if (!name) throw new Error('name is required');
+  mkdirSync(STAGE_ROOT, { recursive: true });
+  const dirParam = url.searchParams.get('dir');
+  let dir: string;
+  if (dirParam) {
+    if (!inStageRoot(dirParam)) throw new Error('dir is outside the staging area');
+    dir = resolve(dirParam);
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error('staged folder no longer exists');
+  } else {
+    dir = mkdtempSync(join(STAGE_ROOT, 'upload-'));
+  }
+  const capMb = o.stageCapMb ?? STAGE_CAP_MB_DEFAULT;
+  const cap = capMb * 1024 * 1024;
+  const target = join(dir, name);
+  const ws = createWriteStream(target);
+  let total = 0;
+  try {
+    for await (const chunk of req) {
+      total += (chunk as Buffer).length;
+      if (total > cap) {
+        req.pause(); // stop consuming; the 413 below must reach the client before the socket dies
+        const err = new Error(`file exceeds the ${capMb} MB staging cap`) as Error & { statusCode?: number };
+        err.statusCode = 413;
+        throw err;
+      }
+      ws.write(chunk as Buffer);
+    }
+  } catch (err) {
+    rmSync(target, { force: true }); // never leave a partial file behind
+    throw err;
+  } finally {
+    await new Promise<void>((res) => ws.end(() => res()));
+  }
+  return { ok: true, dir, file: name };
+}
 
 async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true; label: string; rows: number; summary: string[] }> {
   if (!b.tenant) throw new Error('tenant is required');
   if (!b.path) throw new Error('path is required');
+  const path = b.path;
   // Local workstation tool: like the CLI, it reads whatever local path the
   // operator points it at. Local-only bind + Host guard keep others out.
-  const opts = { target: b.path, tenant: b.tenant, label: b.label, replace: b.replace };
+  const opts = { target: path, tenant: b.tenant, label: b.label, replace: b.replace };
   const r = b.kind === 'zeek' ? await ingestZeekDataset(db, opts)
     : b.kind === 'siem' ? await ingestSiemDataset(db, opts)
     : b.kind === 'dns-csv' ? await ingestCsvDataset(db, opts)
     : null;
   if (!r) throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv)`);
+  // staged uploads ask for cleanup: the files are fully consumed into sqlite.
+  // only ever delete inside the staging root - a caller-named path is never removed.
+  if (b.cleanup === true && inStageRoot(path)) rmSync(resolve(path), { recursive: true, force: true });
   return { ok: true, label: r.label, rows: r.rows, summary: r.summary };
 }
 
@@ -285,6 +349,8 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         }
       }
       switch (true) {
+        case req.method === 'POST' && url.pathname === '/api/stage':
+          return sendJson(res, 200, await handleStage(req, o, url));
         case req.method === 'POST' && url.pathname === '/api/import':
           return sendJson(res, 200, await handleImport(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportBody));
         case req.method === 'POST' && url.pathname === '/api/ml-train':
@@ -402,7 +468,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           return sendJson(res, 404, { error: 'not found' });
       }
     } catch (err) {
-      return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      return sendJson(res, statusOf(err), { error: err instanceof Error ? err.message : String(err) });
     }
   });
   const requested = o.port ?? 8422;

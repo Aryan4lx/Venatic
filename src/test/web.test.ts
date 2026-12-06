@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
@@ -501,6 +501,70 @@ test('GET /api/hunt peers + epochs: payload shape and honest notes', async () =>
   assert.equal(epochs.status, 200);
   assert.match(epochs.body.note ?? '', /at least two weeks/); // prof fixtures all land in 1970-W01
   assert.ok(Array.isArray(epochs.body.summary.weeks) && epochs.body.summary.weeks.length >= 1);
+});
+
+// ---------- staged uploads (/api/stage + import cleanup) ----------
+
+async function postRaw(path: string, body: Buffer | string): Promise<{ status: number; body: any }> {
+  // undici types want BodyInit - Buffers convert to Uint8Array (also BodyInit)
+  const payload: BodyInit = typeof body === 'string' ? body : new Uint8Array(body);
+  const res = await fetch(`${base}${path}`, { method: 'POST', body: payload });
+  return { status: res.status, body: await res.json() };
+}
+
+test('POST /api/stage stages a file, then import with cleanup removes the staged dir', async () => {
+  const bytes = readFileSync(join(zeekFixture, 'conn.log'));
+  const s = await postRaw('/api/stage?name=conn.log', bytes);
+  assert.equal(s.status, 200);
+  assert.equal(s.body.file, 'conn.log');
+  assert.match(s.body.dir, /venatic-stage[\\/]upload-/);
+  assert.ok(existsSync(join(s.body.dir, 'conn.log')));
+  const imp = await postJson('/api/import', { kind: 'zeek', path: s.body.dir, tenant: 'stage-test', label: 'staged-1', cleanup: true });
+  assert.equal(imp.status, 200);
+  const ds = await getJson('/api/datasets?tenant=stage-test');
+  assert.ok(ds.body.some((d: any) => d.label === 'staged-1'));
+  assert.equal(existsSync(s.body.dir), false, 'cleanup removed the staged dir');
+});
+
+test('stage reduces the name to its basename', async () => {
+  const s = await postRaw(`/api/stage?name=${encodeURIComponent('..\\sub\\x.log')}`, 'zeek bytes\n');
+  assert.equal(s.status, 200);
+  assert.equal(s.body.file, 'x.log');
+  assert.deepEqual(readdirSync(s.body.dir), ['x.log']);
+});
+
+test('stage rejects a dir param outside the staging root', async () => {
+  const s = await postRaw(`/api/stage?name=x.log&dir=${encodeURIComponent(zeekFixture)}`, 'x');
+  assert.equal(s.status, 400);
+  assert.match(s.body.error, /staging/);
+});
+
+test('stage requires a name', async () => {
+  const s = await postRaw('/api/stage', 'x');
+  assert.equal(s.status, 400);
+  assert.match(s.body.error, /name is required/);
+});
+
+test('cleanup on a non-staged path leaves the file alone', async () => {
+  // Zeek infers the log type from the filename, so keep a canonical name
+  const file = join(mkdtempSync(join(tmpdir(), 'th-noclean-')), 'conn.log');
+  writeFileSync(file, readFileSync(join(zeekFixture, 'conn.log')));
+  const imp = await postJson('/api/import', { kind: 'zeek', path: file, tenant: 'noclean', label: 'noclean-1', cleanup: true });
+  assert.equal(imp.status, 200);
+  assert.equal(existsSync(file), true, 'only staged targets are cleaned');
+});
+
+test('stage rejects bodies over the size cap', async () => {
+  const small = mkdtempSync(join(tmpdir(), 'th-cap-'));
+  const srv = await startServe({ db: join(small, 'cap.db'), port: 0, open: false, stageCapMb: 1 });
+  try {
+    const res = await fetch(`${srv.url}/api/stage?name=big.log`, { method: 'POST', body: new Uint8Array(2 * 1024 * 1024) });
+    assert.equal(res.status, 413);
+    const b = await res.json();
+    assert.match(b.error, /cap/);
+  } finally {
+    srv.close();
+  }
 });
 
 test('server closes cleanly', () => {
