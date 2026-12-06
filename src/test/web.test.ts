@@ -479,6 +479,17 @@ test('coverage endpoints: assets list, xlsx import, coverage hunts', async () =>
   assert.match(bad.body.error, /unknown hunt/);
 });
 
+test('GET /api/hunt drift: learned baseline findings + honest single-dataset note', async () => {
+  const prof = await getJson('/api/hunt?tenant=prof-test&hunt=drift');
+  assert.equal(prof.status, 200);
+  assert.equal(prof.body.dataset.label, 'prof-w2');
+  assert.ok(prof.body.summary.hosts > 0, 'learned hosts folded from prof-w1');
+  assert.ok(prof.body.findings.some((f: any) => f.kind === 'new-host' && f.subject === '10.5.0.7'));
+  const single = await getJson('/api/hunt?tenant=ml-gui&hunt=drift');
+  assert.equal(single.status, 200);
+  assert.match(single.body.note ?? '', /no learned baseline yet/);
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);

@@ -150,6 +150,12 @@
       <span class="help" tabindex="0" title="Profiles every host across ALL of this tenant's datasets - peers, ports, inferred proxies, coverage. This is the learned expectation the policy hunt judges each window against.">?</span>
     </div>
     <div id="baselineOut"></div>
+    <h2>Network learning</h2>
+    <div class="toolbar">
+      <button id="runDrift" class="primary">Check drift</button>
+      <span class="help" tabindex="0" title="Learns normal network behavior from every import and scores the newest dataset against it: new hosts, new talker pairs, new DNS names, off-hours activity, volume and fan-out spikes.">?</span>
+    </div>
+    <div id="driftOut"></div>
   </section>
 
   <section id="tab-coverage" class="tabpane" hidden>
@@ -809,6 +815,31 @@ $('runDiff').onclick = runDiff;
 $('runAll').onclick = runAll;
 $('runNet').onclick = runNet;
 $('runBaseline').onclick = runBaseline;
+
+function renderDrift(r) {
+  if (!r) return '';
+  if (r.note) return `<h2>Network drift</h2><div class="empty">${esc(r.note)}</div>`;
+  const s = r.summary;
+  return `<h2>Network drift - ${esc(s.subject)}</h2>
+    <p class="hint">newest window scored against everything learned from older imports: new hosts, new talker pairs, new DNS names, off-hours activity, volume and fan-out spikes.</p>
+    <div class="chips">
+      <div class="chip"><b>${s.hosts}</b><small>learned hosts</small></div>
+      <div class="chip"><b>${s.pairs}</b><small>learned pairs</small></div>
+      <div class="chip"><b>${s.names}</b><small>learned names</small></div>
+      <div class="chip"><b>${s.folded.length}</b><small>datasets learned</small></div>
+    </div>
+    <h2>Drift findings (${r.findings.length})</h2>${findingTable(r.findings)}`;
+}
+
+async function runDrift() {
+  const out = $('driftOut');
+  if (!state.tenant) return;
+  out.innerHTML = '<div class="empty">learning...</div>';
+  try {
+    setHtml(out, renderDrift(await api('/api/hunt', { hunt: 'drift' })));
+  } catch (err) { showError(out, err); }
+}
+$('runDrift').onclick = runDrift;
 for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
 
 // ---------- web anomalies + drill-down ----------

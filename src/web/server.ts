@@ -24,6 +24,7 @@ import { hostInventory, hostRoles, netEdges, zoneFlows, type Role } from '../net
 import { tenantRanges } from '../ranges.js';
 import { tenantChokepoints } from '../chokepoints.js';
 import { tenantInventory, importInventory } from '../inventory.js';
+import { tenantDrift } from '../drift.js';
 import { readXlsx } from '../xlsx.js';
 import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset } from '../ingest.js';
 import { resolveDbPath } from '../config.js';
@@ -133,7 +134,7 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
   };
 }
 
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'ml-anomaly', 'ensemble'] as const;
+const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'ml-anomaly', 'ensemble'] as const;
 
 function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
@@ -193,6 +194,8 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
       return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantChokepoints(db, tenant) };
     case 'inventory':
       return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantInventory(db, tenant) };
+    case 'drift':
+      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantDrift(db, tenant) };
     case 'gaps': {
       const g = huntGaps(db, tenant, { fromLabel: q.get('from') ?? undefined, toLabel: q.get('to') ?? undefined, limit: num('limit') });
       const meta = (d: Pick<Dataset, 'label' | 'imported_at' | 'row_count'>) => ({ label: d.label, imported_at: d.imported_at, row_count: d.row_count });
