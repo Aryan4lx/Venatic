@@ -577,6 +577,38 @@ test('cleanup removes the whole staged dir even when importing a single staged f
   assert.equal(existsSync(s.body.dir), false, 'upload dir removed, not just the file');
 });
 
+test('stage rejects dot-names and forward-slash traversal names', async () => {
+  for (const bad of ['..', '.', 'x/../../y.log']) {
+    const s = await postRaw(`/api/stage?name=${encodeURIComponent(bad)}`, 'x');
+    if (bad === 'x/../../y.log') {
+      assert.equal(s.status, 200);
+      assert.equal(s.body.file, 'y.log'); // basename survives forward slashes
+      assert.deepEqual(readdirSync(s.body.dir), ['y.log']);
+    } else {
+      assert.equal(s.status, 400, `expected 400 for name=${bad}`);
+    }
+  }
+});
+
+test('staging the same name twice into one folder is a conflict, not an overwrite', async () => {
+  const s1 = await postRaw('/api/stage?name=conn.log', 'first\n');
+  assert.equal(s1.status, 200);
+  const dir = s1.body.dir;
+  const s2 = await postRaw(`/api/stage?name=conn.log&dir=${encodeURIComponent(dir)}`, 'second\n');
+  assert.equal(s2.status, 409);
+  assert.match(s2.body.error, /already staged/);
+  assert.equal(readFileSync(join(dir, 'conn.log'), 'utf8'), 'first\n', 'first file kept');
+});
+
+test('failed staged import (unknown kind) removes the staged dir', async () => {
+  const s = await postRaw('/api/stage?name=conn.log', readFileSync(join(zeekFixture, 'conn.log')));
+  assert.equal(s.status, 200);
+  const imp = await postJson('/api/import', { kind: 'nope', path: s.body.dir, tenant: 'stage-test', cleanup: true });
+  assert.equal(imp.status, 400);
+  assert.match(imp.body.error, /unknown ingest kind/);
+  assert.equal(existsSync(s.body.dir), false, 'failure path cleaned the staged dir');
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);

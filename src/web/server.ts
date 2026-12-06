@@ -81,11 +81,13 @@ interface ImportBody { kind?: string; path?: string; tenant?: string; label?: st
 const STAGE_ROOT = join(tmpdir(), 'venatic-stage');
 const STAGE_CAP_MB_DEFAULT = 512;
 
-/** remove the whole upload-XXXX dir a staged path lives in (never the root itself) */
+/** remove the whole upload-XXXX dir a staged path lives in (never the root itself); best-effort */
 function rmStagedUpload(path: string): void {
   const rel = relative(STAGE_ROOT, resolve(path));
   const top = rel.split(sep)[0];
-  if (rel && top && top !== '..' && !isAbsolute(top)) rmSync(join(STAGE_ROOT, top), { recursive: true, force: true });
+  if (rel && top && top !== '..' && !isAbsolute(top)) {
+    try { rmSync(join(STAGE_ROOT, top), { recursive: true, force: true }); } catch { /* AV/indexer may hold the file */ }
+  }
 }
 
 function inStageRoot(p: string): boolean {
@@ -99,7 +101,7 @@ interface StageResult { ok: true; dir: string; file: string }
 async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promise<StageResult> {
   // browsers may send a path-ish name; only the basename is honored (traversal guard)
   const name = (url.searchParams.get('name') ?? '').replace(/^.*[\\/]/, '');
-  if (!name) throw new Error('name is required');
+  if (!name || name === '.' || name === '..') throw new Error('name is required');
   mkdirSync(STAGE_ROOT, { recursive: true });
   const dirParam = url.searchParams.get('dir');
   let dir: string;
@@ -113,7 +115,16 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
   const capMb = o.stageCapMb ?? STAGE_CAP_MB_DEFAULT;
   const cap = capMb * 1024 * 1024;
   const target = join(dir, name);
+  // nested folders can hold same-named logs; silently overwriting would drop data
+  if (existsSync(target)) {
+    const err = new Error(`'${name}' is already staged in this folder`) as Error & { statusCode?: number };
+    err.statusCode = 409;
+    throw err;
+  }
   const ws = createWriteStream(target);
+  // stream errors surface as events, not write() throws - capture or they crash the process
+  let wsErr: unknown;
+  ws.on('error', (e) => { wsErr = e; });
   let total = 0;
   try {
     for await (const chunk of req) {
@@ -125,13 +136,15 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
         throw err;
       }
       ws.write(chunk as Buffer);
+      if (wsErr) throw wsErr;
     }
   } catch (err) {
-    rmSync(target, { force: true }); // never leave a partial file behind
+    try { rmSync(target, { force: true }); } catch { /* staged copy cleanup is best-effort */ }
     throw err;
   } finally {
     await new Promise<void>((res) => ws.end(() => res()));
   }
+  if (wsErr) throw wsErr; // flush-time errors (e.g. ENOSPC) only surface at end
   return { ok: true, dir, file: name };
 }
 
@@ -365,6 +378,9 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         }
       }
       switch (true) {
+        case req.method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site':
+          // a webpage can silently POST here (no preflight); nothing legitimate does it
+          return sendJson(res, 403, { error: 'cross-site requests are not accepted' });
         case req.method === 'POST' && url.pathname === '/api/stage':
           return sendJson(res, 200, await handleStage(req, o, url));
         case req.method === 'POST' && url.pathname === '/api/import':

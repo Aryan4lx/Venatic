@@ -1134,11 +1134,21 @@ $('uploadForm').onsubmit = async (ev) => {
     const zeek = plan.get('zeek') ?? [];
     const folderFiles = zeek.filter((f) => f.webkitRelativePath);
     if (folderFiles.length) {
-      // a picked folder is one Zeek dataset, named after the folder
-      let dir = '';
-      for (const f of folderFiles) dir = await stageFile(f, dir ? dir.slice(0, dir.lastIndexOf('/')) : undefined);
-      const folder = folderFiles[0].webkitRelativePath.split('/')[0];
-      await doImport('zeek', dir.slice(0, dir.lastIndexOf('/')), label || folder);
+      // a picked folder is one Zeek dataset, named after the folder; a same-named
+      // log from a nested subfolder is skipped with a note, never overwritten
+      let importPath = '';
+      for (const f of folderFiles) {
+        try {
+          const p = await stageFile(f, importPath ? importPath.slice(0, importPath.lastIndexOf('/')) : undefined);
+          if (!importPath) importPath = p; // first success fixes the shared dir for the rest
+        } catch (err) {
+          lines.push(`<div class="meta">skipped ${esc(f.webkitRelativePath)} - ${esc(err.message)}</div>`);
+        }
+      }
+      if (importPath) {
+        const folder = folderFiles[0].webkitRelativePath.split('/')[0];
+        await doImport('zeek', importPath.slice(0, importPath.lastIndexOf('/')), label || folder);
+      }
     }
     for (const f of zeek.filter((x) => !x.webkitRelativePath)) {
       const path = await stageFile(f);
@@ -1150,7 +1160,11 @@ $('uploadForm').onsubmit = async (ev) => {
         await doImport(kind, path, stem(f));
       }
     }
-    if (imported > 1 && label) lines.push(`<div class="meta">note: the label '${esc(label)}' was not applied - the upload produced ${imported} datasets, each got a per-file name</div>`);
+    if (imported > 1 && label) {
+      lines.push(folderFiles.length
+        ? `<div class="meta">note: the label '${esc(label)}' was applied only to the folder dataset - the other datasets got per-file names</div>`
+        : `<div class="meta">note: the label '${esc(label)}' was not applied - the upload produced ${imported} datasets, each got a per-file name</div>`);
+    }
     if (!imported && !lines.length) lines.push('<div class="bad">nothing importable in the selection</div>');
     localStorage.setItem('tenant', tenant);
     finish();
