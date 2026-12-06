@@ -194,7 +194,7 @@ export function foldDatasets(db: DatabaseSync, tenant: string, excludeDatasetId?
   return { folded: sets.length, datasets: sets.map((s) => s.label).sort((a, b) => a.localeCompare(b)) };
 }
 
-export function rebuildNetbase(db: DatabaseSync, tenant: string): void {
+export function rebuildNetbase(db: DatabaseSync, tenant: string, excludeDatasetId?: number): void {
   db.exec('SAVEPOINT netbase_rebuild');
   try {
     db.prepare('DELETE FROM netbase WHERE tenant = ?').run(tenant);
@@ -205,5 +205,6 @@ export function rebuildNetbase(db: DatabaseSync, tenant: string): void {
     db.exec('RELEASE netbase_rebuild');
     throw e;
   }
-  foldDatasets(db, tenant);
+  // exclude the post-delete newest events dataset: it stays the drift subject (plan constraint)
+  foldDatasets(db, tenant, excludeDatasetId);
 }

@@ -81,15 +81,17 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     return { note: 'no events datasets for tenant - import network traffic first', summary: emptySummary('', []), findings: [] };
   }
   const fold = foldDatasets(db, tenant, newest.id);
-  if (fold.folded === 0) {
+  const learned = loadLearned(db, tenant);
+  // gate on learned state, not fold count: after the first fold every later run folds 0
+  const learnedEmpty = learned.hosts.size + learned.pairs.size + learned.names.size + learned.hourTotal === 0;
+  if (learnedEmpty) {
     return {
       note: `no learned baseline yet - import at least two events datasets; the newest ('${newest.label}') is the drift subject, older ones are learned`,
-      summary: emptySummary(newest.label, []),
+      summary: emptySummary(newest.label, fold.datasets),
       findings: [],
     };
   }
 
-  const learned = loadLearned(db, tenant);
   const assets = new Map<string, { name: string | null; role: string | null; site: string | null }>();
   for (const r of db.prepare(`SELECT ip, name, role, site FROM assets WHERE tenant = ? AND kind = 'host' AND ip IS NOT NULL`).all(tenant) as { ip: string; name: string | null; role: string | null; site: string | null }[]) {
     assets.set(r.ip, r);
@@ -168,8 +170,8 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     }
   }
   for (const key of seenPairs) {
-    const [src] = key.split('|');
-    if (isPrivateV4(src) && !learned.pairs.has(key)) {
+    const [src, dst] = key.split('|');
+    if (src !== dst && isPrivateV4(src) && !learned.pairs.has(key)) {
       push('new-pair', key, `first pair in '${newest.label}'; ${ctxFor(src)}`);
     }
   }

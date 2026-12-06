@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { foldDatasets, rebuildNetbase } from '../learn.js';
-import { openDb, createDataset } from '../store.js';
+import { openDb, createDataset, deleteDataset } from '../store.js';
 
 function withTempDb(fn: (db: DatabaseSync) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'th-learn-'));
@@ -119,5 +119,22 @@ test('rebuildNetbase after dataset delete reflects remaining datasets only', () 
     assert.equal(hostStats(db, '10.8.0.1').conns, 0);
     assert.equal(hostStats(db, '10.7.0.5').conns, 1);
     assert.deepEqual(markerIds(db), [a.id]);
+  });
+});
+
+test('deleteDataset hook rebuilds and keeps the newest dataset as drift subject', () => {
+  withTempDb((db) => {
+    const a = eventsDataset(db, 'week-a');
+    insertEvent(db, a.id, { ts: 1000, src_ip: '10.7.0.1', dst_ip: '10.7.0.9', dst_port: 443 });
+    const b = eventsDataset(db, 'week-b');
+    insertEvent(db, b.id, { ts: 2000, src_ip: '10.7.0.2', dst_ip: '10.7.0.9', dst_port: 443 });
+    const c = eventsDataset(db, 'week-c');
+    insertEvent(db, c.id, { ts: 3000, src_ip: '10.7.0.3', dst_ip: '10.7.0.9', dst_port: 443 });
+    deleteDataset(db, a.id);
+    // learned = week-b only; week-c (the new drift subject) must stay unfolded
+    assert.deepEqual(markerIds(db), [b.id]);
+    assert.equal(hostStats(db, '10.7.0.1').conns, 0, 'deleted dataset folded out');
+    assert.equal(hostStats(db, '10.7.0.2').conns, 1);
+    assert.equal(hostStats(db, '10.7.0.3').conns, 0, 'newest dataset must not be folded by the rebuild');
   });
 });

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { tenantDrift } from '../drift.js';
 import { runEnsemble } from '../ensemble.js';
-import { openDb, createDataset } from '../store.js';
+import { openDb, createDataset, deleteDataset } from '../store.js';
 
 function withTempDb(fn: (db: DatabaseSync) => void | Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'th-drift-'));
@@ -189,5 +189,44 @@ test('ensemble includes drift rows', async () => {
     const { rows } = await runEnsemble(db, subject.id, join(tmpdir(), 'unused-model'), 'acme', 50);
     const driftRows = rows.filter((r) => r.hunt === 'drift');
     assert.ok(driftRows.some((r) => r.subject === '10.9.9.9' && r.score === 70), 'new-host drift row expected in ensemble');
+  });
+});
+
+test('repeat drift run returns the same findings (fold count 0 is not an empty baseline)', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.9.9.9', dst_ip: '203.0.113.9', dst_port: 443 });
+    const first = tenantDrift(db, 'acme');
+    const second = tenantDrift(db, 'acme');
+    assert.equal(second.note, undefined, 'second run must not claim an empty baseline');
+    assert.deepEqual(second.findings, first.findings);
+    assert.equal(second.summary.subject, first.summary.subject);
+    assert.equal(second.summary.hosts, first.summary.hosts);
+    assert.equal(second.summary.pairs, first.summary.pairs);
+    assert.equal(second.summary.names, first.summary.names);
+  });
+});
+
+test('after a dataset delete the newest dataset stays the drift subject', () => {
+  withTempDb((db) => {
+    const w1 = makeBaseline(db, 'w1');
+    makeBaseline(db, 'w2');
+    const w3 = makeBaseline(db, 'w3');
+    insertEvent(db, w3.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.9.9.9', dst_ip: '203.0.113.9', dst_port: 443 });
+    deleteDataset(db, w1.id);
+    const r = tenantDrift(db, 'acme');
+    assert.equal(r.summary.subject, 'w3');
+    assert.ok(byKind(r.findings, 'new-host').some((f) => f.subject === '10.9.9.9'), 'subject rows must not leak into the learned baseline');
+  });
+});
+
+test('self-pair (src == dst) never becomes a permanent new-pair', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.7.0.1', dst_ip: '10.7.0.1', dst_port: 443 });
+    const r = tenantDrift(db, 'acme');
+    assert.ok(!byKind(r.findings, 'new-pair').some((f) => f.subject === '10.7.0.1|10.7.0.1'), 'self-pair must not be flagged');
   });
 });

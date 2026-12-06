@@ -175,8 +175,10 @@ export function deleteDataset(db: DatabaseSync, id: number): void {
   db.prepare('DELETE FROM events WHERE dataset_id = ?').run(id);
   db.prepare('DELETE FROM datasets WHERE id = ?').run(id);
   if (gone && gone.kind === 'events') {
-    // dropped events data invalidates learned stats: rebuild from remaining datasets
-    rebuildNetbase(db, gone.tenant);
+    // dropped events data invalidates learned stats: rebuild from remaining datasets,
+    // keeping the new newest dataset unfoldable so drift can still score it
+    const keep = latestDataset(db, gone.tenant, 'events');
+    rebuildNetbase(db, gone.tenant, keep?.id);
   }
 }
 
