@@ -1,4 +1,5 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { rebuildNetbase } from './learn.js';
 
 export interface Dataset {
   id: number;
@@ -82,6 +83,15 @@ export function openDb(path: string): DatabaseSync {
       owner TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_assets_tenant ON assets(tenant, kind);
+    CREATE TABLE IF NOT EXISTS netbase (
+      tenant TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+      stats TEXT NOT NULL, first_ts INTEGER, last_ts INTEGER, updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant, kind, key)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS netbase_datasets (
+      tenant TEXT NOT NULL, dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+      folded_at TEXT NOT NULL, PRIMARY KEY (tenant, dataset_id)
+    );
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY,
       dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
@@ -160,9 +170,14 @@ export function createDataset(db: DatabaseSync, tenant: string, label: string, k
 }
 
 export function deleteDataset(db: DatabaseSync, id: number): void {
+  const gone = db.prepare('SELECT tenant, kind FROM datasets WHERE id = ?').get(id) as { tenant: string; kind: string } | undefined;
   db.prepare('DELETE FROM hosts WHERE dataset_id = ?').run(id);
   db.prepare('DELETE FROM events WHERE dataset_id = ?').run(id);
   db.prepare('DELETE FROM datasets WHERE id = ?').run(id);
+  if (gone && gone.kind === 'events') {
+    // dropped events data invalidates learned stats: rebuild from remaining datasets
+    rebuildNetbase(db, gone.tenant);
+  }
 }
 
 export function refreshRowCount(db: DatabaseSync, id: number): number {
