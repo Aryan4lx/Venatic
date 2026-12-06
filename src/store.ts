@@ -92,6 +92,10 @@ export function openDb(path: string): DatabaseSync {
       tenant TEXT NOT NULL, dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
       folded_at TEXT NOT NULL, PRIMARY KEY (tenant, dataset_id)
     );
+    CREATE TABLE IF NOT EXISTS netbase_epochs (
+      tenant TEXT NOT NULL, week TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+      stats TEXT NOT NULL, PRIMARY KEY (tenant, week, kind, key)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY,
       dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,

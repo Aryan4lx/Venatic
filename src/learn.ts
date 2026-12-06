@@ -138,12 +138,26 @@ interface FoldResult {
   datasets: string[];
 }
 
+// ISO-8601 week label (UTC): 'YYYY-Www'. Epochs bucket folded data by its own
+// timestamps so old imports land in their historical week, not the wall clock.
+export function isoWeek(ts: number): string {
+  const d = new Date(ts);
+  const target = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dayNum = (target.getUTCDay() + 6) % 7; // Mon = 0
+  target.setUTCDate(target.getUTCDate() - dayNum + 3); // this week's Thursday
+  const firstThursday = new Date(Date.UTC(target.getUTCFullYear(), 0, 4));
+  const fDayNum = (firstThursday.getUTCDay() + 6) % 7;
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - fDayNum + 3);
+  const week = 1 + Math.round((target.getTime() - firstThursday.getTime()) / (7 * 24 * 3600 * 1000));
+  return `${target.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
 const UNFOLDED_SQL =
   "SELECT id, label FROM datasets WHERE tenant = ? AND kind = 'events' " +
   'AND id NOT IN (SELECT dataset_id FROM netbase_datasets WHERE tenant = ?) AND (? IS NULL OR id <> ?)';
 
 const UNFOLDED_ROWS_SQL =
-  `SELECT e.ts, e.src_ip, e.dst_ip, e.dst_port, e.dst_host, e.bytes_sent, e.bytes_recv
+  `SELECT e.dataset_id, e.ts, e.src_ip, e.dst_ip, e.dst_port, e.dst_host, e.bytes_sent, e.bytes_recv
    FROM events e JOIN datasets d ON e.dataset_id = d.id
    WHERE d.tenant = ? AND d.kind = 'events'
    AND e.dataset_id NOT IN (SELECT dataset_id FROM netbase_datasets WHERE tenant = ?)
@@ -154,8 +168,22 @@ export function foldDatasets(db: DatabaseSync, tenant: string, excludeDatasetId?
   const sets = db.prepare(UNFOLDED_SQL).all(tenant, tenant, ex, ex) as { id: number; label: string }[];
   if (sets.length === 0) return { folded: 0, datasets: [] };
 
-  const rows = db.prepare(UNFOLDED_ROWS_SQL).all(tenant, tenant, ex, ex) as ScanRow[];
+  const rows = db.prepare(UNFOLDED_ROWS_SQL).all(tenant, tenant, ex, ex) as (ScanRow & { dataset_id: number })[];
   const scan = scanRows(rows);
+
+  // per-dataset epoch buckets: week = ISO week of the dataset's own max row ts
+  const byDataset = new Map<number, ScanRow[]>();
+  for (const r of rows) {
+    const list = byDataset.get(r.dataset_id);
+    if (list) list.push(r);
+    else byDataset.set(r.dataset_id, [r]);
+  }
+  const epochs: { week: string; scan: Scan }[] = []; // one entry per dataset; same-week entries merge on write
+  for (const list of byDataset.values()) {
+    const maxTs = list.reduce((m, r) => (r.ts !== null && r.ts > m ? r.ts : m), -1);
+    if (maxTs < 0) continue; // dataset without ts rows: no epoch
+    epochs.push({ week: isoWeek(maxTs), scan: scanRows(list) });
+  }
 
   const merge = db.prepare('SELECT stats, first_ts, last_ts FROM netbase WHERE tenant = ? AND kind = ? AND key = ?');
   const upsert = db.prepare(
@@ -183,6 +211,26 @@ export function foldDatasets(db: DatabaseSync, tenant: string, excludeDatasetId?
     write('pair', scan.pairs);
     write('name', scan.names);
     write('hour', scan.hours);
+    const epochMerge = db.prepare('SELECT stats FROM netbase_epochs WHERE tenant = ? AND week = ? AND kind = ? AND key = ?');
+    const epochUpsert = db.prepare(
+      `INSERT INTO netbase_epochs (tenant, week, kind, key, stats) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(tenant, week, kind, key) DO UPDATE SET stats = excluded.stats`,
+    );
+    const writeEpoch = (week: string, s: Scan): void => {
+      const writeKind = (kind: string, map: Map<string, AnyStats>): void => {
+        for (const [key, delta] of map) {
+          const existing = epochMerge.get(tenant, week, kind, key) as { stats: string } | undefined;
+          const stats = parseStats(kind, existing?.stats);
+          addStats(kind, stats, delta);
+          epochUpsert.run(tenant, week, kind, key, JSON.stringify(stats));
+        }
+      };
+      writeKind('host', s.hosts);
+      writeKind('pair', s.pairs);
+      writeKind('name', s.names);
+      writeKind('hour', s.hours);
+    };
+    for (const { week, scan: s } of epochs) writeEpoch(week, s);
     const now = new Date().toISOString();
     for (const s of sets) marker.run(tenant, s.id, now);
     db.exec('RELEASE netbase_fold');
@@ -199,6 +247,7 @@ export function rebuildNetbase(db: DatabaseSync, tenant: string, excludeDatasetI
   try {
     db.prepare('DELETE FROM netbase WHERE tenant = ?').run(tenant);
     db.prepare('DELETE FROM netbase_datasets WHERE tenant = ?').run(tenant);
+    db.prepare('DELETE FROM netbase_epochs WHERE tenant = ?').run(tenant);
     db.exec('RELEASE netbase_rebuild');
   } catch (e) {
     db.exec('ROLLBACK TO netbase_rebuild');

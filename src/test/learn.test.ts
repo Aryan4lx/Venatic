@@ -45,6 +45,54 @@ const hostStats = (db: DatabaseSync, ip: string): { conns: number; asSrc: number
 const markerIds = (db: DatabaseSync): number[] =>
   (db.prepare(`SELECT dataset_id FROM netbase_datasets WHERE tenant = 'acme' ORDER BY dataset_id`).all() as { dataset_id: number }[]).map((r) => r.dataset_id);
 
+const epochRow = (db: DatabaseSync, week: string, kind: string, key: string): { stats: string } | undefined =>
+  db.prepare('SELECT stats FROM netbase_epochs WHERE tenant = ? AND week = ? AND kind = ? AND key = ?').get('acme', week, kind, key) as { stats: string } | undefined;
+
+test('fold writes per-week epoch snapshots; same-week datasets merge', () => {
+  withTempDb((db) => {
+    // 2026-01-12 and 2026-01-14 are both ISO week 2026-W03; 2026-02-09 is 2026-W07
+    const w1 = eventsDataset(db, 'week-1');
+    insertEvent(db, w1.id, { ts: Date.UTC(2026, 0, 12, 10), src_ip: '10.7.0.5', dst_ip: '10.7.0.9', dst_port: 443, bytes_sent: 10, bytes_recv: 10 });
+    const w2 = eventsDataset(db, 'week-2');
+    insertEvent(db, w2.id, { ts: Date.UTC(2026, 0, 14, 10), src_ip: '10.7.0.5', dst_ip: '10.7.0.9', dst_port: 443, bytes_sent: 30, bytes_recv: 30 });
+    const later = eventsDataset(db, 'week-9');
+    insertEvent(db, later.id, { ts: Date.UTC(2026, 1, 9, 10), src_ip: '10.7.0.5', dst_ip: '10.7.0.9', dst_port: 443, bytes_sent: 1, bytes_recv: 1 });
+    foldDatasets(db, 'acme');
+    const w03 = epochRow(db, '2026-W03', 'host', '10.7.0.5');
+    assert.ok(w03, 'epoch row for 2026-W03');
+    assert.equal(JSON.parse(w03.stats).conns, 2, 'same-week datasets merge into one epoch row');
+    assert.ok(epochRow(db, '2026-W07', 'host', '10.7.0.5'), 'epoch row for 2026-W07');
+    assert.equal(epochRow(db, '2026-W07', 'host', '10.8.0.1'), undefined, 'hosts absent from a week have no row there');
+  });
+});
+
+test('epoch week derives from row timestamps, not wall clock; no-ts dataset writes no epoch', () => {
+  withTempDb((db) => {
+    const old = eventsDataset(db, 'old-import');
+    insertEvent(db, old.id, { ts: Date.UTC(2024, 5, 3, 9), src_ip: '10.7.0.5', dst_ip: '10.7.0.9', dst_port: 443 });
+    const naked = eventsDataset(db, 'no-ts');
+    insertEvent(db, naked.id, { src_ip: '10.8.0.1', dst_ip: '10.8.0.9', dst_port: 80 });
+    foldDatasets(db, 'acme');
+    assert.ok(epochRow(db, '2024-W23', 'host', '10.7.0.5'), 'old import lands in its own week');
+    const weeks = (db.prepare(`SELECT DISTINCT week FROM netbase_epochs WHERE tenant = 'acme' ORDER BY week`).all() as { week: string }[]).map((r) => r.week);
+    assert.deepEqual(weeks, ['2024-W23'], 'dataset without ts rows writes no epoch');
+  });
+});
+
+test('rebuildNetbase clears epochs for the tenant', () => {
+  withTempDb((db) => {
+    const a = eventsDataset(db, 'week-a');
+    insertEvent(db, a.id, { ts: Date.UTC(2026, 0, 12, 10), src_ip: '10.7.0.5', dst_ip: '10.7.0.9', dst_port: 443 });
+    const b = eventsDataset(db, 'week-b');
+    insertEvent(db, b.id, { ts: Date.UTC(2026, 1, 9, 10), src_ip: '10.8.0.1', dst_ip: '10.8.0.9', dst_port: 80 });
+    foldDatasets(db, 'acme');
+    db.prepare('DELETE FROM datasets WHERE id = ?').run(b.id);
+    rebuildNetbase(db, 'acme');
+    const weeks = (db.prepare(`SELECT DISTINCT week FROM netbase_epochs WHERE tenant = 'acme' ORDER BY week`).all() as { week: string }[]).map((r) => r.week);
+    assert.deepEqual(weeks, ['2026-W03'], 'epochs reset to remaining datasets only');
+  });
+});
+
 test('fold is idempotent: second fold leaves counts and markers unchanged', () => {
   withTempDb((db) => {
     const a = eventsDataset(db, 'week-a');
