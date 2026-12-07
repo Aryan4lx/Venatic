@@ -9,7 +9,9 @@
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --border: #30363d; --fg: #e6edf3; --muted: #8b949e;
-    --accent: #58a6ff; --red: #f85149; --yellow: #d29922; --green: #3fb950; --orange: #db6d28;
+    --accent: #58a6ff; --accent-strong: #1f6feb; --accent-deep: #1a5fd0;
+    --red: #f85149; --yellow: #d29922; --green: #3fb950; --orange: #db6d28;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
@@ -23,10 +25,12 @@
     background: var(--panel); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 10px; font: inherit;
   }
-  select:focus, button:focus { outline: 1px solid var(--accent); }
   button { cursor: pointer; }
-  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
-  button.primary:hover { background: #388bfd; }
+  button.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+  button.primary:hover { background: var(--accent-deep); border-color: var(--accent); }
+  /* single visible focus ring, keyboard only - mouse clicks do not draw outlines */
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  input:focus:not(:focus-visible), select:focus:not(:focus-visible), button:focus:not(:focus-visible) { outline: none; }
   button:hover { border-color: var(--accent); }
   h2 { font-size: 15px; margin: 26px 0 8px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
   .chips { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
@@ -47,6 +51,17 @@
   .meta { color: var(--muted); font-size: 12px; margin: 4px 0; }
   .empty { color: var(--muted); padding: 14px 0; font-style: italic; }
   .error { color: var(--red); padding: 10px 14px; border: 1px solid var(--red); border-radius: 6px; background: #f8514911; margin: 10px 0; }
+  .bad { color: var(--red); padding: 4px 0; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .purpose { color: var(--muted); font-size: 13px; margin: 2px 0 12px; max-width: 72ch; }
+  button[aria-busy="true"] { opacity: 0.6; cursor: progress; pointer-events: none; }
+  .tip { position: fixed; z-index: 200; max-width: 340px; background: #010409; border: 1px solid var(--accent); border-radius: 6px; padding: 8px 10px; font-size: 12px; color: var(--fg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5); pointer-events: none; }
+  .qbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 10px 0; }
+  .qbar label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .qbar select, .qbar input[type="text"], .qbar input:not([type]) { width: auto; padding: 4px 8px; }
+  .qbar .qsearch { min-width: 180px; }
+  .qbar .qchk { text-transform: none; letter-spacing: 0; }
+  details summary { cursor: pointer; color: var(--accent); }
   details { margin: 10px 0; }
   summary { cursor: pointer; color: var(--muted); }
   #volumeChart { max-height: 320px; margin: 10px 0; }
@@ -72,13 +87,19 @@
   .form { display: grid; grid-template-columns: 150px minmax(0, 480px); gap: 10px 12px; align-items: center; margin: 12px 0; }
   .form > label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
   .form > div { display: flex; align-items: center; gap: 8px; }
-  .form input[type="text"], .form input[type="number"] { flex: 1; width: auto; }
+  .form input[type="text"], .form input[type="number"], .form input:not([type]) { flex: 1; width: auto; }
   .form input[type="checkbox"] { flex: none; }
-  input[type="text"], input[type="number"] {
+  input[type="text"], input[type="number"], input[type="password"], input:not([type]) {
     background: var(--panel); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 10px; font: inherit; width: 100%;
   }
-  input[type="checkbox"] { accent-color: #1f6feb; }
+  input[type="checkbox"] { accent-color: var(--accent-strong); }
+  input[type="file"] { color: var(--muted); font: inherit; }
+  input[type="file"]::file-selector-button {
+    background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 12px; margin-right: 10px; font: inherit; cursor: pointer;
+  }
+  input[type="file"]::file-selector-button:hover { border-color: var(--accent); color: var(--accent); }
   input:focus { outline: 1px solid var(--accent); }
   .ok { color: var(--green); padding: 8px 0; }
   #evModal { position: fixed; inset: 0; background: rgba(1, 4, 9, 0.8); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; }
@@ -87,6 +108,22 @@
   #evHead span { font-weight: 600; }
   .ev-btn, #evClose { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; }
   .ev-btn:hover, #evClose:hover { border-color: var(--accent); }
+  .tabbar { scrollbar-width: thin; }
+  .tabbar::-webkit-scrollbar { height: 4px; }
+  .tabbar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  @media (max-width: 900px) {
+    .form { grid-template-columns: minmax(0, 1fr); }
+    .form > label { margin-top: 6px; }
+    main { padding: 12px 12px 60px; }
+    header { padding: 10px 12px; flex-wrap: wrap; }
+  }
+  @media (max-width: 720px) {
+    .tabbar { overflow-x: auto; padding: 8px 8px 0; }
+    .tab { white-space: nowrap; }
+    table { display: block; overflow-x: auto; }
+    .bar { width: 90px; }
+    .chip { min-width: 90px; padding: 6px 10px; }
+    .scopebar { flex-wrap: wrap; }  }
 </style>
 </head>
 <body>
@@ -99,13 +136,13 @@
     <span class="help" tabindex="0" title="A customer or environment - all imports, hunts and ML models are scoped to one tenant.">?</span>
   </div>
 </header>
-<nav class="tabbar" aria-label="dashboard sections">
-  <button class="tab active" data-tab="hunts" aria-selected="true">Hunts</button>
-  <button class="tab" data-tab="diff" aria-selected="false">DNS baseline</button>
-  <button class="tab" data-tab="net" aria-selected="false">Network</button>
-  <button class="tab" data-tab="baseline" aria-selected="false">Baseline</button>
-  <button class="tab" data-tab="coverage" aria-selected="false">Coverage</button>
-  <button class="tab" data-tab="data" aria-selected="false">Data &amp; models</button>
+<nav class="tabbar" aria-label="dashboard sections" role="tablist">
+  <button class="tab active" data-tab="hunts" role="tab" aria-selected="true" aria-controls="tab-hunts" id="tabbtn-hunts">Hunts</button>
+  <button class="tab" data-tab="diff" role="tab" aria-selected="false" aria-controls="tab-diff" id="tabbtn-diff" tabindex="-1">DNS baseline</button>
+  <button class="tab" data-tab="net" role="tab" aria-selected="false" aria-controls="tab-net" id="tabbtn-net" tabindex="-1">Network</button>
+  <button class="tab" data-tab="baseline" role="tab" aria-selected="false" aria-controls="tab-baseline" id="tabbtn-baseline" tabindex="-1">Learning</button>
+  <button class="tab" data-tab="coverage" role="tab" aria-selected="false" aria-controls="tab-coverage" id="tabbtn-coverage" tabindex="-1">Coverage</button>
+  <button class="tab" data-tab="data" role="tab" aria-selected="false" aria-controls="tab-data" id="tabbtn-data" tabindex="-1">Data &amp; models</button>
 </nav>
 <main>
   <div class="scopebar" id="scopebar">
@@ -114,15 +151,17 @@
     <span class="help" tabindex="0" title="The imported Zeek/SIEM traffic to hunt on - the newest dataset is preselected.">?</span>
   </div>
 
-  <section id="tab-hunts" class="tabpane">
+  <section id="tab-hunts" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-hunts">
+    <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
       <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, policy violations, visibility gaps, ML outliers - and ranks everything into one triage queue.">?</span>
     </div>
-    <div id="huntOut"></div>
+    <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
   </section>
 
-  <section id="tab-diff" class="tabpane" hidden>
+  <section id="tab-diff" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-diff" hidden>
+    <p class="purpose">Compare a known-good DNS name set against a newer window - new names are the first look at fresh infrastructure, good or bad.</p>
     <div class="toolbar">
       <span class="lbl">baseline</span>
       <select id="diffFrom"></select>
@@ -136,7 +175,8 @@
     <div id="diffOut"></div>
   </section>
 
-  <section id="tab-net" class="tabpane" hidden>
+  <section id="tab-net" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-net" hidden>
+    <p class="purpose">Who talks to whom in one dataset: host roles, the traffic graph, firewall zone flows. Click a node for its profile.</p>
     <div class="toolbar">
       <button id="runNet" class="primary">Network map</button>
       <span class="help" tabindex="0" title="Hosts with roles, a who-talked-to-whom graph and firewall zone flows for the selected events dataset. Click a node for its full profile.">?</span>
@@ -144,7 +184,8 @@
     <div id="netOut"></div>
   </section>
 
-  <section id="tab-baseline" class="tabpane" hidden>
+  <section id="tab-baseline" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-baseline" hidden>
+    <p class="purpose">What this tenant looks like normally, learned from every import - profiles, inferred proxies, peer groups, weekly epochs. Deviations from that surface here.</p>
     <div class="toolbar">
       <button id="runBaseline" class="primary">Build baseline</button>
       <span class="help" tabindex="0" title="Profiles every host across ALL of this tenant's datasets - peers, ports, inferred proxies, coverage. This is the learned expectation the policy hunt judges each window against.">?</span>
@@ -158,7 +199,8 @@
     <div id="driftOut"></div>
   </section>
 
-  <section id="tab-coverage" class="tabpane" hidden>
+  <section id="tab-coverage" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-coverage" hidden>
+    <p class="purpose">Declare the estate, then audit it: which ranges each source can see, where egress concentrates, whether observed traffic matches the inventory.</p>
     <h2>Import asset inventory (.xlsx)</h2>
     <form id="invForm" class="form">
       <label for="invPath">xlsx path</label>
@@ -178,7 +220,8 @@
     <div id="coverageOut"></div>
   </section>
 
-  <section id="tab-data" class="tabpane" hidden>
+  <section id="tab-data" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-data" hidden>
+    <p class="purpose">Bring logs in (server path or browser upload), train the outlier model, manage stored datasets.</p>
     <h2>Import data</h2>
     <form id="ingestForm" class="form">
       <label for="ingTenant">tenant</label>
@@ -230,9 +273,9 @@
       <label for="trainDs">events dataset</label>
       <div><select id="trainDs"></select>
         <span class="help" tabindex="0" title="The model learns what normal looks like across this tenant's hosts.">?</span></div>
-      <label for="trainEpochs">epochs</label>
+      <label for="trainEpochs">training passes</label>
       <div><input id="trainEpochs" type="number" value="60" min="1" max="500">
-        <span class="help" tabindex="0" title="Training passes over the host profiles - 60 is plenty; more is slower, not better.">?</span></div>
+        <span class="help" tabindex="0" title="ML training passes over the host profiles - 60 is plenty; more is slower, not better.">?</span></div>
       <div></div>
       <div><button class="primary" type="submit" disabled>Train</button>
         <span class="help" tabindex="0" title="Needs at least 30 hosts with traffic. Once trained, the population-outliers hunt runs for this tenant.">?</span></div>
@@ -244,7 +287,7 @@
   </section>
 </main>
 <div id="evModal" hidden>
-<div id="evPanel">
+<div id="evPanel" role="dialog" aria-modal="true" aria-labelledby="evTitle">
 <div id="evHead"><span id="evTitle"></span><button id="evClose">close</button></div>
 <div id="evBody"></div>
 </div>
@@ -253,6 +296,7 @@
   <form id="lockForm">
     <h2>Dashboard locked</h2>
     <p class="hint">this dashboard is password protected</p>
+    <div id="lockErr" class="bad" aria-live="assertive" role="alert"></div>
     <label for="lockPw">password</label>
     <input id="lockPw" type="password" autocomplete="current-password" required>
     <button class="primary" type="submit">unlock</button>
@@ -263,6 +307,8 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const state = { tenant: null, datasets: [] };
+// generation token: switching tenant/dataset invalidates in-flight renders from the old scope
+let renderGen = 0;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -298,8 +344,10 @@ function promptToken() {
 // ---------- tabs ----------
 function showTab(name) {
   for (const b of document.querySelectorAll('.tab')) {
-    b.classList.toggle('active', b.dataset.tab === name);
-    b.setAttribute('aria-selected', String(b.dataset.tab === name));
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
   }
   for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
   $('scopebar').hidden = name === 'diff' || name === 'data' || name === 'baseline' || name === 'coverage';
@@ -342,6 +390,7 @@ function fillSelect(sel, items, pick) {
 function showError(container, err) {
   setHtml(container, `<div class="error">${esc(err.message || err)}</div>`);
 }
+function setBusy(btn, on) { if (btn) btn.setAttribute('aria-busy', on ? 'true' : 'false'); }
 
 // ---------- tenants + datasets ----------
 async function loadTenants() {
@@ -362,6 +411,7 @@ async function loadTenants() {
 }
 
 async function loadDatasets() {
+  renderGen++;
   state.tenant = $('tenant').value;
   state.datasets = await api('/api/datasets');
   const dns = state.datasets.filter((d) => d.kind === 'dns');
@@ -391,6 +441,8 @@ async function runDiff() {
   const out = $('diffOut');
   const from = $('diffFrom').value, to = $('diffTo').value;
   if (!from || !to) return;
+  const gen = renderGen;
+  setBusy($('runDiff'), true);
   try {
     const d = await api('/api/diff', { from, to });
     const c = d.counts;
@@ -420,8 +472,9 @@ async function runDiff() {
         ${d.removed.map((r) => `<tr><td>${esc(r.hostname)}</td><td class="num">${r.count ?? '-'}</td></tr>`).join('')}</table></details>`;
     }
     if (!c.added && !c.removed && !c.changed) html += '<div class="empty">identical baselines - nothing to hunt here</div>';
-    setHtml(out, html);
+    if (gen === renderGen) setHtml(out, html);
   } catch (err) { showError(out, err); }
+  finally { setBusy($('runDiff'), false); }
 }
 
 // ---------- hunts ----------
@@ -547,13 +600,98 @@ function renderMl(rows) {
     <div class="hint">neural net trained on the tenant's own hosts; a bad reconstruction = "doesn't look like the rest of the estate" - where to look, not a verdict</div>`);
 }
 
+// ---------- ensemble triage workbench ----------
+// the queue keeps its rows so filters/sort/export re-render without re-fetching
+const queue = { rows: [], datasetLabel: '' };
+function queueSev(v) { return v >= 70 ? 'high' : v >= 40 ? 'medium' : 'low'; }
+function sevMatch(score, sev) {
+  if (sev === 'high') return score >= 70;
+  if (sev === 'medium') return score >= 40 && score < 70;
+  return score < 40;
+}
+function queueFiltered() {
+  const sev = $('qSev').value, det = $('qDet').value, sort = $('qSort').value;
+  const q = $('qSearch').value.trim().toLowerCase();
+  let rows = queue.rows.filter((r) =>
+    (sev === 'all' || sevMatch(r.score, sev)) &&
+    (det === 'all' || r.hunt === det) &&
+    (!q || r.subject?.toLowerCase().includes(q) || r.detail.toLowerCase().includes(q) ||
+      (r.subjects ?? []).some((s) => s.toLowerCase().includes(q))));
+  if (sort === 'subject') rows.sort((a, b) => a.subject.localeCompare(b.subject));
+  else if (sort === 'detector') rows.sort((a, b) => a.hunt.localeCompare(b.hunt) || b.score - a.score);
+  else rows.sort((a, b) => b.score - a.score);
+  return rows;
+}
+// one row per identical (detector, reason) pair: 10 undeclared hosts become 1 row with a subject list
+function coalesce(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    const k = `${r.hunt}|${r.detail}`;
+    if (!map.has(k)) map.set(k, { hunt: r.hunt, detail: r.detail, score: r.score, subjects: [], count: 0 });
+    const g = map.get(k);
+    g.count++;
+    if (!g.subjects.includes(r.subject)) g.subjects.push(r.subject);
+    g.score = Math.max(g.score, r.score);
+  }
+  return [...map.values()].sort((a, b) => b.score - a.score);
+}
+function queueRowHtml(r, grouped) {
+  if (grouped && r.count > 1) {
+    const subjects = r.subjects.length > 1
+      ? `<details><summary>show ${r.subjects.length} subjects</summary>${r.subjects.map(esc).join(', ')}</details>`
+      : '';
+    return `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.hunt)} &times;${r.count}</td>
+      <td><b>${r.subjects.length === 1 ? esc(r.subjects[0]) : `${r.subjects.length} subjects`}</b></td>
+      <td class="hint">${esc(r.detail)}${subjects}</td></tr>`;
+  }
+  const subject = r.subject ?? (r.subjects ? r.subjects[0] : '');
+  return `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.hunt)}</td><td><b>${esc(subject)}</b></td><td class="hint">${esc(r.detail)}</td></tr>`;
+}
+function renderQueue() {
+  const out = $('queueBody');
+  if (!out) return;
+  const grouped = $('qGroup').checked;
+  const rows = queueFiltered();
+  const view = grouped ? coalesce(rows) : rows;
+  const capNote = queue.rows.length >= 50 ? ' - detector cap of 50 reached, longer windows may surface more' : '';
+  const scope = grouped && view.length !== rows.length ? `groups (from ${rows.length.toLocaleString()} findings)` : `of ${rows.length.toLocaleString()} findings`;
+  setHtml(out, `
+    ${view.length ? `<table><tr><th>score</th><th>detector</th><th>subject</th><th>why</th></tr>
+    ${view.map((r) => queueRowHtml(r, grouped)).join('')}</table>`
+      : '<div class="empty">no findings match the current filters</div>'}
+    <div class="meta">showing ${view.length.toLocaleString()} ${scope} - all returned rows shown${capNote}</div>`);
+}
+function exportQueue() {
+  const rows = queueFiltered();
+  const cell = (s) => `"${String(s).replaceAll('"', '""')}"`;
+  const csv = '\uFEFFscore,detector,subject,why\r\n' + rows.map((r) => [r.score, r.hunt, r.subject, r.detail].map(cell).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `venatic-${queue.datasetLabel || 'triage'}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function mountQueue() {
+  if (!$('queueBody')) return;
+  for (const id of ['qSev', 'qDet', 'qSort', 'qSearch', 'qGroup']) $(id).addEventListener('input', renderQueue);
+  $('qExport').onclick = exportQueue;
+  renderQueue();
+}
 function renderEnsemble(res) {
   const rows = res.rows ?? [];
   if (!rows.length) return '';
-  return huntSection(`Ensemble triage queue (all detectors, ranked)`, `
-    <table><tr><th>score</th><th>detector</th><th>subject</th><th>why</th></tr>
-    ${rows.slice(0, 25).map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.hunt)}</td>
-      <td><b>${esc(r.subject)}</b></td><td>${esc(r.detail)}</td></tr>`).join('')}</table>`);
+  queue.rows = rows;
+  const hunts = [...new Set(rows.map((r) => r.hunt))];
+  return `<h2>Ensemble triage queue (all detectors, ranked)</h2>
+    <div class="qbar">
+      <label>severity <select id="qSev"><option value="all">all</option><option value="high">high (70+)</option><option value="medium">medium (40-69)</option><option value="low">low (&lt;40)</option></select></label>
+      <label>detector <select id="qDet"><option value="all">all</option>${hunts.map((h) => `<option>${esc(h)}</option>`).join('')}</select></label>
+      <label>sort <select id="qSort"><option value="score">score</option><option value="subject">subject</option><option value="detector">detector</option></select></label>
+      <label>search <input id="qSearch" type="text" class="qsearch" placeholder="subject or reason"></label>
+      <label class="qchk"><input id="qGroup" type="checkbox" checked> group identical</label>
+      <button id="qExport" type="button">export CSV</button>
+    </div>
+    <div id="queueBody"></div>`;
 }
 
 function renderLateral(rows) {
@@ -571,34 +709,45 @@ async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
   if (!label) return;
+  const gen = renderGen;
+  queue.rows = [];
+  queue.datasetLabel = label;
+  setBusy($('runAll'), true);
   out.innerHTML = '<div class="empty">hunting...</div>';
   const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'policy', 'gaps', 'web', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
     const settled = await Promise.allSettled(names.map((n) => api('/api/hunt', { hunt: n, label })));
+    if (gen !== renderGen) return;
     const get = (i) => (settled[i].status === 'fulfilled' ? settled[i].value : null);
     const results = names.map((_, i) => get(i));
     const meta = (results.find((r) => r) ?? { dataset: null }).dataset;
     const mlError = settled[ENSEMBLE - 1].status === 'rejected' ? settled[ENSEMBLE - 1].reason?.message : null;
+    const errs = [...new Set(settled.map((s, i) => (s.status === 'rejected' && i !== ENSEMBLE - 1) ? (s.reason?.message ?? 'failed') : null).filter(Boolean))];
+    const any = (i, fn) => (results[i] ? fn(results[i]) : '');
+    const someFindings = results.some((r, i) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
     setHtml(out, `
       <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
+      ${errs.length ? `<div class="empty">${esc(errs.join('; '))}</div>` : ''}
       ${results[ENSEMBLE] ? renderEnsemble(results[ENSEMBLE].findings) : ''}
-      ${renderBeaconing(results[0].findings)}
-      ${renderFftBeacons(results[1].findings)}
-      ${renderLongConns(results[2].findings)}
-      ${renderVolume(results[3].findings)}
-      ${renderDnsTunnel(results[4].findings)}
-      ${renderDnsClusters(results[5].findings)}
-      ${renderLateral(results[6].findings)}
-      ${renderPolicy(results[7].findings)}
-      ${renderGaps(results[8])}
+      ${any(0, (r) => renderBeaconing(r.findings))}
+      ${any(1, (r) => renderFftBeacons(r.findings))}
+      ${any(2, (r) => renderLongConns(r.findings))}
+      ${any(3, (r) => renderVolume(r.findings))}
+      ${any(4, (r) => renderDnsTunnel(r.findings))}
+      ${any(5, (r) => renderDnsClusters(r.findings))}
+      ${any(6, (r) => renderLateral(r.findings))}
+      ${any(7, (r) => renderPolicy(r.findings))}
+      ${any(8, renderGaps)}
       ${results[9] ? renderWeb(results[9].findings) : ''}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
-      ${!results.some((r, i) => i !== ENSEMBLE && r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0))) ? '<div class="empty">no findings - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
-    mountVolumeChart(results[3].findings);
+      ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
+    mountVolumeChart(results[3]?.findings ?? []);
     mountClusterChart();
+    mountQueue();
   } catch (err) { showError(out, err); }
+  finally { setBusy($('runAll'), false); }
 }
 
 // ---------- network map ----------
@@ -784,12 +933,16 @@ async function runNet() {
   const out = $('netOut');
   const label = $('huntDs').value;
   if (!label) return;
+  const gen = renderGen;
+  setBusy($('runNet'), true);
   out.textContent = 'mapping...';
   try {
     const [inv, net] = await Promise.all([api('/api/inventory', { label }), api('/api/netmap', { label })]);
+    if (gen !== renderGen) return;
     setHtml(out, renderNetGraph(net.edges) + '<div id="hostCard" hidden></div>' + renderInventory(inv) + renderZoneFlows(net.zoneFlows));
     mountNetGraph(net.edges, inv);
   } catch (err) { showError(out, err); }
+  finally { setBusy($('runNet'), false); }
 }
 
 async function showHostCard(ip) {
@@ -811,9 +964,12 @@ async function showHostCard(ip) {
 async function runBaseline() {
   const out = $('baselineOut');
   if (!state.tenant) return;
+  const gen = renderGen;
+  setBusy($('runBaseline'), true);
   out.textContent = 'profiling...';
   try {
     const p = await api('/api/profile');
+    if (gen !== renderGen) return;
     const cov = Object.keys(p.coverage).sort().map((k) => `${k} dataset${k === '1' ? '' : 's'}: ${p.coverage[k]} hosts`).join(' &middot; ');
     setHtml(out, `
       <h2>Tenant baseline - ${esc(state.tenant)}</h2>
@@ -828,6 +984,7 @@ async function runBaseline() {
       <table><tr><th>ip</th><th>role</th><th class="num">peers</th><th class="num">external peers</th><th class="num">conns</th><th class="num">bytes</th><th class="num">datasets</th></tr>
       ${p.top.map((h) => `<tr><td>${esc(h.ip)}</td><td>${esc(h.role)}</td><td class="num">${h.peers}</td><td class="num">${h.extPeerCount}</td><td class="num">${h.conns}</td><td class="num">${fmtBytes(h.bytes)}</td><td class="num">${h.datasetsSeen}</td></tr>`).join('')}</table>`);
   } catch (err) { showError(out, err); }
+  finally { setBusy($('runBaseline'), false); }
 }
 
 $('runDiff').onclick = runDiff;
@@ -883,6 +1040,8 @@ function renderEpochs(r) {
 async function runDrift() {
   const out = $('driftOut');
   if (!state.tenant) return;
+  const gen = renderGen;
+  setBusy($('runDrift'), true);
   out.innerHTML = '<div class="empty">learning...</div>';
   try {
     const [d, p, e] = await Promise.allSettled([
@@ -890,6 +1049,7 @@ async function runDrift() {
       api('/api/hunt', { hunt: 'peers' }),
       api('/api/hunt', { hunt: 'epochs' }),
     ]);
+    if (gen !== renderGen) return;
     const errs = [d, p, e].filter((x) => x.status === 'rejected').map((x) => String(x.reason && x.reason.message ? x.reason.message : x.reason));
     const parts = [
       d.status === 'fulfilled' ? renderDrift(d.value) : '',
@@ -899,9 +1059,21 @@ async function runDrift() {
     if (errs.length) parts.push(`<div class="empty">${esc([...new Set(errs)].join('; '))}</div>`);
     setHtml(out, parts.join(''));
   } catch (err) { showError(out, err); }
+  finally { setBusy($('runDrift'), false); }
 }
 $('runDrift').onclick = runDrift;
 for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
+// roving-tabindex tablist: arrow keys move between tabs
+document.querySelector('.tabbar').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const tabs = [...document.querySelectorAll('.tab')];
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  next.focus();
+  showTab(next.dataset.tab);
+  e.preventDefault();
+});
 
 // ---------- web anomalies + drill-down ----------
 // generation token: rapid re-clicks must not let a stale fetch overwrite a newer modal render
@@ -915,10 +1087,19 @@ function renderWeb(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(WEB_KINDS[r.kind] ?? r.kind)}</td><td>${esc(r.src_ip)}</td><td>${esc(r.dst_ip ?? 'any')}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}${r.samples.length ? '<br>' + r.samples.map(esc).join('<br>') : ''}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip ?? '')}">events</button></td></tr>`).join('')}</table>`);
 }
 
+// ---------- events modal: dialog semantics + focus return ----------
+let evOpener = null;
+function closeEvents() {
+  $('evModal').hidden = true;
+  if (evOpener && typeof evOpener.focus === 'function') evOpener.focus();
+  evOpener = null;
+}
 async function openEvents(src, dst) {
   const run = ++evRun;
   const modal = $('evModal');
+  evOpener = document.activeElement;
   modal.hidden = false;
+  $('evClose').focus();
   $('evTitle').textContent = `events from ${src}${dst ? ` to ${dst}` : ''}`;
   const body = $('evBody');
   body.textContent = 'loading...';
@@ -942,9 +1123,9 @@ document.addEventListener('click', (e) => {
   const btn = e.target.closest('.ev-btn');
   if (btn) openEvents(btn.dataset.src, btn.dataset.dst || null);
 });
-$('evClose').onclick = () => { $('evModal').hidden = true; };
-$('evModal').addEventListener('click', (e) => { if (e.target === $('evModal')) $('evModal').hidden = true; });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('evModal').hidden = true; });
+$('evClose').onclick = closeEvents;
+$('evModal').addEventListener('click', (e) => { if (e.target === $('evModal')) closeEvents(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('evModal').hidden) closeEvents(); });
 
 // ---------- coverage audit ----------
 const COV_FINDING_LABELS = {
@@ -1020,13 +1201,17 @@ function renderAssets(a) {
 async function runCoverage() {
   const out = $('coverageOut');
   if (!state.tenant) return;
+  const gen = renderGen;
+  setBusy($('runCoverage'), true);
   out.innerHTML = '<div class="empty">auditing...</div>';
   try {
     // allSettled: a tenant with no events data yet fails all three hunts with the same honest message
     const settled = await Promise.allSettled(['coverage', 'chokepoints', 'inventory'].map((n) => api('/api/hunt', { hunt: n })));
+    if (gen !== renderGen) return;
     const vals = settled.map((s) => (s.status === 'fulfilled' ? s.value : null));
     const errs = [...new Set(settled.filter((s) => s.status === 'rejected').map((s) => s.reason?.message ?? 'failed'))];
     const assets = await api('/api/assets');
+    if (gen !== renderGen) return;
     setHtml(out, `
       ${errs.length ? `<div class="empty">${esc(errs.join('; '))}</div>` : ''}
       ${renderCoverageMatrix(vals[0])}
@@ -1034,6 +1219,7 @@ async function runCoverage() {
       ${renderReconciliation(vals[2])}
       ${renderAssets(assets)}`);
   } catch (err) { showError(out, err); }
+  finally { setBusy($('runCoverage'), false); }
 }
 
 $('runCoverage').onclick = runCoverage;
@@ -1193,14 +1379,62 @@ function bootFail(err) {
   if (main.querySelector('.tabpane')) { showTab('hunts'); showError($('huntOut'), err); }
   else showError(main, err);
 }
+// tooltips: the title attributes move to data-tip once, then render as
+// hover/focus/tap bubbles - keyboard and touch users get the same help text
+for (const h of document.querySelectorAll('.help[title]')) {
+  h.dataset.tip = h.title;
+  h.removeAttribute('title');
+  h.setAttribute('aria-label', 'help');
+}
+let tipEl = null;
+function hideTip() { if (tipEl) { tipEl.remove(); tipEl = null; } }
+function showTip(el) {
+  hideTip();
+  tipEl = document.createElement('div');
+  tipEl.className = 'tip';
+  tipEl.setAttribute('role', 'tooltip');
+  tipEl.textContent = el.dataset.tip;
+  document.body.append(tipEl);
+  const r = el.getBoundingClientRect();
+  const tr = tipEl.getBoundingClientRect();
+  const x = Math.max(8, Math.min(r.left, window.innerWidth - tr.width - 8));
+  let y = r.bottom + 6;
+  if (y + tr.height > window.innerHeight - 8) y = Math.max(8, r.top - tr.height - 6);
+  tipEl.style.left = `${x}px`;
+  tipEl.style.top = `${y}px`;
+}
+document.addEventListener('mouseover', (e) => { const h = e.target.closest('.help'); if (h && h.dataset.tip) showTip(h); });
+document.addEventListener('mouseout', (e) => { if (e.target.closest('.help')) hideTip(); });
+document.addEventListener('focusin', (e) => { const h = e.target.closest('.help'); if (h && h.dataset.tip) showTip(h); });
+document.addEventListener('focusout', (e) => { if (e.target.closest('.help')) hideTip(); });
+document.addEventListener('click', (e) => {
+  const h = e.target.closest('.help');
+  if (h && h.dataset.tip) showTip(h);
+  else if (!e.target.closest('.tip')) hideTip();
+});
+window.addEventListener('scroll', hideTip, true);
+window.addEventListener('resize', hideTip);
+// charts inherit the theme instead of Chart.js defaults
+if (window.Chart) {
+  Chart.defaults.color = '#8b949e';
+  Chart.defaults.borderColor = '#30363d';
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+}
 loadTenants().catch(bootFail);
 
-$('lockForm').onsubmit = (ev) => {
+$('lockForm').onsubmit = async (ev) => {
   ev.preventDefault();
   sessionStorage.setItem('venatic-token', $('lockPw').value);
   $('lockPw').value = '';
-  $('lock').hidden = true;
-  loadTenants().catch(bootFail);
+  setHtml($('lockErr'), '');
+  try {
+    await loadTenants();
+    $('lock').hidden = true;
+  } catch (err) {
+    sessionStorage.removeItem('venatic-token');
+    setHtml($('lockErr'), esc(err.message || 'wrong password'));
+    $('lockPw').focus();
+  }
 };
 </script>
 </body>
