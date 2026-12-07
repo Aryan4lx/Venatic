@@ -57,8 +57,8 @@ Radius: 6px controls, 8px cards/panels.
 - Modal (`#evModal`): `role=dialog`, focus moves to Close on open, Escape /
   backdrop click close, focus returns to the opener.
 - All user text rendered through `esc()` / `setHtml()` hygiene as before.
-- Charts inherit theme: Chart.js `color`/`borderColor`/`font.family` set from
-  tokens at boot.
+- Charts inherit theme: Chart.js `color`/`borderColor`/`font.family` set at
+  boot, kept in sync with token values.
 - Responsive: <=900px forms collapse to one column; <=720px tab rail scrolls
   (4px scrollbar), tables block-scroll; the page itself never overflows
   horizontally.
