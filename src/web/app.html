@@ -100,7 +100,7 @@
     border-radius: 6px; padding: 6px 12px; margin-right: 10px; font: inherit; cursor: pointer;
   }
   input[type="file"]::file-selector-button:hover { border-color: var(--accent); color: var(--accent); }
-  input:focus { outline: 1px solid var(--accent); }
+  input:focus { outline: 2px solid var(--accent); }
   .ok { color: var(--green); padding: 8px 0; }
   #evModal { position: fixed; inset: 0; background: rgba(1, 4, 9, 0.8); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; }
   #evPanel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; width: min(880px, 100%); max-height: 80vh; overflow: auto; padding: 16px 20px; }
@@ -390,7 +390,12 @@ function fillSelect(sel, items, pick) {
 function showError(container, err) {
   setHtml(container, `<div class="error">${esc(err.message || err)}</div>`);
 }
-function setBusy(btn, on) { if (btn) btn.setAttribute('aria-busy', on ? 'true' : 'false'); }
+function setBusy(btn, on) {
+if (!btn) return;
+btn.setAttribute('aria-busy', on ? 'true' : 'false');
+// disabled also blocks keyboard activation, not just pointer
+btn.disabled = on;
+}
 
 // ---------- tenants + datasets ----------
 async function loadTenants() {
@@ -411,11 +416,13 @@ async function loadTenants() {
 }
 
 async function loadDatasets() {
-  renderGen++;
+  const gen = ++renderGen;
   state.tenant = $('tenant').value;
-  state.datasets = await api('/api/datasets');
-  const dns = state.datasets.filter((d) => d.kind === 'dns');
-  const events = state.datasets.filter((d) => d.kind === 'events');
+  const datasets = await api('/api/datasets');
+  if (gen !== renderGen) return; // a newer tenant switch superseded this load
+  state.datasets = datasets;
+  const dns = datasets.filter((d) => d.kind === 'dns');
+  const events = datasets.filter((d) => d.kind === 'events');
   // baseline defaults to the oldest, incoming to the newest
   fillSelect($('diffFrom'), dns, (a) => a[a.length - 1].label);
   fillSelect($('diffTo'), dns, (a) => a[0].label);
@@ -424,7 +431,7 @@ async function loadDatasets() {
   $('trainForm').querySelector('button').disabled = !events.length;
   if (!dns.length) $('diffOut').innerHTML = '<div class="empty">no DNS datasets for this tenant yet - import a DNS baseline CSV on the Data tab</div>';
   if (!events.length) $('huntOut').innerHTML = '<div class="empty">no events datasets yet - import Zeek logs or a SIEM export on the Data tab</div>';
-  renderDsList(state.datasets);
+  renderDsList(datasets);
 }
 
 function renderDsList(dss) {
@@ -473,7 +480,7 @@ async function runDiff() {
     }
     if (!c.added && !c.removed && !c.changed) html += '<div class="empty">identical baselines - nothing to hunt here</div>';
     if (gen === renderGen) setHtml(out, html);
-  } catch (err) { showError(out, err); }
+  } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runDiff'), false); }
 }
 
@@ -603,27 +610,31 @@ function renderMl(rows) {
 // ---------- ensemble triage workbench ----------
 // the queue keeps its rows so filters/sort/export re-render without re-fetching
 const queue = { rows: [], datasetLabel: '' };
-function queueSev(v) { return v >= 70 ? 'high' : v >= 40 ? 'medium' : 'low'; }
 function sevMatch(score, sev) {
   if (sev === 'high') return score >= 70;
   if (sev === 'medium') return score >= 40 && score < 70;
   return score < 40;
 }
-function queueFiltered() {
-  const sev = $('qSev').value, det = $('qDet').value, sort = $('qSort').value;
-  const q = $('qSearch').value.trim().toLowerCase();
-  let rows = queue.rows.filter((r) =>
-    (sev === 'all' || sevMatch(r.score, sev)) &&
-    (det === 'all' || r.hunt === det) &&
-    (!q || r.subject?.toLowerCase().includes(q) || r.detail.toLowerCase().includes(q) ||
-      (r.subjects ?? []).some((s) => s.toLowerCase().includes(q))));
-  if (sort === 'subject') rows.sort((a, b) => a.subject.localeCompare(b.subject));
+function queueSubject(r) { return r.subject ?? (r.subjects && r.subjects[0]) ?? ''; }
+function sortRows(rows, sort) {
+  if (sort === 'subject') rows.sort((a, b) => queueSubject(a).localeCompare(queueSubject(b)));
   else if (sort === 'detector') rows.sort((a, b) => a.hunt.localeCompare(b.hunt) || b.score - a.score);
   else rows.sort((a, b) => b.score - a.score);
   return rows;
 }
+function queueFiltered() {
+  const sev = $('qSev').value, det = $('qDet').value, sort = $('qSort').value;
+  const q = $('qSearch').value.trim().toLowerCase();
+  const rows = queue.rows.filter((r) =>
+    (sev === 'all' || sevMatch(r.score, sev)) &&
+    (det === 'all' || r.hunt === det) &&
+    (!q || r.subject?.toLowerCase().includes(q) || r.detail.toLowerCase().includes(q) ||
+      (r.subjects ?? []).some((s) => s.toLowerCase().includes(q))));
+  return sortRows(rows, sort);
+}
 // one row per identical (detector, reason) pair: 10 undeclared hosts become 1 row with a subject list
-function coalesce(rows) {
+// key assumes hunt slugs never contain '|' - true today (fixed backend set)
+function coalesce(rows, sort) {
   const map = new Map();
   for (const r of rows) {
     const k = `${r.hunt}|${r.detail}`;
@@ -633,7 +644,7 @@ function coalesce(rows) {
     if (!g.subjects.includes(r.subject)) g.subjects.push(r.subject);
     g.score = Math.max(g.score, r.score);
   }
-  return [...map.values()].sort((a, b) => b.score - a.score);
+  return sortRows([...map.values()], sort);
 }
 function queueRowHtml(r, grouped) {
   if (grouped && r.count > 1) {
@@ -652,7 +663,7 @@ function renderQueue() {
   if (!out) return;
   const grouped = $('qGroup').checked;
   const rows = queueFiltered();
-  const view = grouped ? coalesce(rows) : rows;
+  const view = grouped ? coalesce(rows, $('qSort').value) : rows;
   const capNote = queue.rows.length >= 50 ? ' - detector cap of 50 reached, longer windows may surface more' : '';
   const scope = grouped && view.length !== rows.length ? `groups (from ${rows.length.toLocaleString()} findings)` : `of ${rows.length.toLocaleString()} findings`;
   setHtml(out, `
@@ -663,8 +674,12 @@ function renderQueue() {
 }
 function exportQueue() {
   const rows = queueFiltered();
-  const cell = (s) => `"${String(s).replaceAll('"', '""')}"`;
-  const csv = '\uFEFFscore,detector,subject,why\r\n' + rows.map((r) => [r.score, r.hunt, r.subject, r.detail].map(cell).join(',')).join('\r\n');
+  // cells that could parse as formulas (=, +, -, @) get a leading apostrophe
+  const cell = (s) => {
+    const v = String(s);
+    return `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`;
+  };
+  const csv = '\uFEFFscore,detector,subject,why\r\n' + rows.map((r) => [r.score, r.hunt, r.subject ?? (r.subjects ?? []).join(' '), r.detail].map(cell).join(',')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   a.download = `venatic-${queue.datasetLabel || 'triage'}.csv`;
@@ -719,7 +734,7 @@ async function runAll() {
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
     const settled = await Promise.allSettled(names.map((n) => api('/api/hunt', { hunt: n, label })));
-    if (gen !== renderGen) return;
+    if (gen !== renderGen) { if (out.querySelector('.empty') && out.children.length === 1) out.innerHTML = ''; return; }
     const get = (i) => (settled[i].status === 'fulfilled' ? settled[i].value : null);
     const results = names.map((_, i) => get(i));
     const meta = (results.find((r) => r) ?? { dataset: null }).dataset;
@@ -729,7 +744,7 @@ async function runAll() {
     const someFindings = results.some((r, i) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
     setHtml(out, `
       <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
-      ${errs.length ? `<div class="empty">${esc(errs.join('; '))}</div>` : ''}
+      ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
       ${results[ENSEMBLE] ? renderEnsemble(results[ENSEMBLE].findings) : ''}
       ${any(0, (r) => renderBeaconing(r.findings))}
       ${any(1, (r) => renderFftBeacons(r.findings))}
@@ -746,7 +761,7 @@ async function runAll() {
     mountVolumeChart(results[3]?.findings ?? []);
     mountClusterChart();
     mountQueue();
-  } catch (err) { showError(out, err); }
+  } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runAll'), false); }
 }
 
@@ -935,13 +950,14 @@ async function runNet() {
   if (!label) return;
   const gen = renderGen;
   setBusy($('runNet'), true);
-  out.textContent = 'mapping...';
+  const ph = 'mapping...';
+  out.textContent = ph;
   try {
     const [inv, net] = await Promise.all([api('/api/inventory', { label }), api('/api/netmap', { label })]);
-    if (gen !== renderGen) return;
+    if (gen !== renderGen) { if (out.textContent === ph) out.textContent = ''; return; }
     setHtml(out, renderNetGraph(net.edges) + '<div id="hostCard" hidden></div>' + renderInventory(inv) + renderZoneFlows(net.zoneFlows));
     mountNetGraph(net.edges, inv);
-  } catch (err) { showError(out, err); }
+  } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runNet'), false); }
 }
 
@@ -966,10 +982,11 @@ async function runBaseline() {
   if (!state.tenant) return;
   const gen = renderGen;
   setBusy($('runBaseline'), true);
-  out.textContent = 'profiling...';
+  const ph = 'profiling...';
+  out.textContent = ph;
   try {
     const p = await api('/api/profile');
-    if (gen !== renderGen) return;
+    if (gen !== renderGen) { if (out.textContent === ph) out.textContent = ''; return; }
     const cov = Object.keys(p.coverage).sort().map((k) => `${k} dataset${k === '1' ? '' : 's'}: ${p.coverage[k]} hosts`).join(' &middot; ');
     setHtml(out, `
       <h2>Tenant baseline - ${esc(state.tenant)}</h2>
@@ -983,7 +1000,7 @@ async function runBaseline() {
       <h2>Top hosts by traffic</h2>
       <table><tr><th>ip</th><th>role</th><th class="num">peers</th><th class="num">external peers</th><th class="num">conns</th><th class="num">bytes</th><th class="num">datasets</th></tr>
       ${p.top.map((h) => `<tr><td>${esc(h.ip)}</td><td>${esc(h.role)}</td><td class="num">${h.peers}</td><td class="num">${h.extPeerCount}</td><td class="num">${h.conns}</td><td class="num">${fmtBytes(h.bytes)}</td><td class="num">${h.datasetsSeen}</td></tr>`).join('')}</table>`);
-  } catch (err) { showError(out, err); }
+  } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runBaseline'), false); }
 }
 
@@ -1049,16 +1066,16 @@ async function runDrift() {
       api('/api/hunt', { hunt: 'peers' }),
       api('/api/hunt', { hunt: 'epochs' }),
     ]);
-    if (gen !== renderGen) return;
+    if (gen !== renderGen) { if (out.querySelector('.empty') && out.children.length === 1) out.innerHTML = ''; return; }
     const errs = [d, p, e].filter((x) => x.status === 'rejected').map((x) => String(x.reason && x.reason.message ? x.reason.message : x.reason));
     const parts = [
       d.status === 'fulfilled' ? renderDrift(d.value) : '',
       p.status === 'fulfilled' ? renderPeers(p.value) : '',
       e.status === 'fulfilled' ? renderEpochs(e.value) : '',
     ];
-    if (errs.length) parts.push(`<div class="empty">${esc([...new Set(errs)].join('; '))}</div>`);
+    if (errs.length) parts.push(`<div class="error">${esc([...new Set(errs)].join('; '))}</div>`);
     setHtml(out, parts.join(''));
-  } catch (err) { showError(out, err); }
+  } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runDrift'), false); }
 }
 $('runDrift').onclick = runDrift;
@@ -1124,6 +1141,15 @@ document.addEventListener('click', (e) => {
   if (btn) openEvents(btn.dataset.src, btn.dataset.dst || null);
 });
 $('evClose').onclick = closeEvents;
+// aria-modal=true: keep Tab cycling inside the dialog (registered once)
+$('evModal').addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab') return;
+  const focusables = $('evPanel').querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+  if (!focusables.length) return;
+  const first = focusables[0], last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) { last.focus(); e.preventDefault(); }
+  else if (!e.shiftKey && document.activeElement === last) { first.focus(); e.preventDefault(); }
+});
 $('evModal').addEventListener('click', (e) => { if (e.target === $('evModal')) closeEvents(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('evModal').hidden) closeEvents(); });
 
@@ -1207,18 +1233,18 @@ async function runCoverage() {
   try {
     // allSettled: a tenant with no events data yet fails all three hunts with the same honest message
     const settled = await Promise.allSettled(['coverage', 'chokepoints', 'inventory'].map((n) => api('/api/hunt', { hunt: n })));
-    if (gen !== renderGen) return;
+    if (gen !== renderGen) { if (out.querySelector('.empty') && out.children.length === 1) out.innerHTML = ''; return; }
     const vals = settled.map((s) => (s.status === 'fulfilled' ? s.value : null));
     const errs = [...new Set(settled.filter((s) => s.status === 'rejected').map((s) => s.reason?.message ?? 'failed'))];
     const assets = await api('/api/assets');
     if (gen !== renderGen) return;
     setHtml(out, `
-      ${errs.length ? `<div class="empty">${esc(errs.join('; '))}</div>` : ''}
+      ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
       ${renderCoverageMatrix(vals[0])}
       ${renderChokepoints(vals[1])}
       ${renderReconciliation(vals[2])}
       ${renderAssets(assets)}`);
-  } catch (err) { showError(out, err); }
+  } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runCoverage'), false); }
 }
 
@@ -1432,7 +1458,7 @@ $('lockForm').onsubmit = async (ev) => {
     $('lock').hidden = true;
   } catch (err) {
     sessionStorage.removeItem('venatic-token');
-    setHtml($('lockErr'), esc(err.message || 'wrong password'));
+    setHtml($('lockErr'), esc('wrong password - check it and try again'));
     $('lockPw').focus();
   }
 };
