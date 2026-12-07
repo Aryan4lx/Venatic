@@ -7,7 +7,7 @@ declaring any dashboard feature done.
 
 ## Prerequisites
 
-- Repo root: `E:\Projects\ThreatHunt` (run everything from there)
+- Repo root: the venatic checkout (run everything from there)
 - Node >= 22.5; dependencies installed (`npm install` once)
 - No password auth in the test environment (do not set `VENATIC_PASSWORD`)
 

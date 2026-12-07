@@ -6,7 +6,7 @@ Work inside one temp dir; everything is cleaned up at the end.
 ## 1. Seed a fixture database with known signals
 
 ```powershell
-cd E:\Projects\ThreatHunt
+cd <repo root>
 npx tsx .agents/skills/verify-venatic/seed.ts
 ```
 
