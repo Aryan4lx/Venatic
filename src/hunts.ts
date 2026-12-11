@@ -755,6 +755,8 @@ export interface DnsFinding {
   maxLabelLen: number;
   avgEntropy: number;
   score: number;
+  resolvedIps?: number;
+  joinedConns?: number;
 }
 
 /**
@@ -763,7 +765,7 @@ export interface DnsFinding {
  * (dnscat2, iodine) produce many unique high-entropy labels under one base;
  * DGAs produce mostly-NXDOMAIN hammers across lookalike bases.
  */
-export function huntDnsTunnel(db: DatabaseSync, datasetId: number, opts: { minConns?: number; limit?: number } = {}): DnsFinding[] {
+export function huntDnsTunnel(db: DatabaseSync, datasetId: number, opts: { minConns?: number; limit?: number; minJoin?: number } = {}): DnsFinding[] {
   const minConns = Math.max(1, opts.minConns ?? 30);
   const limit = opts.limit ?? 25;
   const perQname = db
@@ -806,6 +808,37 @@ export function huntDnsTunnel(db: DatabaseSync, datasetId: number, opts: { minCo
     );
     out.push({ base, uniqueQnames: st.u, conns: st.c, nxRatio, txtShare, maxLabelLen: st.maxLabel, avgEntropy, score });
   }
+  // resolved-IP join (FP reducer): tunnel-looking queries whose answer IPs receive real conn
+  // traffic are confirmed; lookalike noise that never gets a conn stays at the base score
+  const answerIps = new Map<string, Set<string>>();
+  for (const r of db.prepare('SELECT dst_host AS q, dns_answers AS a FROM events WHERE dataset_id = ? AND dns_answers IS NOT NULL').iterate(datasetId) as IterableIterator<Row>) {
+    try {
+      const q = String(r.q).toLowerCase();
+      if (q.endsWith('.arpa')) continue;
+      const b = baseDomain(q);
+      const ips = JSON.parse(String(r.a)) as string[];
+      const set = answerIps.get(b);
+      if (set) for (const ip of ips) set.add(ip);
+      else answerIps.set(b, new Set(ips));
+    } catch {
+      // corrupted answers blob: skip row
+    }
+  }
+  for (const f of out) {
+    const set = answerIps.get(f.base);
+    if (!set || !set.size) continue;
+    f.resolvedIps = set.size;
+    const list = [...set].slice(0, 256);
+    // placeholders built from list.length only - the IPs themselves are bound parameters
+    const marks = new Array<string>(list.length).fill('?').join(',');
+    const joined = Number(
+      (db.prepare('SELECT COUNT(*) AS c FROM events WHERE dataset_id = ? AND dst_ip IN (' + marks + ') AND (dst_port IS NULL OR dst_port != 53)').get(datasetId, ...list) as Row).c,
+    );
+    if (joined >= Math.max(1, opts.minJoin ?? 3)) {
+      f.joinedConns = joined;
+      f.score = Math.min(95, f.score + 20);
+    }
+  }
   out.sort((a, b) => b.score - a.score);
   return out.slice(0, limit);
 }
@@ -815,8 +848,83 @@ export function renderDnsTunnel(f: DnsFinding[], o: HuntOpts): void {
   console.log(`dns tunneling / dga candidates: ${f.length}\n`);
   for (const x of f) {
     const sev = x.score >= 60 ? c('red', `score ${x.score}`) : x.score >= 35 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    const join = x.joinedConns ? ` | ${x.resolvedIps} resolved ips -> ${x.joinedConns} conns to them` : '';
     console.log(`${sev}  ${x.base}`);
-    console.log(`     ${x.conns} queries | ${x.uniqueQnames} unique names | nx ${(x.nxRatio * 100).toFixed(0)}% | max label ${x.maxLabelLen} chars | avg entropy ${x.avgEntropy.toFixed(2)} | txt ${(x.txtShare * 100).toFixed(0)}%`);
+    console.log(`     ${x.conns} queries | ${x.uniqueQnames} unique names | nx ${(x.nxRatio * 100).toFixed(0)}% | max label ${x.maxLabelLen} chars | avg entropy ${x.avgEntropy.toFixed(2)} | txt ${(x.txtShare * 100).toFixed(0)}%${join}`);
+  }
+}
+
+// ---------- fast-flux (T1568.001) ----------
+
+export interface FastFluxFinding {
+  qname: string;
+  lookups: number;
+  distinctIps: number;
+  churn: number;
+  score: number;
+  detail: string;
+}
+
+/** Fast-flux (T1568.001): a name whose A answers churn across many distinct IPs - CDNs keep stable sets, flux networks do not. */
+export function huntFastFlux(db: DatabaseSync, datasetId: number, opts: { minLookups?: number; minIps?: number; limit?: number } = {}): FastFluxFinding[] {
+  const minLookups = Math.max(2, opts.minLookups ?? 5);
+  const minIps = opts.minIps ?? 4;
+  const rows = db
+    .prepare("SELECT dst_host AS q, dns_answers AS a FROM events WHERE dataset_id = ? AND dns_answers IS NOT NULL AND qtype = 'A' ORDER BY ts")
+    .all(datasetId) as Row[];
+  const perQ = new Map<string, Set<string>[]>()
+  for (const r of rows) {
+    let ips: string[];
+    try {
+      ips = JSON.parse(String(r.a)) as string[];
+    } catch {
+      continue; // corrupted answers blob
+    }
+    const q = String(r.q).toLowerCase();
+    if (q.endsWith('.arpa')) continue;
+    const list = perQ.get(q);
+    if (list) list.push(new Set(ips));
+    else perQ.set(q, [new Set(ips)]);
+  }
+  const out: FastFluxFinding[] = [];
+  for (const [qname, sets] of perQ) {
+    if (sets.length < minLookups) continue;
+    const all = new Set<string>();
+    for (const s of sets) for (const ip of s) all.add(ip);
+    if (all.size < minIps) continue;
+    // churn: answer sets of the first half of lookups vs the second half
+    const half = Math.floor(sets.length / 2);
+    const early = new Set<string>();
+    const late = new Set<string>();
+    sets.forEach((s, i) => {
+      const target = i < half ? early : late;
+      for (const ip of s) target.add(ip);
+    });
+    let shared = 0;
+    for (const ip of early) if (late.has(ip)) shared++;
+    const churn = early.size ? 1 - shared / early.size : 0;
+    if (churn < 0.5) continue; // stable answer sets are CDN behavior, not flux
+    const score = Math.min(85, 50 + (all.size >= 8 ? 15 : 0) + (sets.length >= 20 ? 10 : 0) + (churn >= 0.9 ? 10 : 0));
+    out.push({
+      qname,
+      lookups: sets.length,
+      distinctIps: all.size,
+      churn,
+      score,
+      detail: `fast-flux infrastructure: ${all.size} distinct IPs across ${sets.length} lookups, answer sets churn ${(churn * 100).toFixed(0)}% (T1568.001)`,
+    });
+  }
+  out.sort((a, b) => b.score - a.score || a.qname.localeCompare(b.qname));
+  return out.slice(0, opts.limit ?? 25);
+}
+
+export function renderFastFlux(f: FastFluxFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`fast-flux domains: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', String(x.score)) : x.score >= 50 ? c('yellow', String(x.score)) : c('gray', String(x.score));
+    console.log(`${sev}  ${x.qname}`);
+    console.log(`    ${c('gray', x.detail)}`);
   }
 }
 

@@ -41,7 +41,8 @@ async function* zeekRecords(file: string): AsyncGenerator<{ header: ZeekHeader; 
         const rest = line.slice(1);
         const sepIdx = rest.indexOf(header.sep);
         const spIdx = rest.indexOf(' ');
-        const end = sepIdx === -1 ? spIdx : spIdx === -1 ? sepIdx : Math.min(sepIdx, spIdx);
+        let end = sepIdx;
+        if (sepIdx === -1 || (spIdx !== -1 && spIdx < sepIdx)) end = spIdx;
         if (end === -1) continue;
         const key = rest.slice(0, end);
         const val = rest.slice(end + 1);
@@ -59,6 +60,13 @@ async function* zeekRecords(file: string): AsyncGenerator<{ header: ZeekHeader; 
     if (input !== stream) input.destroy();
     stream.destroy();
   }
+}
+
+/** zeek `answers` vector -> IP literals only (A/AAAA; CNAMEs dropped), capped to keep rows small. */
+function ips(v: string | undefined): string[] | undefined {
+  if (!v) return undefined;
+  const out = v.split(',').filter((s) => /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || /^[0-9a-fA-F:]+$/.test(s) && s.includes(':'));
+  return out.length ? out.slice(0, 16) : undefined;
 }
 
 function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
@@ -94,6 +102,7 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
       row.dst_host = str(get('query'))?.replace(/\.$/, '');
       row.rcode = str(get('rcode_name'));
       row.qtype = str(get('qtype_name'));
+      row.dns_answers = ips(get('answers'));
       return row.dst_host ? row : null;
     case 'http':
       row.ts = ms('ts');

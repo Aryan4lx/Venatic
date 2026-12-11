@@ -24,6 +24,7 @@ export interface EventRow {
   bytes_recv?: number | null;
   rcode?: string | null; // dns
   qtype?: string | null; // dns
+  dns_answers?: string[] | null; // dns A/AAAA records from the zeek answers vector (CNAMEs dropped)
   method?: string | null; // http
   uri?: string | null; // http
   status?: number | null; // http
@@ -111,6 +112,7 @@ export function openDb(path: string): DatabaseSync {
       bytes_recv INTEGER,
       rcode TEXT,
       qtype TEXT,
+      dns_answers TEXT,
       method TEXT,
       uri TEXT,
       status INTEGER,
@@ -131,6 +133,7 @@ export function openDb(path: string): DatabaseSync {
   const ecols = db.prepare('PRAGMA table_info(events)').all() as Row[];
   if (!ecols.some((col) => col.name === 'src_zone')) db.exec('ALTER TABLE events ADD COLUMN src_zone TEXT');
   if (!ecols.some((col) => col.name === 'dst_zone')) db.exec('ALTER TABLE events ADD COLUMN dst_zone TEXT');
+  if (!ecols.some((col) => col.name === 'dns_answers')) db.exec('ALTER TABLE events ADD COLUMN dns_answers TEXT');
   return db;
 }
 
@@ -265,8 +268,8 @@ export class EventWriter {
 
   constructor(private db: DatabaseSync, private datasetId: number) {
     this.stmt = db.prepare(
-      `INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, method, uri, status, user_agent, src_zone, dst_zone)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dns_answers, method, uri, status, user_agent, src_zone, dst_zone)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -286,7 +289,7 @@ export class EventWriter {
         this.stmt.run(
           this.datasetId, r.ts ?? null, r.src_ip ?? null, r.src_port ?? null, r.dst_ip ?? null, r.dst_port ?? null,
           r.dst_host ?? null, r.proto ?? null, r.duration_ms ?? null, r.bytes_sent ?? null, r.bytes_recv ?? null,
-          r.rcode ?? null, r.qtype ?? null, r.method ?? null, r.uri ?? null, r.status ?? null, r.user_agent ?? null,
+          r.rcode ?? null, r.qtype ?? null, r.dns_answers ? JSON.stringify(r.dns_answers) : null, r.method ?? null, r.uri ?? null, r.status ?? null, r.user_agent ?? null,
           r.src_zone ?? null, r.dst_zone ?? null,
         );
       }

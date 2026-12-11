@@ -155,7 +155,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, ML outliers - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, ML outliers - and ranks everything into one triage queue.">?</span>
     </div>
     <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
   </section>
@@ -541,12 +541,13 @@ function mountVolumeChart(rows) {
 function renderDnsTunnel(rows) {
   if (!rows.length) return '';
   return huntSection(`DNS tunneling / DGA candidates (${rows.length})`, `
-    <table><tr><th>score</th><th>base domain</th><th class="num">unique names</th><th class="num">queries</th><th class="num">NXDOMAIN</th><th class="num">TXT</th><th class="num">max label</th><th class="num">entropy</th></tr>
+    <table><tr><th>score</th><th>base domain</th><th class="num">unique names</th><th class="num">queries</th><th class="num">NXDOMAIN</th><th class="num">TXT</th><th class="num">max label</th><th class="num">entropy</th><th class="num">resolved ips -> conns</th></tr>
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.base)}</b></td>
       <td class="num">${r.uniqueQnames.toLocaleString()}</td><td class="num">${r.conns.toLocaleString()}</td>
       <td class="num">${(r.nxRatio * 100).toFixed(0)}%</td><td class="num">${(r.txtShare * 100).toFixed(0)}%</td>
-      <td class="num">${r.maxLabelLen}</td><td class="num">${r.avgEntropy.toFixed(2)}</td></tr>`).join('')}</table>
-    <div class="hint">many unique high-entropy subdomains under one base = DNS tunneling; NXDOMAIN floods = DGA</div>`);
+      <td class="num">${r.maxLabelLen}</td><td class="num">${r.avgEntropy.toFixed(2)}</td>
+      <td class="num">${r.joinedConns ? `${r.resolvedIps} -> ${r.joinedConns}` : '-'}</td></tr>`).join('')}</table>
+    <div class="hint">many unique high-entropy subdomains under one base = DNS tunneling; NXDOMAIN floods = DGA; conns reaching the resolved answer IPs confirm real tunnel traffic</div>`);
 }
 
 function renderFftBeacons(rows) {
@@ -800,6 +801,14 @@ function renderAuthBrute(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src)}</b></td><td>${esc(r.host)}</td><td class="num">${r.failures}</td><td class="num">${r.successes}</td><td class="num">${r.total}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderFastFlux(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Fast-flux domains (${rows.length})`, `
+    <p class="hint">one name resolving to a rotating set of many IPs whose answer sets churn between lookups: fast-flux C2 infrastructure (T1568.001). Big CDNs also return many IPs, but their sets stay stable - the churn check is what tells them apart.</p>
+    <table><tr><th>score</th><th>domain</th><th class="num">lookups</th><th class="num">distinct IPs</th><th class="num">churn</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.qname)}</b></td><td class="num">${r.lookups}</td><td class="num">${r.distinctIps}</td><td class="num">${Math.round(r.churn * 100)}%</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
 async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
@@ -809,7 +818,7 @@ async function runAll() {
   queue.datasetLabel = label;
   setBusy($('runAll'), true);
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
@@ -846,6 +855,7 @@ ${any(16, (r) => renderIngress(r.findings))}
 ${any(17, (r) => renderRareUri(r.findings))}
 ${any(18, (r) => renderDga(r.findings))}
 ${any(19, (r) => renderAuthBrute(r.findings))}
+${any(20, (r) => renderFastFlux(r.findings))}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3]?.findings ?? []);
