@@ -1090,3 +1090,277 @@ export function renderWeb(f: WebFinding[], o: HuntOpts): void {
     if (x.samples.length) console.log(`     ${c('gray', x.samples.join(' | '))}`);
   }
 }
+
+// ---------- Bianco ThreatHunting Project adoptions (research/bianco-hunts.md) ----------
+// #7 dynamic-DNS C2, #12 response-size outliers, #1 PCR (pushed-connection-remote)
+
+const DEFAULT_DDNS_SUFFIXES = [
+  'hopto.org', 'ddns.net', 'ddns.org', 'no-ip.org', 'noip.me', 'zapto.org', 'myftp.org',
+  'servebeer.com', 'duckdns.org', 'afraid.org', 'dynu.com', 'dynv6.net', 'changeip.com',
+  'now-dns.com', 'gotdns.ch', 'ddnss.de', 'synology.me', 'myqnapcloud.com',
+];
+
+export interface DdnsFinding {
+  domain: string;
+  subdomains: number;
+  conns: number;
+  srcs: number;
+  txtShare: number;
+  score: number;
+  detail: string;
+}
+
+/** Bianco #7: dynamic-DNS domains queried by few unique internal sources. */
+export function huntDdnsC2(db: DatabaseSync, datasetId: number, opts: { limit?: number; minConns?: number; maxSrcs?: number; suffixes?: string[] } = {}): DdnsFinding[] {
+  const minConns = Math.max(1, opts.minConns ?? 5);
+  const maxSrcs = opts.maxSrcs ?? 3;
+  const limit = opts.limit ?? 25;
+  const suffixes = (opts.suffixes ?? DEFAULT_DDNS_SUFFIXES).map((s) => s.toLowerCase());
+  const rows = db
+    .prepare('SELECT dst_host AS q, src_ip, qtype FROM events WHERE dataset_id = ? AND dst_host IS NOT NULL')
+    .iterate(datasetId) as IterableIterator<Row>;
+  const bases = new Map<string, { c: number; txt: number; srcs: Set<string>; subs: Set<string> }>();
+  for (const r of rows) {
+    const q = String(r.q).toLowerCase();
+    if (q.endsWith('.arpa') || /^[0-9.]+$/.test(q)) continue; // reverse zones / IP literals are not names
+    const suffix = suffixes.find((s) => q === s || q.endsWith('.' + s));
+    if (!suffix) continue;
+    let st = bases.get(suffix);
+    if (!st) {
+      st = { c: 0, txt: 0, srcs: new Set(), subs: new Set() };
+      bases.set(suffix, st);
+    }
+    st.c += 1;
+    if (r.qtype === 'TXT') st.txt += 1;
+    if (r.src_ip) st.srcs.add(String(r.src_ip));
+    st.subs.add(q);
+  }
+  const out: DdnsFinding[] = [];
+  for (const [domain, st] of bases) {
+    if (st.c < minConns || st.srcs.size > maxSrcs) continue; // shared normal domains have many sources
+    const txtShare = st.txt / st.c;
+    const score = Math.min(90, 55 + (st.srcs.size === 1 ? 15 : 0) + Math.round(txtShare * 10) + (st.c >= 20 ? 10 : 0));
+    out.push({
+      domain,
+      subdomains: st.subs.size,
+      conns: st.c,
+      srcs: st.srcs.size,
+      txtShare,
+      score,
+      detail: `${st.c} queries for ${st.subs.size} name(s) under dynamic-DNS domain ${domain} from ${st.srcs.size} source(s)${txtShare >= 0.3 ? `, TXT-heavy (${Math.round(txtShare * 100)}%)` : ''} - possible C2 over dynamic DNS (T1071.004)`,
+    });
+  }
+  out.sort((a, b) => b.score - a.score || b.conns - a.conns);
+  return out.slice(0, limit);
+}
+
+export function renderDdnsC2(f: DdnsFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`dynamic-DNS C2 candidates: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.domain}`);
+    console.log(`     ${x.conns} queries | ${x.subdomains} names | ${x.srcs} source(s) | txt ${(x.txtShare * 100).toFixed(0)}%`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+export interface ResponseFinding {
+  host: string;
+  uri: string;
+  form: 'large' | 'error';
+  reqs: number;
+  srcs: number;
+  medianRecv: number;
+  score: number;
+  detail: string;
+}
+
+/** Bianco #12: per-path response-size outliers - big 200s (data dump) and error probing. */
+export function huntResponseOutlier(db: DatabaseSync, datasetId: number, opts: { limit?: number; minReqs?: number; bigFactor?: number; minProbe?: number; errFactor?: number } = {}): ResponseFinding[] {
+  const limit = opts.limit ?? 25;
+  const minReqs = opts.minReqs ?? 10;
+  const bigFactor = opts.bigFactor ?? 3;
+  const minProbe = opts.minProbe ?? 20;
+  const errFactor = opts.errFactor ?? 0.25;
+  const rows = db
+    .prepare('SELECT dst_host, uri, status, bytes_recv, src_ip FROM events WHERE dataset_id = ? AND uri IS NOT NULL AND dst_host IS NOT NULL')
+    .iterate(datasetId) as IterableIterator<Row>;
+  // per (host, path): 200-status recv sizes for the large form
+  const paths = new Map<string, { host: string; path: string; okRecv: number[]; maxRecv: number; maxUri: string; srcs: Set<string> }>();
+  // per (host, src): request count + error share + recv sizes for the error form
+  const perSrc = new Map<string, { host: string; src: string; reqs: number; errs: number; recv: number[] }>();
+  for (const r of rows) {
+    const host = String(r.dst_host);
+    const uri = String(r.uri);
+    const path = uri.split(/[?#]/)[0];
+    const key = `${host} ${path}`;
+    let p = paths.get(key);
+    if (!p) {
+      p = { host, path, okRecv: [], maxRecv: 0, maxUri: uri, srcs: new Set() };
+      paths.set(key, p);
+    }
+    if (r.src_ip) p.srcs.add(String(r.src_ip));
+    if (r.status === 200 && typeof r.bytes_recv === 'number') {
+      p.okRecv.push(r.bytes_recv);
+      if (r.bytes_recv > p.maxRecv) {
+        p.maxRecv = r.bytes_recv;
+        p.maxUri = uri;
+      }
+    }
+    const skey = `${host}|${String(r.src_ip)}`;
+    let s = perSrc.get(skey);
+    if (!s) {
+      s = { host, src: String(r.src_ip), reqs: 0, errs: 0, recv: [] };
+      perSrc.set(skey, s);
+    }
+    s.reqs += 1;
+    if (typeof r.status === 'number' && r.status >= 400) s.errs += 1;
+    if (typeof r.bytes_recv === 'number') s.recv.push(r.bytes_recv);
+  }
+  const out: ResponseFinding[] = [];
+  for (const p of paths.values()) {
+    if (p.okRecv.length < minReqs) continue;
+    const med = median(p.okRecv);
+    if (med > 0 && p.maxRecv >= bigFactor * med) {
+      const score = Math.min(90, 60 + (p.maxRecv >= bigFactor * 10 * med ? 10 : 0) + (p.maxRecv >= 5_000_000 ? 10 : 0));
+      out.push({
+        host: p.host,
+        uri: p.maxUri,
+        form: 'large',
+        reqs: p.okRecv.length,
+        srcs: p.srcs.size,
+        medianRecv: med,
+        score,
+        detail: `200 response of ${formatBytes(p.maxRecv)} vs ${formatBytes(med)} median for ${p.path} - possible successful injection / data dump (T1190)`,
+      });
+    }
+  }
+  const hostMedian = new Map<string, number>();
+  for (const p of paths.values()) {
+    if (p.okRecv.length >= 5) hostMedian.set(p.host, median(p.okRecv));
+  }
+  for (const s of perSrc.values()) {
+    const hm = hostMedian.get(s.host);
+    if (!hm || s.reqs < minProbe) continue;
+    const errShare = s.errs / s.reqs;
+    const srcMed = median(s.recv);
+    if (errShare >= 0.5 && srcMed > 0 && srcMed <= errFactor * hm) {
+      const score = Math.min(85, 55 + (errShare >= 0.8 ? 15 : 0) + (s.reqs >= 50 ? 10 : 0));
+      out.push({
+        host: s.host,
+        uri: '-',
+        form: 'error',
+        reqs: s.reqs,
+        srcs: 1,
+        medianRecv: srcMed,
+        score,
+        detail: `${s.reqs} requests from ${s.src} to ${s.host}, ${Math.round(errShare * 100)}% errors, responses far below the ${formatBytes(hm)} site median - error-based probing (T1190)`,
+      });
+    }
+  }
+  out.sort((a, b) => b.score - a.score || b.reqs - a.reqs);
+  return out.slice(0, limit);
+}
+
+export function renderResponseOutlier(f: ResponseFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`response-size outliers: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.form.padEnd(5)} ${x.host}  ${x.reqs} reqs`);
+    console.log(`     ${x.form === 'large' ? `${x.uri} - ` : ''}median recv ${formatBytes(x.medianRecv)}`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+export interface PcrFinding {
+  host: string;
+  pcr: number;
+  sent: number;
+  recv: number;
+  conns: number;
+  form: 'network' | 'dns';
+  score: number;
+  detail: string;
+}
+
+/** Bianco #1: pushed-connection-remote per host - upload-dominant or DNS-dominant behavior. */
+export function huntPcr(db: DatabaseSync, datasetId: number, opts: { limit?: number; minBytes?: number; threshold?: number; minDns?: number; dnsRatio?: number } = {}): PcrFinding[] {
+  const limit = opts.limit ?? 25;
+  const minBytes = opts.minBytes ?? 1_000_000;
+  const threshold = opts.threshold ?? 0.2;
+  const minDns = opts.minDns ?? 50;
+  const dnsRatio = opts.dnsRatio ?? 5;
+  const hosts = new Map<string, { sent: number; recv: number; conns: number; dns: number; flows: number }>();
+  const byteRows = db
+    .prepare('SELECT src_ip, SUM(bytes_sent) AS s, SUM(bytes_recv) AS r, COUNT(*) AS c FROM events WHERE dataset_id = ? AND src_ip IS NOT NULL AND bytes_sent IS NOT NULL GROUP BY src_ip')
+    .iterate(datasetId) as IterableIterator<Row>;
+  for (const r of byteRows) {
+    hosts.set(String(r.src_ip), { sent: Number(r.s), recv: Number(r.r), conns: Number(r.c), dns: 0, flows: 0 });
+  }
+  const dnsRows = db
+    .prepare('SELECT src_ip, COUNT(*) AS d FROM events WHERE dataset_id = ? AND src_ip IS NOT NULL AND qtype IS NOT NULL GROUP BY src_ip')
+    .iterate(datasetId) as IterableIterator<Row>;
+  const flowRows = db
+    .prepare('SELECT src_ip, COUNT(*) AS f FROM events WHERE dataset_id = ? AND src_ip IS NOT NULL AND qtype IS NULL AND proto IS NOT NULL GROUP BY src_ip')
+    .iterate(datasetId) as IterableIterator<Row>;
+  for (const r of dnsRows) {
+    const h = hosts.get(String(r.src_ip)) ?? { sent: 0, recv: 0, conns: 0, dns: 0, flows: 0 };
+    h.dns = Number(r.d);
+    hosts.set(String(r.src_ip), h);
+  }
+  for (const r of flowRows) {
+    const h = hosts.get(String(r.src_ip)) ?? { sent: 0, recv: 0, conns: 0, dns: 0, flows: 0 };
+    h.flows = Number(r.f);
+    hosts.set(String(r.src_ip), h);
+  }
+  const out: PcrFinding[] = [];
+  for (const [host, h] of hosts) {
+    const total = h.sent + h.recv;
+    if (total >= minBytes) {
+      const pcr = (h.sent - h.recv) / total;
+      if (pcr >= threshold) {
+        const score = Math.min(90, 50 + Math.round(pcr * 30) + (h.sent >= 50_000_000 ? 10 : 0) + (h.recv === 0 ? 10 : 0));
+        out.push({
+          host,
+          pcr,
+          sent: h.sent,
+          recv: h.recv,
+          conns: h.conns,
+          form: 'network',
+          score,
+          detail: `PCR +${pcr.toFixed(2)} across ${h.conns} flows (${formatBytes(h.sent)} out vs ${formatBytes(h.recv)} in) - upload-dominant host (T1041)`,
+        });
+      }
+      continue;
+    }
+    if (h.dns >= minDns && h.flows > 0 && h.dns >= dnsRatio * h.flows) {
+      const pcr = (h.dns - h.flows) / (h.dns + h.flows);
+      const score = Math.min(85, 40 + (h.dns >= 100 ? 10 : 0) + (h.flows <= 2 ? 10 : 0) + (pcr >= 0.5 ? 15 : 0));
+      out.push({
+        host,
+        pcr,
+        sent: h.sent,
+        recv: h.recv,
+        conns: h.dns + h.flows,
+        form: 'dns',
+        score,
+        detail: `${h.dns} DNS queries vs ${h.flows} outbound flows - DNS-dominant host, possible exfil over DNS (T1048.003)`,
+      });
+    }
+  }
+  out.sort((a, b) => b.score - a.score || b.pcr - a.pcr);
+  return out.slice(0, limit);
+}
+
+export function renderPcr(f: PcrFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`pushed-connection-remote (PCR) outliers: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.form.padEnd(7)} ${x.host}  PCR ${x.pcr >= 0 ? '+' : ''}${x.pcr.toFixed(2)}`);
+    console.log(`     ${x.form === 'network' ? `${formatBytes(x.sent)} out vs ${formatBytes(x.recv)} in` : `${x.conns} events`}`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}

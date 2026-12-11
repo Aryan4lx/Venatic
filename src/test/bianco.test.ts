@@ -1,0 +1,149 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { huntDdnsC2, huntResponseOutlier, huntPcr } from '../hunts.js';
+import { openDb, createDataset } from '../store.js';
+
+// Bianco ThreatHunting Project adoptions: #7 dynamic-DNS C2, #12 response-size
+// outliers, #1 PCR (pushed-connection-remote). Sanitized fixtures per privacy rule.
+
+function withTempDb(fn: (db: DatabaseSync, ds: number) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'th-bianco-'));
+  const db = openDb(join(dir, 'test.db'));
+  try {
+    const ds = createDataset(db, 't1', 'events1', 'events').id;
+    fn(db, ds);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+type EvRow = Partial<{
+  ts: number; src_ip: string; dst_ip: string; dst_port: number; proto: string;
+  rcode: string; qtype: string; dst_host: string; method: string; uri: string;
+  status: number; bytes_sent: number; bytes_recv: number;
+}>;
+
+const insertEvent = (db: DatabaseSync, datasetId: number, row: EvRow): void => {
+  db.prepare(
+    'INSERT INTO events (dataset_id, ts, src_ip, dst_ip, dst_port, proto, rcode, qtype, dst_host, method, uri, status, bytes_sent, bytes_recv) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    datasetId,
+    row.ts ?? null, row.src_ip ?? null, row.dst_ip ?? null, row.dst_port ?? null, row.proto ?? null,
+    row.rcode ?? null, row.qtype ?? null, row.dst_host ?? null, row.method ?? null, row.uri ?? null,
+    row.status ?? null, row.bytes_sent ?? null, row.bytes_recv ?? null,
+  );
+};
+
+const dnsQuery = (db: DatabaseSync, ds: number, row: { ts: number; src: string; q: string; qtype?: string }) =>
+  insertEvent(db, ds, { ts: row.ts, src_ip: row.src, dst_ip: '198.51.100.53', dst_port: 53, proto: 'udp', dst_host: row.q, qtype: row.qtype ?? 'A', rcode: '0' });
+
+const httpGet = (db: DatabaseSync, ds: number, row: { ts: number; src: string; host: string; uri: string; status: number; recv: number }) =>
+  insertEvent(db, ds, { ts: row.ts, src_ip: row.src, dst_ip: '10.0.1.20', dst_port: 80, proto: 'tcp', dst_host: row.host, method: 'GET', uri: row.uri, status: row.status, bytes_recv: row.recv, bytes_sent: 500 });
+
+// ---------- #7 dynamic-DNS C2 ----------
+
+test('ddns: low-source access to a dynamic-DNS domain is flagged', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 5; i++) dnsQuery(db, ds, { ts: 1000 + i * 600, src: '10.0.0.5', q: 'mybox.hopto.org' });
+    dnsQuery(db, ds, { ts: 1001, src: '10.0.0.6', q: 'intranet.example' });
+    const r = huntDdnsC2(db, ds);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].domain, 'hopto.org');
+    assert.ok(r[0].score >= 50);
+    assert.ok(r[0].detail.includes('T1071.004'));
+    assert.equal(r[0].srcs, 1);
+  });
+});
+
+test('ddns: TXT queries score higher; many-source domains stay quiet', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 5; i++) dnsQuery(db, ds, { ts: 2000 + i, src: '10.0.0.5', q: 'evil.ddns.net', qtype: 'TXT' });
+    for (let i = 0; i < 6; i++) dnsQuery(db, ds, { ts: 3000 + i, src: `10.0.1.${i}`, q: 'corp.duckdns.org' });
+    const r = huntDdnsC2(db, ds);
+    assert.equal(r.length, 1); // corp.duckdns.org: 6 unique srcs > default maxSrcs 3
+    assert.equal(r[0].domain, 'ddns.net');
+    assert.equal(r[0].txtShare, 1);
+  });
+});
+
+test('ddns: custom suffix option is honored', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 5; i++) dnsQuery(db, ds, { ts: 1000 + i, src: '10.0.0.5', q: 'box.myfreenas.example' });
+    assert.equal(huntDdnsC2(db, ds).length, 0);
+    assert.equal(huntDdnsC2(db, ds, { suffixes: ['myfreenas.example'] }).length, 1);
+  });
+});
+
+// ---------- #12 response-size outliers ----------
+
+test('resp-outlier: one huge 200 on a known path is the large form (SQLi dump)', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 10; i++) httpGet(db, ds, { ts: 1000 + i * 30, src: '10.0.0.5', host: 'intranet.example', uri: '/app/index.php', status: 200, recv: 3000 });
+    httpGet(db, ds, { ts: 1400, src: '10.0.0.7', host: 'intranet.example', uri: '/app/index.php?export=all', status: 200, recv: 20_000_000 });
+    const r = huntResponseOutlier(db, ds);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].form, 'large');
+    assert.ok(r[0].uri.includes('export=all'));
+    assert.ok(r[0].score >= 60);
+    assert.ok(r[0].detail.includes('T1190'));
+  });
+});
+
+test('resp-outlier: repeated errors far below the site median are the error form', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 30; i++) httpGet(db, ds, { ts: 1000 + i * 5, src: '10.0.0.9', host: 'intranet.example', uri: `/api/item.php?id=${i}`, status: 500, recv: 400 });
+    for (let i = 0; i < 12; i++) httpGet(db, ds, { ts: 1200 + i * 5, src: '10.0.0.5', host: 'intranet.example', uri: '/app/index.php', status: 200, recv: 8000 });
+    const r = huntResponseOutlier(db, ds);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].form, 'error');
+    assert.equal(r[0].srcs, 1);
+    assert.ok(r[0].detail.includes('T1190'));
+  });
+});
+
+test('resp-outlier: low-volume path stays silent', () => {
+  withTempDb((db, ds) => {
+    httpGet(db, ds, { ts: 1000, src: '10.0.0.5', host: 'intranet.example', uri: '/x.php', status: 200, recv: 100 });
+    assert.equal(huntResponseOutlier(db, ds).length, 0);
+  });
+});
+
+// ---------- #1 PCR ----------
+
+test('pcr: upload-heavy host flagged network form; balanced host quiet', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 10; i++) insertEvent(db, ds, { ts: 1000 + i * 100, src_ip: '10.0.0.5', dst_ip: '198.51.100.9', dst_port: 443, proto: 'tcp', bytes_sent: 5_000_000, bytes_recv: 10_000 });
+    insertEvent(db, ds, { ts: 1500, src_ip: '10.0.0.5', dst_ip: '10.0.1.2', dst_port: 80, proto: 'tcp', bytes_sent: 5_000, bytes_recv: 400_000 });
+    for (let i = 0; i < 5; i++) insertEvent(db, ds, { ts: 1000 + i * 100, src_ip: '10.0.0.6', dst_ip: '198.51.100.9', dst_port: 443, proto: 'tcp', bytes_sent: 100_000, bytes_recv: 100_000 });
+    const r = huntPcr(db, ds);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].host, '10.0.0.5');
+    assert.ok(r[0].pcr > 0.5);
+    assert.equal(r[0].form, 'network');
+    assert.ok(r[0].detail.includes('T1041'));
+  });
+});
+
+test('pcr: DNS-dominant host is flagged as the dns form', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 60; i++) dnsQuery(db, ds, { ts: 1000 + i * 20, src: '10.0.2.5', q: `beacon${i}.evil.example` });
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.2.5', dst_ip: '10.0.1.2', dst_port: 80, proto: 'tcp', bytes_sent: 100, bytes_recv: 50_000 });
+    const r = huntPcr(db, ds);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].form, 'dns');
+    assert.ok(r[0].pcr > 0);
+    assert.ok(r[0].detail.includes('T1048.003'));
+  });
+});
+
+test('pcr: below the byte floor stays silent', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.5', dst_ip: '198.51.100.9', dst_port: 443, proto: 'tcp', bytes_sent: 5_000, bytes_recv: 10 });
+    assert.equal(huntPcr(db, ds).length, 0);
+  });
+});

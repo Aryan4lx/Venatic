@@ -15,7 +15,7 @@ import {
   iterAdded, iterRemoved, iterChanged,
   type Dataset,
 } from '../store.js';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb } from '../hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr } from '../hunts.js';
 import { huntPolicy, inferProxies } from '../policy.js';
 import { huntGaps } from '../gaps.js';
 import { isInternalIp, tenantProfile, type HostProfile } from '../profile.js';
@@ -227,7 +227,7 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
   };
 }
 
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ensemble'] as const;
+const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ensemble'] as const;
 
 function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
@@ -285,6 +285,15 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
       break;
     case 'web':
       findings = huntWeb(db, ds.id, { min404: num('min-404'), limit: num('limit') });
+      break;
+    case 'ddns-c2':
+      findings = huntDdnsC2(db, ds.id, { limit: num('limit') });
+      break;
+    case 'resp-outlier':
+      findings = huntResponseOutlier(db, ds.id, { limit: num('limit') });
+      break;
+    case 'pcr':
+      findings = huntPcr(db, ds.id, { limit: num('limit') });
       break;
     case 'policy':
       findings = huntPolicy(db, tenant, ds.id, { limit: num('limit') });
