@@ -1491,3 +1491,127 @@ export function renderRareUri(f: RareUriFinding[], o: HuntOpts): void {
     console.log(`     ${c('gray', x.detail)}`);
   }
 }
+
+// ---------- per-src DNS noise (DGA-shaped) ----------
+
+export interface DgaFinding {
+  src_ip: string;
+  queries: number;
+  nxDomains: number;
+  uniqueQnames: number;
+  nxShare: number;
+  uniqueShare: number;
+  score: number;
+  detail: string;
+}
+
+/** Per-src DNS hardening: one source asking mostly unique names that mostly fail to resolve is the DGA beacon tell (T1568.002) - also catches failed-resolution scanning and misconfigured churn. Resolver caches make legit traffic repeat names; DGA never does. */
+export function huntDga(db: DatabaseSync, datasetId: number, opts: { limit?: number; minQueries?: number; minNxShare?: number; minUniqueShare?: number } = {}): DgaFinding[] {
+  const limit = opts.limit ?? 25;
+  const minQueries = opts.minQueries ?? 50;
+  const minNxShare = opts.minNxShare ?? 0.5;
+  const minUniqueShare = opts.minUniqueShare ?? 0.8;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, COUNT(*) AS queries, SUM(CASE WHEN rcode = 'NXDOMAIN' THEN 1 ELSE 0 END) AS nx, COUNT(DISTINCT dst_host) AS uniq
+       FROM events
+       WHERE dataset_id = ? AND qtype IS NOT NULL AND src_ip IS NOT NULL
+       GROUP BY src_ip`,
+    )
+    .all(datasetId) as Row[];
+  const findings: DgaFinding[] = [];
+  for (const r of rows) {
+    const queries = Number(r.queries);
+    if (queries < minQueries) continue;
+    const nx = Number(r.nx);
+    const uniq = Number(r.uniq);
+    const nxShare = nx / queries;
+    const uniqueShare = uniq / queries;
+    if (nxShare < minNxShare || uniqueShare < minUniqueShare) continue;
+    const score = Math.min(90, 45 + Math.round(nxShare * 25) + (queries >= 200 ? 10 : 0) + (uniqueShare >= 0.95 ? 10 : 0));
+    findings.push({
+      src_ip: String(r.src_ip),
+      queries,
+      nxDomains: nx,
+      uniqueQnames: uniq,
+      nxShare,
+      uniqueShare,
+      score,
+      detail: `${queries} queries, ${nx} NXDOMAIN (${Math.round(nxShare * 100)}%), ${uniq} unique names - one source churning mostly-unique failing lookups: DGA beacon or failed-resolution scan (T1568.002)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.queries - a.queries);
+  return findings.slice(0, limit);
+}
+
+export function renderDga(f: DgaFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`per-src DNS noise (DGA-shaped): ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.src_ip}  ${x.queries} queries, ${x.nxDomains} NXDOMAIN`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+// ---------- HTTP auth brute / spray ----------
+
+export interface AuthBruteFinding {
+  src: string;
+  host: string;
+  failures: number;
+  successes: number;
+  total: number;
+  share: number;
+  score: number;
+  detail: string;
+}
+
+/** HTTP auth brute/spraying (T1110): one source getting mostly 401/403 from one server - password spraying and credential-stuffing look like failure floods with few or no successes; real users fail occasionally and succeed. */
+export function huntAuthBrute(db: DatabaseSync, datasetId: number, opts: { limit?: number; minFailures?: number; minShare?: number } = {}): AuthBruteFinding[] {
+  const limit = opts.limit ?? 25;
+  const minFailures = opts.minFailures ?? 15;
+  const minShare = opts.minShare ?? 0.5;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_host, COUNT(*) AS total,
+              SUM(CASE WHEN status IN (401, 403) THEN 1 ELSE 0 END) AS failures,
+              SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END) AS successes
+       FROM events
+       WHERE dataset_id = ? AND uri IS NOT NULL AND src_ip IS NOT NULL AND dst_host IS NOT NULL
+       GROUP BY src_ip, dst_host`,
+    )
+    .all(datasetId) as Row[];
+  const findings: AuthBruteFinding[] = [];
+  for (const r of rows) {
+    const total = Number(r.total);
+    const failures = Number(r.failures);
+    if (failures < minFailures) continue;
+    const successes = Number(r.successes);
+    const share = failures / total;
+    if (share < minShare) continue;
+    const score = Math.min(90, 45 + (failures >= 50 ? 15 : 0) + (successes === 0 ? 15 : 0) + (share >= 0.9 ? 10 : 0));
+    findings.push({
+      src: String(r.src_ip),
+      host: String(r.dst_host),
+      failures,
+      successes,
+      total,
+      share,
+      score,
+      detail: `${failures} auth failures (401/403) of ${total} requests vs ${successes} success${successes === 1 ? '' : 'es'} - failure-flood against one server: brute force or credential stuffing (T1110)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.failures - a.failures);
+  return findings.slice(0, limit);
+}
+
+export function renderAuthBrute(f: AuthBruteFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`HTTP auth brute/spray: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.src} -> ${x.host}  ${x.failures} failures`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}

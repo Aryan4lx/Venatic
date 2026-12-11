@@ -155,7 +155,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, ML outliers - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, ML outliers - and ranks everything into one triage queue.">?</span>
     </div>
     <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
   </section>
@@ -784,6 +784,22 @@ function renderRareUri(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.uri)}${r.sensitive ? ' <b>[sensitive path]</b>' : ''}</td><td class="num">${r.reqs}</td><td>${esc(r.sampleSrc)}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.sampleSrc)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderDga(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Per-src DNS noise, DGA-shaped (${rows.length})`, `
+    <p class="hint">one source asking mostly unique names that mostly fail to resolve: the DGA beacon tell (T1568.002), also failed-resolution scanning or misconfigured churn. Legit resolvers repeat names; DGA never does.</p>
+    <table><tr><th>score</th><th>source</th><th class="num">queries</th><th class="num">NXDOMAIN</th><th class="num">unique</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td class="num">${r.queries}</td><td class="num">${r.nxDomains}</td><td class="num">${r.uniqueQnames}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderAuthBrute(rows) {
+  if (!rows.length) return '';
+  return huntSection(`HTTP auth brute/spray (${rows.length})`, `
+    <p class="hint">one source getting mostly 401/403 from one server: password spraying and credential stuffing look like failure floods with few or no successes (T1110). Real users fail occasionally and succeed.</p>
+    <table><tr><th>score</th><th>source</th><th>server</th><th class="num">failures</th><th class="num">successes</th><th class="num">reqs</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src)}</b></td><td>${esc(r.host)}</td><td class="num">${r.failures}</td><td class="num">${r.successes}</td><td class="num">${r.total}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src)}">events</button></td></tr>`).join('')}</table>`);
+}
+
 async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
@@ -793,7 +809,7 @@ async function runAll() {
   queue.datasetLabel = label;
   setBusy($('runAll'), true);
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
@@ -828,6 +844,8 @@ async function runAll() {
       ${any(15, (r) => renderPcr(r.findings))}
 ${any(16, (r) => renderIngress(r.findings))}
 ${any(17, (r) => renderRareUri(r.findings))}
+${any(18, (r) => renderDga(r.findings))}
+${any(19, (r) => renderAuthBrute(r.findings))}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3]?.findings ?? []);
