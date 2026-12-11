@@ -588,7 +588,7 @@ export function renderDnsTunnel(f: DnsFinding[], o: HuntOpts): void {
 // ---------- web anomalies ----------
 
 export interface WebFinding {
-  kind: '404-burst' | 'suspicious-ua' | 'exploit-pattern';
+  kind: '404-burst' | 'suspicious-ua' | 'exploit-pattern' | 'download-uri' | 'rare-ua';
   src_ip: string;
   dst_ip: string | null;
   conns: number;
@@ -599,6 +599,7 @@ export interface WebFinding {
 
 const TOOL_UA_RE = /(curl|wget|python|go-http-client|java\/|libwww|okhttp|scrapy|masscan|nmap|nikto|dirbuster|gobuster|sqlmap|wfuzz|ffuf|nessus|zgrab|fuzzer)/i;
 const BROWSER_UA_RE = /(mozilla|chrome|safari|firefox|edge|opera|msie)/i;
+const DOWNLOAD_EXTS = new Set(['.exe', '.msi', '.dll', '.ps1', '.bat', '.vbs', '.js', '.jar', '.hta', '.scr', '.com', '.apk', '.zip', '.rar', '.7z', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.iso', '.img', '.dmg', '.pkg', '.deb', '.rpm', '.msix', '.appx']);
 const EXPLOIT_PATTERNS: { tag: string; re: RegExp }[] = [
   { tag: 'path-traversal', re: /\.\.[\\/]|%2e%2e/i },
   { tag: 'sensitive-file', re: /etc\/passwd|proc\/self|win\.ini|boot\.ini/i },
@@ -629,7 +630,7 @@ function httpGroups(db: DatabaseSync, datasetId: number): HttpGroup[] {
   return rows.map((r) => ({ src: r.src_ip, dst: r.dst_ip, uri: r.uri, status: r.status === null ? null : Number(r.status), ua: r.user_agent, n: Number(r.n) }));
 }
 
-/** HTTP-layer abuse: path scanning (404 bursts), tooling user-agents, exploit patterns in URIs. */
+/** HTTP-layer abuse and transfer signals: path scanning (404 bursts), tooling and rare user-agents, exploit patterns and executable/archive downloads in URIs. */
 export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: number; min404?: number } = {}): WebFinding[] {
   const limit = opts.limit ?? 25;
   const min404 = opts.min404 ?? 20;
@@ -641,6 +642,9 @@ export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: num
   const notFound = new Map<string, { conns: number; uris: Set<string> }>();
   const uas = new Map<string, { src: string; ua: string | null; conns: number; uris: Set<string> }>();
   const exploits = new Map<string, { src: string; dst: string | null; tag: string; conns: number; uris: Set<string> }>();
+  const downloads = new Map<string, { src: string; dst: string | null; conns: number; uris: Set<string>; exts: Set<string>; best: number }>();
+  const uaStats = new Map<string, { total: number; srcs: Map<string, { n: number; uris: Set<string> }> }>();
+  const browserSrcs = new Set<string>();
   for (const g of groups) {
     if (g.status === 404) {
       const st = notFound.get(g.src) ?? { conns: 0, uris: new Set<string>() };
@@ -665,6 +669,30 @@ export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: num
       st.conns += g.n;
       st.uris.add(g.uri);
       exploits.set(key, st);
+    }
+    // executable/archive transfer (T1105-style ingress): score by path depth (root-level = classic payload drop) and agent
+    const dlPath = g.uri.split(/[?#]/)[0];
+    const dlSegs = dlPath.split('/').filter((s) => s.length > 0);
+    const dlExt = dlSegs.length ? (/\.[a-z0-9]+$/i.exec(dlSegs[dlSegs.length - 1])?.[0] ?? '').toLowerCase() : '';
+    if (dlExt && DOWNLOAD_EXTS.has(dlExt) && (g.status === null || (g.status >= 200 && g.status < 300))) {
+      const score = Math.min(90, 60 + (dlSegs.length <= 1 ? 20 : 0) + (uaFlag ? 10 : 0));
+      const key = `${g.src}|${g.dst ?? ''}`;
+      const st = downloads.get(key) ?? { src: g.src, dst: g.dst, conns: 0, uris: new Set<string>(), exts: new Set<string>(), best: 0 };
+      st.conns += g.n;
+      st.uris.add(g.uri);
+      st.exts.add(dlExt);
+      st.best = Math.max(st.best, score);
+      downloads.set(key, st);
+    }
+    if (g.ua !== null && g.ua !== '') {
+      const st = uaStats.get(g.ua) ?? { total: 0, srcs: new Map<string, { n: number; uris: Set<string> }> };
+      st.total += g.n;
+      const one = st.srcs.get(g.src) ?? { n: 0, uris: new Set<string>() };
+      one.n += g.n;
+      one.uris.add(g.uri);
+      st.srcs.set(g.src, one);
+      uaStats.set(g.ua, st);
+      if (BROWSER_UA_RE.test(g.ua)) browserSrcs.add(g.src);
     }
   }
 
@@ -700,6 +728,33 @@ export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: num
       score: 90,
       samples: [...st.uris].slice(0, 3),
       detail: `uri matches ${st.tag} pattern`,
+    });
+  }
+  for (const st of downloads.values()) {
+    findings.push({
+      kind: 'download-uri',
+      src_ip: st.src,
+      dst_ip: st.dst,
+      conns: st.conns,
+      score: st.best,
+      samples: [...st.uris].slice(0, 3),
+      detail: `${st.conns} executable/archive download${st.conns === 1 ? '' : 's'} (${[...st.exts].sort().join(', ')})`,
+    });
+  }
+  for (const [ua, st] of uaStats) {
+    if (st.srcs.size !== 1 || st.total < 2) continue; // one-offs are noise; shared agents are baseline
+    if (TOOL_UA_RE.test(ua) || BROWSER_UA_RE.test(ua)) continue; // tooling is suspicious-ua's beat
+    const [src, one] = [...st.srcs.entries()][0];
+    const contrast = [...browserSrcs].filter((s) => s !== src).length;
+    if (contrast < 3) continue;
+    findings.push({
+      kind: 'rare-ua',
+      src_ip: src,
+      dst_ip: null,
+      conns: one.n,
+      score: 45,
+      samples: [...one.uris].slice(0, 3),
+      detail: `user-agent '${ua}' seen only from this host (${st.total} reqs) - ${contrast} other hosts use standard browsers`,
     });
   }
 

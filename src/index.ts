@@ -45,6 +45,7 @@ import {
   formatBytes,
 } from './hunts.js';
 import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset, requireTenant } from './ingest.js';
+import { ingestPcapDataset } from './pcap.js';
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
@@ -70,6 +71,7 @@ interface CommonOpts {
 interface ImportOpts extends CommonOpts {
   label?: string;
   replace?: boolean;
+  zeek?: string;
 }
 
 interface DiffOpts extends CommonOpts {
@@ -198,6 +200,18 @@ async function importZeek(target: string, o: ImportOpts): Promise<void> {
   const db = openDb(resolveDbPath(o.db));
   try {
     const r = await ingestZeekDataset(db, { target, tenant, label: o.label, replace: o.replace });
+    for (const line of r.summary) console.log(line);
+  } finally {
+    db.close();
+  }
+}
+
+async function importPcap(file: string, o: ImportOpts): Promise<void> {
+  const tenant = requireTenant(o.tenant);
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    console.log(`running zeek over ${file}...`);
+    const r = await ingestPcapDataset(db, { target: file, tenant, label: o.label, replace: o.replace, zeek: o.zeek });
     for (const line of r.summary) console.log(line);
   } finally {
     db.close();
@@ -675,6 +689,17 @@ program
   .option('--replace', 'overwrite an existing dataset with the same label', false)
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((target: string, o: ImportOpts) => importZeek(target, o));
+
+program
+  .command('import-pcap')
+  .description('import a packet capture (.pcap/.pcapng) by running Zeek over it first (needs zeek on PATH, $ZEEK, or --zeek)')
+  .argument('<file>', 'pcap or pcapng file')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'dataset label (default: file name without extension)')
+  .option('--replace', 'overwrite an existing dataset with the same label', false)
+  .option('--zeek <cmd>', 'zeek command to run (default: $ZEEK or zeek on PATH; on Windows point this at a runnable zeek wrapper)')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: ImportOpts) => importPcap(file, o));
 
 program
   .command('hunt')

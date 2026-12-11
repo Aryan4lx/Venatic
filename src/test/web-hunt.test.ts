@@ -139,3 +139,117 @@ test('datasets without http events come back empty', () => {
     assert.deepEqual(huntWeb(db, ds), []);
   });
 });
+
+// ---------- download-uri ----------
+
+test('download-uri: root-level archive with tooling UA scores 90', () => {
+  withTempDb((db, ds) => {
+    httpEvent(db, ds, '10.0.0.5', '/payload.zip', 200, 'curl/8.0.1', '198.51.100.10');
+    const d = huntWeb(db, ds).find((f) => f.kind === 'download-uri');
+    assert.ok(d, 'root-level zip should be flagged');
+    assert.equal(d.src_ip, '10.0.0.5');
+    assert.equal(d.dst_ip, '198.51.100.10');
+    assert.equal(d.score, 90);
+    assert.equal(d.conns, 1);
+    assert.ok(d.samples.includes('/payload.zip'));
+    assert.ok(d.detail.includes('zip'));
+  });
+});
+
+test('download-uri: path depth and UA drive the score tier', () => {
+  withTempDb((db, ds) => {
+    const browser = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    httpEvent(db, ds, '10.0.0.5', '/pub/software/tools/collector.msi', 200, browser); // deep + browser -> 60
+    httpEvent(db, ds, '10.0.0.6', '/update.exe', 200, browser); // root + browser -> 80
+    const r = huntWeb(db, ds).filter((f) => f.kind === 'download-uri');
+    assert.equal(r.length, 2);
+    assert.equal(r.find((f) => f.src_ip === '10.0.0.5')?.score, 60);
+    assert.equal(r.find((f) => f.src_ip === '10.0.0.6')?.score, 80);
+  });
+});
+
+test('download-uri: query strings and case do not hide the extension; non-payload files and 404s are not flagged', () => {
+  withTempDb((db, ds) => {
+    const browser = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    httpEvent(db, ds, '10.0.0.5', '/dl/Tool.ZIP?v=2&mirror=eu', 200, browser);
+    httpEvent(db, ds, '10.0.0.5', '/downloads/page.html', 200, browser);
+    httpEvent(db, ds, '10.0.0.5', '/api/data.json', 200, browser);
+    httpEvent(db, ds, '10.0.0.5', '/search.php', 200, browser);
+    httpEvent(db, ds, '10.0.0.5', '/missing.exe', 404, browser);
+    const d = huntWeb(db, ds).filter((f) => f.kind === 'download-uri');
+    assert.equal(d.length, 1);
+    assert.ok(d[0].samples.includes('/dl/Tool.ZIP?v=2&mirror=eu'));
+  });
+});
+
+test('download-uri: same src/dst aggregates into one finding with the best score', () => {
+  withTempDb((db, ds) => {
+    httpEvent(db, ds, '10.0.0.5', '/a/payload.rar', 200, 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0');
+    httpEvent(db, ds, '10.0.0.5', '/stage2.exe', 200, null); // null UA + root -> 90 when real UAs exist elsewhere
+    httpEvent(db, ds, '10.0.0.6', '/page', 200, 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0');
+    const d = huntWeb(db, ds).find((f) => f.kind === 'download-uri');
+    assert.ok(d);
+    assert.equal(d.conns, 2);
+    assert.equal(d.samples.length, 2);
+    assert.equal(d.score, 90); // max of 60 and 90
+    assert.ok(d.detail.includes('exe') && d.detail.includes('rar'));
+  });
+});
+
+// ---------- rare-ua ----------
+
+test('rare-ua: unique non-browser agent flagged when 3+ hosts use standard browsers', () => {
+  withTempDb((db, ds) => {
+    const browser = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    httpEvent(db, ds, '10.0.0.5', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.6', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.7', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.9', '/p', 200, 'InternalUpdater/1.2');
+    httpEvent(db, ds, '10.0.0.9', '/q', 200, 'InternalUpdater/1.2');
+    const r = huntWeb(db, ds).filter((f) => f.kind === 'rare-ua');
+    assert.equal(r.length, 1);
+    assert.equal(r[0].src_ip, '10.0.0.9');
+    assert.equal(r[0].conns, 2);
+    assert.equal(r[0].score, 45);
+    assert.ok(r[0].detail.includes('InternalUpdater/1.2'));
+  });
+});
+
+test('rare-ua: one-off agents, thin contrast, shared agents and tooling are not flagged', () => {
+  withTempDb((db, ds) => {
+    const browser = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    // n=1 rare agent -> noise
+    httpEvent(db, ds, '10.0.0.5', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.6', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.7', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.9', '/p', 200, 'OneOffAgent/0.1');
+    // tooling from a single host belongs to suspicious-ua, not rare-ua
+    httpEvent(db, ds, '10.0.0.9', '/p2', 200, 'curl/8.0.1');
+    const r = huntWeb(db, ds);
+    assert.ok(!r.some((f) => f.kind === 'rare-ua'));
+    assert.ok(r.some((f) => f.kind === 'suspicious-ua' && f.src_ip === '10.0.0.9'));
+  });
+});
+
+test('rare-ua: needs 3+ browser hosts for contrast', () => {
+  withTempDb((db, ds) => {
+    const browser = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    httpEvent(db, ds, '10.0.0.5', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.6', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.9', '/p', 200, 'InternalUpdater/1.2');
+    httpEvent(db, ds, '10.0.0.9', '/q', 200, 'InternalUpdater/1.2');
+    assert.ok(!huntWeb(db, ds).some((f) => f.kind === 'rare-ua'));
+  });
+});
+
+test('rare-ua: all-browser dataset stays clean', () => {
+  withTempDb((db, ds) => {
+    const browser = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    const edge = 'Mozilla/5.0 (Windows NT 10.0) Edge/120.0';
+    httpEvent(db, ds, '10.0.0.5', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.6', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.7', '/p', 200, browser);
+    httpEvent(db, ds, '10.0.0.8', '/p', 200, edge);
+    assert.ok(!huntWeb(db, ds).some((f) => f.kind === 'rare-ua'));
+  });
+});
