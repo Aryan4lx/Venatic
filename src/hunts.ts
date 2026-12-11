@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Row } from './store.js';
 import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures } from './ml.js';
 import { hostRoles } from './netmap.js';
+import { isPrivateV4 } from './ranges.js';
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR;
 export const c = (color: 'green' | 'red' | 'yellow' | 'gray' | 'cyan', s: string): string => (useColor ? styleText(color, s) : s);
@@ -225,6 +226,71 @@ export function renderVolume(f: VolumeFinding[], o: HuntOpts): void {
     const flag = x.medianRatio >= 10 ? c('red', '!!') : x.medianRatio >= 3 ? c('yellow', '! ') : '  ';
     const ratio = x.medianRatio === Infinity ? 'infinity x median' : `${x.medianRatio.toFixed(1)}x median`;
     console.log(`${flag} ${x.ip.padEnd(18)} ${formatBytes(x.bytes).padStart(12)}  ${c('gray', `${x.conns} conns, ${ratio}`)}`);
+  }
+}
+
+// ---------- exfil by direction (T1041/T1048) ----------
+
+export interface ExfilFinding {
+  src_ip: string;
+  dst_ip: string;
+  sent: number;
+  recv: number;
+  conns: number;
+  ratio: number;
+  score: number;
+  detail: string;
+}
+
+/** Exfil by direction (T1041/T1048): an internal host pushing far more up to an external dst than it gets back - legit traffic is download-dominated. */
+export function huntExfil(db: DatabaseSync, datasetId: number, opts: { limit?: number; minSent?: number; minRatio?: number; minConns?: number } = {}): ExfilFinding[] {
+  const limit = opts.limit ?? 25;
+  const minSent = opts.minSent ?? 5_000_000;
+  const minRatio = opts.minRatio ?? 5;
+  const minConns = opts.minConns ?? 3;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, COUNT(*) AS conns, SUM(COALESCE(bytes_sent, 0)) AS sent, SUM(COALESCE(bytes_recv, 0)) AS recv
+       FROM events
+       WHERE dataset_id = ? AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND (bytes_sent IS NOT NULL OR bytes_recv IS NOT NULL)
+       GROUP BY src_ip, dst_ip`,
+    )
+    .all(datasetId) as Row[];
+  const findings: ExfilFinding[] = [];
+  for (const r of rows) {
+    const src = String(r.src_ip);
+    const dst = String(r.dst_ip);
+    if (!isPrivateV4(src) || isPrivateV4(dst)) continue; // internal -> external only
+    const conns = Number(r.conns);
+    const sent = Number(r.sent);
+    const recv = Number(r.recv);
+    if (conns < minConns || sent < minSent) continue;
+    const ratio = recv > 0 ? sent / recv : Infinity;
+    if (ratio < minRatio) continue;
+    const score = Math.min(90, 60 + (sent >= 50_000_000 ? 10 : 0) + (ratio >= 20 ? 10 : 0) + (recv === 0 ? 10 : 0));
+    findings.push({
+      src_ip: src,
+      dst_ip: dst,
+      sent,
+      recv,
+      conns,
+      ratio: recv > 0 ? Math.round(ratio * 10) / 10 : Infinity,
+      score,
+      detail: `sent ${(sent / 1_000_000).toFixed(1)} MB to external host receiving ${(recv / 1_000_000).toFixed(1)} MB back (${recv > 0 ? `${ratio.toFixed(1)}:1` : 'one-way'}) across ${conns} conns - upload-dominant outbound flow (T1041)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.sent - a.sent);
+  return findings.slice(0, limit);
+}
+
+export function renderExfil(findings: ExfilFinding[], o: { json?: boolean }): void {
+  if (o.json) return void console.log(JSON.stringify(findings, null, 2));
+  if (!findings.length) return void console.log('no exfil-direction candidates');
+  console.log(`exfil-direction candidates: ${findings.length}\n`);
+  for (const f of findings) {
+    const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
+    console.log(`${sev}  ${f.src_ip.padEnd(16)} -> ${f.dst_ip.padEnd(16)} ${String(f.conns).padStart(5)} conns`);
+    console.log(`    ${c('gray', f.detail)}`);
   }
 }
 

@@ -15,7 +15,7 @@ import {
   iterAdded, iterRemoved, iterChanged,
   type Dataset,
 } from '../store.js';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntWeb } from '../hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb } from '../hunts.js';
 import { huntPolicy, inferProxies } from '../policy.js';
 import { huntGaps } from '../gaps.js';
 import { isInternalIp, tenantProfile, type HostProfile } from '../profile.js';
@@ -157,12 +157,10 @@ async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true
   const opts = { target: path, tenant: b.tenant, label: b.label, replace: b.replace };
   const r = await (async () => {
     try {
-      const res = b.kind === 'zeek' ? await ingestZeekDataset(db, opts)
-        : b.kind === 'siem' ? await ingestSiemDataset(db, opts)
-        : b.kind === 'dns-csv' ? await ingestCsvDataset(db, opts)
-        : null;
-      if (!res) throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv)`);
-      return res;
+      if (b.kind === 'zeek') return ingestZeekDataset(db, opts);
+      if (b.kind === 'siem') return ingestSiemDataset(db, opts);
+      if (b.kind === 'dns-csv') return ingestCsvDataset(db, opts);
+      throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv)`);
     } catch (err) {
       // a failed staged import has nowhere else to go - drop its staging copy too
       if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
@@ -229,7 +227,7 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
   };
 }
 
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ensemble'] as const;
+const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ensemble'] as const;
 
 function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
@@ -281,6 +279,9 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
       break;
     case 'transfer':
       findings = huntTransfer(db, ds.id, { limit: num('limit') });
+      break;
+    case 'exfil':
+      findings = huntExfil(db, ds.id, { limit: num('limit') });
       break;
     case 'web':
       findings = huntWeb(db, ds.id, { min404: num('min-404'), limit: num('limit') });
@@ -492,8 +493,8 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           // filters are boolean-selected constant fragments; values bind via ? placeholders
           const sql =
             'SELECT * FROM events WHERE dataset_id = ?' +
-            (src !== null ? ' AND src_ip = ?' : '') +
-            (dst !== null ? ' AND dst_ip = ?' : '') +
+            (src === null ? '' : ' AND src_ip = ?') +
+            (dst === null ? '' : ' AND dst_ip = ?') +
             ' ORDER BY ts DESC LIMIT ?';
           const params: (string | number)[] = [ds.id];
           if (src !== null) params.push(src);
@@ -522,7 +523,9 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
     db.close();
   };
   if (o.open !== false) {
-    const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+    let cmd = `xdg-open "${url}"`;
+    if (process.platform === 'win32') cmd = `start "" "${url}"`;
+    else if (process.platform === 'darwin') cmd = `open "${url}"`;
     exec(cmd, () => {});
   }
   return { port, close, url };
