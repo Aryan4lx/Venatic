@@ -1,7 +1,7 @@
 // Ensemble hunt: run every detector, merge into one ranked triage queue.
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr } from './hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri } from './hunts.js';
 import { huntPolicy } from './policy.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -81,6 +81,12 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const p of huntPcr(db, datasetId, { limit: 10 })) {
     rows.push({ hunt: 'pcr', subject: p.host, score: p.score, detail: p.detail });
+  }
+  for (const p of huntIngress(db, datasetId, { limit: 10 })) {
+    rows.push({ hunt: 'ingress', subject: p.src_ip, score: p.score, detail: p.detail });
+  }
+  for (const p of huntRareUri(db, datasetId, { limit: 10 })) {
+    rows.push({ hunt: 'rare-uri', subject: p.uri, score: p.score, detail: p.detail });
   }
   for (const f of tenantRanges(db, tenant).findings.slice(0, 15)) {
     rows.push({ hunt: 'coverage', subject: f.range, score: f.score, detail: `${f.kind}: ${f.detail}` });

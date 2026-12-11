@@ -155,7 +155,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, ML outliers - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, ML outliers - and ranks everything into one triage queue.">?</span>
     </div>
     <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
   </section>
@@ -768,6 +768,22 @@ function renderPcr(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.form)}</td><td><b>${esc(r.host)}</b></td><td class="num">${r.pcr >= 0 ? '+' : ''}${r.pcr.toFixed(2)}</td><td class="num">${fmtBytes(r.sent)}</td><td class="num">${fmtBytes(r.recv)}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.host)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderIngress(rows) {
+  if (!rows.length) return '';
+  return huntSection(`External remote-services ingress (${rows.length})`, `
+    <p class="hint">outside sources reaching internal SSH/RDP/WinRM/VNC ports: exposed remote access from the internet is the classic way in, and new client names or odd hours are stolen-credential tells (T1133). Check whether these sources are known VPN/scanner assets before escalating.</p>
+    <table><tr><th>score</th><th>source</th><th class="num">hosts</th><th class="num">sessions</th><th>ports</th><th class="num">traffic</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td class="num">${r.dsts}</td><td class="num">${r.conns}</td><td>${esc(r.ports.join('/'))}</td><td class="num">${fmtBytes(r.bytes)}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderRareUri(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Rare URIs (${rows.length})`, `
+    <p class="hint">URIs requested at most a couple of times across the whole dataset from one source: one-off probes, forgotten admin endpoints, or data drops (T1190). Exploit-pattern URIs are matched separately in the web hunt; static assets are excluded here.</p>
+    <table><tr><th>score</th><th>uri</th><th class="num">reqs</th><th>source</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.uri)}${r.sensitive ? ' <b>[sensitive path]</b>' : ''}</td><td class="num">${r.reqs}</td><td>${esc(r.sampleSrc)}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.sampleSrc)}">events</button></td></tr>`).join('')}</table>`);
+}
+
 async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
@@ -777,7 +793,7 @@ async function runAll() {
   queue.datasetLabel = label;
   setBusy($('runAll'), true);
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
@@ -810,6 +826,8 @@ async function runAll() {
       ${any(13, (r) => renderDdnsC2(r.findings))}
       ${any(14, (r) => renderResponseOutlier(r.findings))}
       ${any(15, (r) => renderPcr(r.findings))}
+${any(16, (r) => renderIngress(r.findings))}
+${any(17, (r) => renderRareUri(r.findings))}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3]?.findings ?? []);

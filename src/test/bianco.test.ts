@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { huntDdnsC2, huntResponseOutlier, huntPcr } from '../hunts.js';
+import { huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri } from '../hunts.js';
 import { openDb, createDataset } from '../store.js';
 
 // Bianco ThreatHunting Project adoptions: #7 dynamic-DNS C2, #12 response-size
@@ -44,6 +44,74 @@ const dnsQuery = (db: DatabaseSync, ds: number, row: { ts: number; src: string; 
 
 const httpGet = (db: DatabaseSync, ds: number, row: { ts: number; src: string; host: string; uri: string; status: number; recv: number }) =>
   insertEvent(db, ds, { ts: row.ts, src_ip: row.src, dst_ip: '10.0.1.20', dst_port: 80, proto: 'tcp', dst_host: row.host, method: 'GET', uri: row.uri, status: row.status, bytes_recv: row.recv, bytes_sent: 500 });
+
+// ---------- A4: #21 external remote-services ingress (conn-level) ----------
+
+const conn = (db: DatabaseSync, ds: number, row: { ts: number; src: string; dst: string; port: number; sent?: number; recv?: number }) =>
+  insertEvent(db, ds, { ts: row.ts, src_ip: row.src, dst_ip: row.dst, dst_port: row.port, proto: 'tcp', bytes_sent: row.sent ?? 1000, bytes_recv: row.recv ?? 5000 });
+
+test('ingress: external src reaching internal remote-management ports is flagged', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 3; i++) conn(db, ds, { ts: 1000 + i, src: '203.0.113.50', dst: '10.0.1.20', port: 3389 });
+    for (let i = 0; i < 2; i++) conn(db, ds, { ts: 2000 + i, src: '203.0.113.50', dst: '10.0.1.21', port: 22 });
+    conn(db, ds, { ts: 1500, src: '10.0.0.5', dst: '10.0.1.20', port: 3389 }); // internal lateral, not ingress
+    const r = huntIngress(db, ds);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].src_ip, '203.0.113.50');
+    assert.equal(r[0].dsts, 2);
+    assert.equal(r[0].conns, 5);
+    assert.deepEqual(r[0].ports, [22, 3389]);
+    assert.ok(r[0].score >= 50);
+    assert.ok(r[0].detail.includes('T1133'));
+  });
+});
+
+test('ingress: internal and outbound traffic never fires', () => {
+  withTempDb((db, ds) => {
+    conn(db, ds, { ts: 1000, src: '10.0.0.5', dst: '198.51.100.9', port: 3389 }); // internal -> external
+    conn(db, ds, { ts: 1001, src: '10.0.0.5', dst: '10.0.1.20', port: 22 }); // internal -> internal
+    assert.equal(huntIngress(db, ds).length, 0);
+  });
+});
+
+test('ingress: ordinary external web traffic is ignored', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 4; i++) conn(db, ds, { ts: 1000 + i, src: '203.0.113.51', dst: '10.0.1.20', port: i % 2 ? 443 : 80 });
+    assert.equal(huntIngress(db, ds).length, 0);
+  });
+});
+
+// ---------- A5: #10 rare-URI stack counting ----------
+
+test('rare-uri: one-off sensitive URI is flagged, static assets are not', () => {
+  withTempDb((db, ds) => {
+    httpGet(db, ds, { ts: 1000, src: '10.0.0.5', host: 'intranet.example', uri: '/admin/backup.zip', status: 200, recv: 3000 });
+    httpGet(db, ds, { ts: 1001, src: '10.0.0.5', host: 'intranet.example', uri: '/assets/app.9f2c1.js', status: 200, recv: 800 });
+    for (let i = 0; i < 15; i++) httpGet(db, ds, { ts: 2000 + i, src: `10.0.0.${i % 5}`, host: 'intranet.example', uri: '/app/report.php', status: 200, recv: 2500 });
+    const r = huntRareUri(db, ds);
+    assert.equal(r.length, 1);
+    assert.equal(r[0].uri, '/admin/backup.zip');
+    assert.equal(r[0].sensitive, true);
+    assert.ok(r[0].detail.includes('T1190'));
+  });
+});
+
+test('rare-uri: frequently requested URIs and multi-source URIs stay quiet', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 20; i++) httpGet(db, ds, { ts: 1000 + i, src: `10.0.0.${i % 4}`, host: 'intranet.example', uri: '/app/list.php', status: 200, recv: 2500 });
+    httpGet(db, ds, { ts: 2000, src: '10.0.0.5', host: 'intranet.example', uri: '/about', status: 200, recv: 1200 });
+    httpGet(db, ds, { ts: 2001, src: '10.0.0.6', host: 'intranet.example', uri: '/about', status: 200, recv: 1200 });
+    assert.equal(huntRareUri(db, ds).length, 0);
+  });
+});
+
+test('rare-uri: rareMax option widens the net', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 3; i++) httpGet(db, ds, { ts: 1000 + i, src: '10.0.0.5', host: 'intranet.example', uri: '/debug/trace.php', status: 200, recv: 900 });
+    assert.equal(huntRareUri(db, ds).length, 0);
+    assert.equal(huntRareUri(db, ds, { rareMax: 5 }).length, 1);
+  });
+});
 
 // ---------- #7 dynamic-DNS C2 ----------
 

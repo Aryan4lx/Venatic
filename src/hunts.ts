@@ -1364,3 +1364,130 @@ export function renderPcr(f: PcrFinding[], o: HuntOpts): void {
     console.log(`     ${c('gray', x.detail)}`);
   }
 }
+
+// ---------- external remote-services ingress ----------
+
+const REMOTE_PORTS: ReadonlySet<number> = new Set([22, 3389, 5985, 5986, 5900]);
+
+export interface IngressFinding {
+  src_ip: string;
+  dsts: number;
+  conns: number;
+  ports: number[];
+  bytes: number;
+  firstSeenMs: number | null;
+  score: number;
+  detail: string;
+}
+
+/** External remote-services ingress (T1133): outside sources reaching internal SSH/RDP/WinRM/VNC - exposed remote access is the classic way in (Bianco #21, conn-level variant). */
+export function huntIngress(db: DatabaseSync, datasetId: number, opts: { limit?: number } = {}): IngressFinding[] {
+  const limit = opts.limit ?? 25;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, dst_port, COUNT(*) AS conns, SUM(COALESCE(bytes_sent,0)+COALESCE(bytes_recv,0)) AS bytes, MIN(ts) AS first
+       FROM events
+       WHERE dataset_id = ? AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND dst_port IS NOT NULL
+       GROUP BY src_ip, dst_ip, dst_port`,
+    )
+    .all(datasetId) as Row[];
+  const acc = new Map<string, { dsts: Set<string>; conns: number; ports: Set<number>; bytes: number; first: number | null }>();
+  for (const e of rows) {
+    const port = Number(e.dst_port);
+    if (!REMOTE_PORTS.has(port)) continue;
+    if (isPrivateV4(String(e.src_ip)) || !isPrivateV4(String(e.dst_ip))) continue; // external -> internal only
+    const st = acc.get(String(e.src_ip)) ?? { dsts: new Set<string>(), conns: 0, ports: new Set<number>(), bytes: 0, first: null as number | null };
+    st.dsts.add(String(e.dst_ip));
+    st.ports.add(port);
+    st.conns += Number(e.conns);
+    st.bytes += Number(e.bytes);
+    if (e.first !== null && (st.first === null || Number(e.first) < st.first)) st.first = Number(e.first);
+    acc.set(String(e.src_ip), st);
+  }
+  const findings: IngressFinding[] = [];
+  for (const [src, st] of acc) {
+    const ports = [...st.ports].sort((a, b) => a - b);
+    const score = Math.min(95, 45 + Math.min(25, 10 * (st.dsts.size - 1)) + (st.ports.has(3389) ? 15 : 5) + (st.conns >= 10 ? 10 : 0));
+    findings.push({
+      src_ip: src,
+      dsts: st.dsts.size,
+      conns: st.conns,
+      ports,
+      bytes: st.bytes,
+      firstSeenMs: st.first,
+      score,
+      detail: `${st.dsts.size} internal host(s) on remote-service port(s) ${ports.join('/')} across ${st.conns} session(s) - exposed remote access from outside (T1133)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.conns - a.conns);
+  return findings.slice(0, limit);
+}
+
+export function renderIngress(f: IngressFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`external remote-services ingress: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.src_ip}  ${x.dsts} host(s), ${x.conns} session(s)`);
+    console.log(`     ports ${x.ports.join('/')} - first seen ${x.firstSeenMs === null ? 'unknown' : new Date(x.firstSeenMs).toISOString()}`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+// ---------- rare URIs (stack counting) ----------
+
+const STATIC_URI_RE = /\.(js|css|png|jpe?g|gif|ico|svg|woff2?|ttf|map)(\?|$)/i;
+const SENSITIVE_URI_RE = /admin|config|backup|\.env|\.sql|\.bak|phpmyadmin|xmlrpc|setup|install|actuator|debug|credentials|token|secret|shadow|passwd|id_rsa/i;
+
+export interface RareUriFinding {
+  uri: string;
+  srcs: number;
+  reqs: number;
+  sampleSrc: string;
+  sensitive: boolean;
+  score: number;
+  detail: string;
+}
+
+/** Rare-URI stack counting (T1190-adjacent): URIs requested at most rareMax times dataset-wide from a single source - one-off probes, forgotten admin endpoints, data drops (Bianco #10). Static assets excluded; exploit-pattern URIs are huntWeb's job. */
+export function huntRareUri(db: DatabaseSync, datasetId: number, opts: { limit?: number; rareMax?: number } = {}): RareUriFinding[] {
+  const limit = opts.limit ?? 25;
+  const rareMax = opts.rareMax ?? 2;
+  const groups = httpGroups(db, datasetId);
+  const acc = new Map<string, { srcs: Set<string>; reqs: number }>();
+  for (const g of groups) {
+    if (STATIC_URI_RE.test(g.uri.split(/[?#]/)[0])) continue;
+    const st = acc.get(g.uri) ?? { srcs: new Set<string>(), reqs: 0 };
+    st.srcs.add(g.src);
+    st.reqs += g.n;
+    acc.set(g.uri, st);
+  }
+  const findings: RareUriFinding[] = [];
+  for (const [uri, st] of acc) {
+    if (st.reqs > rareMax || st.srcs.size > 1) continue;
+    const sensitive = SENSITIVE_URI_RE.test(uri);
+    const score = Math.min(80, 40 + (st.reqs === 1 ? 10 : 0) + (sensitive ? 15 : 0) + (/[?#]/.test(uri) ? 5 : 0));
+    findings.push({
+      uri,
+      srcs: st.srcs.size,
+      reqs: st.reqs,
+      sampleSrc: [...st.srcs][0],
+      sensitive,
+      score,
+      detail: `requested ${st.reqs} time(s) dataset-wide from ${st.srcs.size} source(s) - rare endpoint: one-off probe, forgotten admin path, or data drop (T1190)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || a.reqs - b.reqs);
+  return findings.slice(0, limit);
+}
+
+export function renderRareUri(f: RareUriFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`rare URIs: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.uri}${x.sensitive ? c('yellow', '  [sensitive path]') : ''}`);
+    console.log(`     ${x.reqs} request(s) from ${x.sampleSrc}`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
