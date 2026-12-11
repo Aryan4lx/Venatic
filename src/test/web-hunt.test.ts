@@ -253,3 +253,45 @@ test('rare-ua: all-browser dataset stays clean', () => {
     assert.ok(!huntWeb(db, ds).some((f) => f.kind === 'rare-ua'));
   });
 });
+
+const beaconEvent = (db: DatabaseSync, ds: number, src: string, dst: string, uri: string, ts: number, ua: string | null): void => {
+  insertEvent(db, ds, { ts, src_ip: src, dst_ip: dst, dst_port: 80, method: 'GET', uri, status: 200, user_agent: ua });
+};
+
+test('http-c2: regular-interval check-ins to one uri are flagged, tight jitter scores higher', () => {
+  withTempDb((db, ds) => {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    for (let i = 0; i < 24; i++) beaconEvent(db, ds, '10.0.0.5', '203.0.113.9', '/gate.php', 1_700_000_000_000 + i * 30_000 + (i % 2 ? 1_500 : -1_500), ua);
+    const f = huntWeb(db, ds).find((x) => x.kind === 'http-c2');
+    assert.ok(f);
+    assert.equal(f.src_ip, '10.0.0.5');
+    assert.equal(f.dst_ip, '203.0.113.9');
+    assert.equal(f.conns, 24);
+    assert.equal(f.score, 85); // cv ~0.05 -> tight-jitter bonus
+    assert.ok(f.samples.includes('/gate.php'));
+    assert.ok(/every ~33s/.test(f.detail)); // deltas alternate 33s/27s -> median 33s
+  });
+});
+
+test('http-c2: loose-but-regular jitter still flags at base score', () => {
+  withTempDb((db, ds) => {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    const intervals = [20_000, 45_000];
+    let t = 1_700_000_000_000;
+    for (let i = 0; i < 24; i++) { beaconEvent(db, ds, '10.0.0.5', '203.0.113.9', '/checkin', t, ua); t += intervals[i % 2]; }
+    const f = huntWeb(db, ds).find((x) => x.kind === 'http-c2');
+    assert.ok(f);
+    assert.equal(f.score, 70); // cv ~0.38 -> in gate, no tight bonus
+  });
+});
+
+test('http-c2 negatives: low volume, same-second bursts and irregular timing stay clean', () => {
+  withTempDb((db, ds) => {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0';
+    for (let i = 0; i < 12; i++) beaconEvent(db, ds, '10.0.0.5', '203.0.113.9', '/low', 1_700_000_000_000 + i * 30_000, ua);
+    for (let i = 0; i < 24; i++) beaconEvent(db, ds, '10.0.0.6', '203.0.113.9', '/burst', 1_700_000_000_500 + i * 10, ua);
+    const gaps = [5_000, 300_000, 30_000, 120_000];
+    for (let i = 0, t = 1_700_000_000_000; i < 24; i++, t += gaps[i % 4]) beaconEvent(db, ds, '10.0.0.7', '203.0.113.9', '/erratic', t, ua);
+    assert.ok(!huntWeb(db, ds).some((f) => f.kind === 'http-c2'));
+  });
+});

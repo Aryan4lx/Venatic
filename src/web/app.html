@@ -1095,11 +1095,11 @@ document.querySelector('.tabbar').addEventListener('keydown', (e) => {
 // ---------- web anomalies + drill-down ----------
 // generation token: rapid re-clicks must not let a stale fetch overwrite a newer modal render
 let evRun = 0;
-const WEB_KINDS = { '404-burst': '404 burst', 'suspicious-ua': 'tooling UA', 'exploit-pattern': 'exploit probe', 'download-uri': 'payload download', 'rare-ua': 'rare UA' };
+const WEB_KINDS = { '404-burst': '404 burst', 'suspicious-ua': 'tooling UA', 'exploit-pattern': 'exploit probe', 'download-uri': 'payload download', 'rare-ua': 'rare UA', 'http-c2': 'HTTP C2' };
 function renderWeb(rows) {
   if (!rows.length) return '';
   return huntSection(`Web anomalies (${rows.length})`, `
-    <p class="hint">HTTP-layer noise worth a look: scanners mining 404s, scripted clients posing as browsers, payload downloads from odd paths, user-agents unique to one host, and URIs carrying traversal / command-injection patterns. Click events for the raw rows.</p>
+    <p class="hint">HTTP-layer noise worth a look: scanners mining 404s, scripted clients posing as browsers, payload downloads from odd paths, user-agents unique to one host, regular-interval check-in traffic, and URIs carrying traversal / command-injection patterns. Click events for the raw rows.</p>
     <table><tr><th>score</th><th>kind</th><th>src</th><th>dst</th><th class="num">conns</th><th>detail</th><th></th></tr>
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(WEB_KINDS[r.kind] ?? r.kind)}</td><td>${esc(r.src_ip)}</td><td>${esc(r.dst_ip ?? 'any')}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}${r.samples.length ? '<br>' + r.samples.map(esc).join('<br>') : ''}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip ?? '')}">events</button></td></tr>`).join('')}</table>`);
 }

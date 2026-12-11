@@ -588,7 +588,7 @@ export function renderDnsTunnel(f: DnsFinding[], o: HuntOpts): void {
 // ---------- web anomalies ----------
 
 export interface WebFinding {
-  kind: '404-burst' | 'suspicious-ua' | 'exploit-pattern' | 'download-uri' | 'rare-ua';
+  kind: '404-burst' | 'suspicious-ua' | 'exploit-pattern' | 'download-uri' | 'rare-ua' | 'http-c2';
   src_ip: string;
   dst_ip: string | null;
   conns: number;
@@ -630,7 +630,7 @@ function httpGroups(db: DatabaseSync, datasetId: number): HttpGroup[] {
   return rows.map((r) => ({ src: r.src_ip, dst: r.dst_ip, uri: r.uri, status: r.status === null ? null : Number(r.status), ua: r.user_agent, n: Number(r.n) }));
 }
 
-/** HTTP-layer abuse and transfer signals: path scanning (404 bursts), tooling and rare user-agents, exploit patterns and executable/archive downloads in URIs. */
+/** HTTP-layer abuse and transfer signals: path scanning (404 bursts), tooling and rare user-agents, exploit patterns, executable/archive downloads, and regular-interval check-ins (http C2, T1071.001). */
 export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: number; min404?: number } = {}): WebFinding[] {
   const limit = opts.limit ?? 25;
   const min404 = opts.min404 ?? 20;
@@ -755,6 +755,46 @@ export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: num
       score: 45,
       samples: [...one.uris].slice(0, 3),
       detail: `user-agent '${ua}' seen only from this host (${st.total} reqs) - ${contrast} other hosts use standard browsers`,
+    });
+  }
+
+  // regular-interval check-ins (T1071.001): same src/dst/uri repeating on a metronome - the http layer of huntBeaconing
+  const beaconGroups = new Map<string, { src: string; dst: string; uri: string; n: number; tss: number[]; uas: Set<string> }>();
+  const beaconRows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, uri, user_agent, ts FROM events
+       WHERE dataset_id = ? AND uri IS NOT NULL AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND ts IS NOT NULL
+       ORDER BY ts`,
+    )
+    .all(datasetId) as { src_ip: string; dst_ip: string; uri: string; user_agent: string | null; ts: number }[];
+  for (const r of beaconRows) {
+    const key = `${r.src_ip}|${r.dst_ip}|${r.uri}`;
+    const st = beaconGroups.get(key) ?? { src: r.src_ip, dst: r.dst_ip, uri: r.uri, n: 0, tss: [], uas: new Set<string>() };
+    st.n++;
+    if (r.user_agent) st.uas.add(r.user_agent);
+    st.tss.push(Number(r.ts));
+    beaconGroups.set(key, st);
+  }
+  for (const st of beaconGroups.values()) {
+    if (st.n < 20) continue; // regularity is meaningless on short series
+    const deltas: number[] = [];
+    for (let i = 1; i < st.tss.length; i++) deltas.push(st.tss[i] - st.tss[i - 1]);
+    const mean = deltas.reduce((a, d) => a + d, 0) / deltas.length;
+    if (mean <= 0) continue;
+    const median = [...deltas].sort((a, b) => a - b)[Math.floor(deltas.length / 2)];
+    if (median < 5_000) continue; // same-second bursts are scanning, not check-ins
+    const sd = Math.sqrt(deltas.reduce((a, d) => a + (d - mean) ** 2, 0) / deltas.length);
+    const cv = sd / mean;
+    if (cv > 0.5) continue; // human browsing, not a timer
+    const score = Math.min(90, 70 + (cv <= 0.2 ? 15 : 0) + (st.n >= 50 ? 5 : 0));
+    findings.push({
+      kind: 'http-c2',
+      src_ip: st.src,
+      dst_ip: st.dst,
+      conns: st.n,
+      score,
+      samples: [st.uri],
+      detail: `${st.n} check-ins every ~${Math.round(median / 1000)}s (jitter CV ${cv.toFixed(2)})${st.uas.size <= 2 ? ', constant user-agent' : ''}`,
     });
   }
 
