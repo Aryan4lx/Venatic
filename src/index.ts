@@ -390,8 +390,16 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
   const dbPath = resolveDbPath(o.db);
   const db = openDb(dbPath);
   try {
-    const ds = o.label
-      ? need(getDataset(db, tenant, o.label), `no dataset '${o.label}' for tenant '${tenant}' (see: th list -t ${tenant})`)
+    // tenant-level hunts learn across all datasets: -l/--limit must not steer (or crash) their lookup, and are not per-dataset knobs
+    const TENANT_ONLY = new Set(['gaps', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs']);
+    const isTenant = TENANT_ONLY.has(name);
+    if (isTenant) {
+      const skip = [o.label ? '-l' : '', o.limit ? '--limit' : ''].filter(Boolean).join(' and ');
+      if (skip) console.log(c('gray', `note: ${skip} ignored for '${name}' - tenant hunts learn across all datasets and cap findings internally`));
+    }
+    const label = isTenant ? undefined : o.label;
+    const ds = label
+      ? need(getDataset(db, tenant, label), `no dataset '${label}' for tenant '${tenant}' (see: th list -t ${tenant})`)
       : need(latestDataset(db, tenant, 'events'), `tenant '${tenant}' has no event datasets - import Zeek logs with 'th import-zeek' first`);
     if (ds.kind !== 'events') throw new Error(`dataset '${ds.label}' is a DNS baseline (kind=dns) - hunts run on event data imported with 'th import-zeek'`);
     const limit = parseLimit(o.limit, 25);

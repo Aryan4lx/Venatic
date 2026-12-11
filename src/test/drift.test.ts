@@ -112,6 +112,24 @@ test('volume-spike gated at 10 learned conns', () => {
   });
 });
 
+test('volume-spike needs a minimum number of subject conns (reviewer M4)', () => {
+  withTempDb((db) => {
+    makeBaseline(db);
+    const subject = eventsDataset(db, 'subject-week');
+    // 10.7.0.7 learned bpc = 10; a SINGLE big conn would fire today - must stay quiet
+    insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, 0, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445, bytes_sent: 5000, bytes_recv: 5000 });
+    let r = tenantDrift(db, 'acme');
+    assert.ok(!byKind(r.findings, 'volume-spike').some((f) => f.subject === '10.7.0.7'), 'single-conn host must not fire');
+    // 3 conns of the same size: real behavior change, should fire
+    const subject2 = eventsDataset(db, 'subject-week2');
+    for (let i = 0; i < 3; i++) {
+      insertEvent(db, subject2.id, { ts: Date.UTC(2026, 0, 12, 10, i, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445, bytes_sent: 5000, bytes_recv: 5000 });
+    }
+    r = tenantDrift(db, 'acme');
+    assert.ok(byKind(r.findings, 'volume-spike').some((f) => f.subject === '10.7.0.7'), '3-conn spike must fire');
+  });
+});
+
 test('fanout-spike gated at 5 learned peers', () => {
   withTempDb((db) => {
     makeBaseline(db);

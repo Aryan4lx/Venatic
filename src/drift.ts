@@ -24,6 +24,8 @@ const SCORES = { 'new-host': 70, 'new-pair': 55, 'new-name': 45, 'off-hours': 60
 const VOLUME_RATIO = 3;
 const FANOUT_RATIO = 3;
 const VOLUME_MIN_BASE_CONNS = 10;
+// a single big conn can dwarf a tiny learned bpc without being a behavior change (reviewer M4)
+const VOLUME_MIN_SEEN_CONNS = 3;
 const FANOUT_MIN_BASE_PEERS = 5;
 const OFF_HOURS_SHARE = 0.01;
 const MAX_FINDINGS = 50;
@@ -165,7 +167,7 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
       push('new-host', ip, `first seen in '${newest.label}' (${s.conns} conns); ${ctxFor(ip)}`);
     }
     const base = learned.hosts.get(ip);
-    if (base && base.conns >= VOLUME_MIN_BASE_CONNS && s.conns > 0) {
+    if (base && base.conns >= VOLUME_MIN_BASE_CONNS && s.conns >= VOLUME_MIN_SEEN_CONNS) {
       const learnedBpc = base.bytesSum / base.conns;
       const seenBpc = s.bytesSum / s.conns;
       if (learnedBpc > 0 && seenBpc > VOLUME_RATIO * learnedBpc) {
