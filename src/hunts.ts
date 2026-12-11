@@ -569,6 +569,104 @@ export function renderPortScan(findings: ScanFinding[], o: { json?: boolean }): 
   }
 }
 
+// ---------- transfer follow-on (payload landed, then first contact) ----------
+
+export interface TransferFinding {
+  src_ip: string;
+  uri: string;
+  bytes_recv: number;
+  new_dsts: string[];
+  first_dst: string | null;
+  delta_ms: number | null;
+  score: number;
+  detail: string;
+}
+
+/** Payload-download follow-on (T1105): an executable/archive HTTP download, then a connection to a host this src never talked to before within the window - dropper or staged movement. */
+export function huntTransfer(db: DatabaseSync, datasetId: number, opts: { limit?: number; windowMs?: number; minBytes?: number } = {}): TransferFinding[] {
+  const limit = opts.limit ?? 25;
+  const windowMs = opts.windowMs ?? 15 * 60_000;
+  const minBytes = opts.minBytes ?? 10_000;
+  const dls = db
+    .prepare(
+      `SELECT ts, src_ip, dst_ip, uri, bytes_recv, status
+       FROM events
+       WHERE dataset_id = ? AND uri IS NOT NULL AND ts IS NOT NULL AND src_ip IS NOT NULL AND dst_ip IS NOT NULL
+         AND bytes_recv IS NOT NULL AND bytes_recv >= ?
+       ORDER BY ts`,
+    )
+    .all(datasetId, minBytes) as Row[];
+  const downloads: { ts: number; src: string; dst: string; uri: string; bytes: number; ext: string }[] = [];
+  for (const r of dls) {
+    const dlPath = String(r.uri).split(/[?#]/)[0];
+    const segs = dlPath.split('/').filter((s) => s.length > 0);
+    const ext = segs.length ? (/\.[a-z0-9]+$/i.exec(segs[segs.length - 1])?.[0] ?? '').toLowerCase() : '';
+    const statusOk = r.status === null || r.status === undefined || (Number(r.status) >= 200 && Number(r.status) < 300);
+    if (!statusOk || !DOWNLOAD_EXTS.has(ext)) continue;
+    downloads.push({ ts: Number(r.ts), src: String(r.src_ip), dst: String(r.dst_ip), uri: String(r.uri), bytes: Number(r.bytes_recv), ext });
+  }
+  const findings: TransferFinding[] = [];
+  if (downloads.length) {
+    // first-ever contact time per (src, dst) - the newness reference for every download
+    const firstSeenBySrc = new Map<string, Map<string, number>>();
+    // conn rows only: exclude http (uri) and dns (qtype) shaped events
+    for (const r of db.prepare(`SELECT ts, src_ip, dst_ip FROM events WHERE dataset_id = ? AND uri IS NULL AND qtype IS NULL AND ts IS NOT NULL AND src_ip IS NOT NULL AND dst_ip IS NOT NULL ORDER BY ts`).all(datasetId) as Row[]) {
+      let perDst = firstSeenBySrc.get(String(r.src_ip));
+      if (!perDst) firstSeenBySrc.set(String(r.src_ip), (perDst = new Map()));
+      if (!perDst.has(String(r.dst_ip))) perDst.set(String(r.dst_ip), Number(r.ts));
+    }
+    // cluster each src's downloads that share a window; the cluster anchor is the first download.
+    // the download host's own conn row often closes AFTER the http row logs, so cluster dsts are
+    // excluded from "new contacts"
+    const clusters: { anchor: number; uri: string; bytes: number; src: string; dsts: Set<string> }[] = [];
+    for (const d of downloads) {
+      const last = clusters[clusters.length - 1];
+      if (last && last.src === d.src && d.ts - last.anchor <= windowMs) {
+        last.bytes = Math.max(last.bytes, d.bytes);
+        last.dsts.add(d.dst);
+      } else {
+        clusters.push({ anchor: d.ts, uri: d.uri, bytes: d.bytes, src: d.src, dsts: new Set([d.dst]) });
+      }
+    }
+    for (const a of clusters) {
+      const perDst = firstSeenBySrc.get(a.src);
+      if (!perDst) continue;
+      const newDsts: { dst: string; delta: number }[] = [];
+      for (const [dst, ts] of perDst) {
+        if (a.dsts.has(dst)) continue;
+        if (ts >= a.anchor && ts <= a.anchor + windowMs) newDsts.push({ dst, delta: ts - a.anchor });
+      }
+      if (!newDsts.length) continue;
+      newDsts.sort((x, y) => x.delta - y.delta);
+      const score = Math.min(90, 65 + (newDsts.length >= 2 ? 10 : 0) + (a.bytes >= 1_000_000 ? 10 : 0));
+      findings.push({
+        src_ip: a.src,
+        uri: a.uri,
+        bytes_recv: a.bytes,
+        new_dsts: newDsts.map((n) => n.dst),
+        first_dst: newDsts[0].dst,
+        delta_ms: newDsts[0].delta,
+        score,
+        detail: `${(a.bytes / 1_000_000).toFixed(1)} MB payload download (${a.uri}) then first-ever contact with ${newDsts.length} new dst${newDsts.length === 1 ? '' : 's'}, first after ${Math.round(newDsts[0].delta / 1000)}s - dropper or staged movement (T1105)`,
+      });
+    }
+  }
+  findings.sort((a, b) => b.score - a.score || b.bytes_recv - a.bytes_recv);
+  return findings.slice(0, limit);
+}
+
+export function renderTransfer(findings: TransferFinding[], o: { json?: boolean }): void {
+  if (o.json) return void console.log(JSON.stringify(findings, null, 2));
+  if (!findings.length) return void console.log('no transfer follow-on candidates');
+  console.log(`transfer follow-on candidates: ${findings.length}\n`);
+  for (const f of findings) {
+    const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
+    console.log(`${sev}  ${f.src_ip.padEnd(16)} ${String(f.bytes_recv).padStart(9)} bytes  ${f.uri}`);
+    console.log(`    ${c('gray', f.detail)}`);
+    console.log(`    ${c('gray', `new dsts: ${f.new_dsts.slice(0, 5).join(', ')}${f.new_dsts.length > 5 ? `, +${f.new_dsts.length - 5} more` : ''}`)}`);
+  }
+}
+
 export function renderLateral(findings: LateralFinding[], o: { json?: boolean }): void {
   if (o.json) return void console.log(JSON.stringify(findings, null, 2));
   if (!findings.length) return void console.log('no lateral-movement candidates');

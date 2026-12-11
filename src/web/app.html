@@ -155,7 +155,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, policy violations, visibility gaps, ML outliers - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload-download follow-on, policy violations, visibility gaps, ML outliers - and ranks everything into one triage queue.">?</span>
     </div>
     <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
   </section>
@@ -728,6 +728,14 @@ function renderScan(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)}</td><td class="num">${r.pairs}</td><td class="num">${r.ports}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}${r.samples.length ? '<br>' + r.samples.map(esc).join('<br>') : ''}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderTransfer(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Payload downloads with follow-on contact (${rows.length})`, `
+    <p class="hint">an executable/archive download followed by first-ever contact with a new host - classic dropper/staging chain (T1105). Click events for the raw rows.</p>
+    <table><tr><th>score</th><th>src</th><th class="num">bytes</th><th>payload</th><th>new dsts (first after)</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)}</td><td class="num">${fmtBytes(r.bytes_recv)}</td><td class="hint">${esc(r.uri)}</td><td>${esc(r.new_dsts.slice(0, 4).map((d, i) => `${d} (${Math.round((r.delta_ms !== null && i === 0 ? r.delta_ms : 0) / 1000)}s)`).join(', '))}${r.new_dsts.length > 4 ? `, +${r.new_dsts.length - 4} more` : ''}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
 async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
@@ -737,7 +745,7 @@ async function runAll() {
   queue.datasetLabel = label;
   setBusy($('runAll'), true);
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'policy', 'gaps', 'web', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'policy', 'gaps', 'web', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
@@ -762,9 +770,10 @@ async function runAll() {
       ${any(5, (r) => renderDnsClusters(r.findings))}
       ${any(6, (r) => renderLateral(r.findings))}
       ${any(7, (r) => renderScan(r.findings))}
-      ${any(8, (r) => renderPolicy(r.findings))}
-      ${any(9, renderGaps)}
-      ${results[10] ? renderWeb(results[10].findings) : ''}
+      ${any(8, (r) => renderTransfer(r.findings))}
+      ${any(9, (r) => renderPolicy(r.findings))}
+      ${any(10, renderGaps)}
+      ${results[11] ? renderWeb(results[11].findings) : ''}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3]?.findings ?? []);

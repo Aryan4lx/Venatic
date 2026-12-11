@@ -39,7 +39,9 @@ import {
   huntLateral,
   renderLateral,
   huntPortScan,
+  huntTransfer,
   renderPortScan,
+  renderTransfer,
   huntWeb,
   renderWeb,
   huntHeader,
@@ -422,6 +424,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       case 'scan':
         renderPortScan(huntPortScan(db, ds.id, { minPairs: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
         break;
+      case 'transfer':
+        renderTransfer(huntTransfer(db, ds.id, { limit }), opts);
+        break;
       case 'web':
         renderWeb(huntWeb(db, ds.id, { min404: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
         break;
@@ -709,7 +714,7 @@ program
 program
   .command('hunt')
   .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, scan, policy, gaps, web, ensemble, drift, peers, epochs)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'scan', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'scan', 'transfer', 'policy', 'gaps', 'web', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')
