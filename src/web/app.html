@@ -1122,7 +1122,7 @@ document.querySelector('.tabbar').addEventListener('keydown', (e) => {
 // ---------- web anomalies + drill-down ----------
 // generation token: rapid re-clicks must not let a stale fetch overwrite a newer modal render
 let evRun = 0;
-const WEB_KINDS = { '404-burst': '404 burst', 'suspicious-ua': 'tooling UA', 'exploit-pattern': 'exploit probe', 'download-uri': 'payload download', 'rare-ua': 'rare UA', 'http-c2': 'HTTP C2' };
+const WEB_KINDS = { '404-burst': '404 burst', 'suspicious-ua': 'tooling UA', 'exploit-pattern': 'exploit probe', 'download-uri': 'payload download', 'rare-ua': 'rare UA', 'http-c2': 'HTTP C2', 'webshell': 'web shell' };
 function renderWeb(rows) {
   if (!rows.length) return '';
   return huntSection(`Web anomalies (${rows.length})`, `

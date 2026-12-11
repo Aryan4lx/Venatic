@@ -823,7 +823,7 @@ export function renderDnsTunnel(f: DnsFinding[], o: HuntOpts): void {
 // ---------- web anomalies ----------
 
 export interface WebFinding {
-  kind: '404-burst' | 'suspicious-ua' | 'exploit-pattern' | 'download-uri' | 'rare-ua' | 'http-c2';
+  kind: '404-burst' | 'suspicious-ua' | 'exploit-pattern' | 'download-uri' | 'rare-ua' | 'http-c2' | 'webshell';
   src_ip: string;
   dst_ip: string | null;
   conns: number;
@@ -843,6 +843,9 @@ const EXPLOIT_PATTERNS: { tag: string; re: RegExp }[] = [
   { tag: 'xss-probe', re: /<script|%3cscript/i },
   { tag: 'sqli-probe', re: /union(?:\s|\+|%20)+select|%20or%201%3d1|'\s*or\s*'1'\s*=\s*'1/i },
 ];
+
+// paths where shells get dropped or invoked: writable content dirs, command-ish endpoints, or a web-script file with a long name
+const SHELL_PATH_RE = /\/(?:uploads?|tmp|temp|test|files|attachments|media|assets|img|data|cache|bin|cmd|debug|console|api)\/|\/[\w-]{6,}\.(?:php|jsp|jspx|asp|aspx|ashx|ascx|cgi|pl)(?:$|[?/])/i;
 
 interface HttpGroup {
   src: string;
@@ -1033,9 +1036,49 @@ export function huntWeb(db: DatabaseSync, datasetId: number, opts: { limit?: num
     });
   }
 
+  // web shells (T1505.003): few clients POSTing small bodies to a web-script path no browser ever GETs - the dropped file answering commands
+  const shellGroups = new Map<string, { dst: string; path: string; uri: string; postN: number; gets: number; srcs: Set<string>; reqBytes: number[] }>();
+  const shellRows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, uri, method, bytes_sent FROM events
+       WHERE dataset_id = ? AND uri IS NOT NULL AND dst_ip IS NOT NULL AND method IS NOT NULL AND status = 200`,
+    )
+    .all(datasetId) as { src_ip: string; dst_ip: string; uri: string; method: string; bytes_sent: number | null }[];
+  for (const r of shellRows) {
+    const path = r.uri.split(/[?#]/)[0];
+    const key = `${r.dst_ip}|${path}`;
+    const st = shellGroups.get(key) ?? { dst: r.dst_ip, path, uri: r.uri, postN: 0, gets: 0, srcs: new Set<string>(), reqBytes: [] };
+    if (r.method.toUpperCase() === 'POST') {
+      st.postN++;
+      st.srcs.add(r.src_ip);
+      if (r.bytes_sent !== null) st.reqBytes.push(Number(r.bytes_sent));
+    } else {
+      st.gets++;
+    }
+    shellGroups.set(key, st);
+  }
+  for (const st of shellGroups.values()) {
+    if (st.postN < 3 || st.gets > 0 || st.srcs.size > 3) continue; // repeated, POST-only (never fetched by a browser), few clients
+    const sorted = [...st.reqBytes].sort((a, b) => a - b);
+    const medianReq = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+    if (medianReq > 2048) continue; // command strings, not uploads
+    const score = Math.min(90, 55 + (SHELL_PATH_RE.test(st.path) ? 15 : 0) + (st.srcs.size === 1 ? 10 : 0) + (isPrivateV4(st.dst) ? 5 : 0) + (st.postN >= 10 ? 10 : 0));
+    findings.push({
+      kind: 'webshell',
+      src_ip: [...st.srcs].sort().join(', '),
+      dst_ip: st.dst,
+      conns: st.postN,
+      score,
+      samples: [st.uri],
+      detail: `${st.postN} small POSTs (median ${medianReq} B) from ${st.srcs.size} client${st.srcs.size === 1 ? '' : 's'} to a never-fetched path on ${st.dst} - possible web shell (T1505.003)`,
+    });
+  }
+
   findings.sort((a, b) => b.score - a.score || b.conns - a.conns || a.src_ip.localeCompare(b.src_ip));
   return findings.slice(0, limit);
 }
+
+// ---------- web shells (T1505.003) ----------
 
 export function renderWeb(f: WebFinding[], o: HuntOpts): void {
   if (o.json) return void console.log(JSON.stringify(f, null, 2));
