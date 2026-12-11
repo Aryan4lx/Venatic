@@ -1,7 +1,7 @@
 // Ensemble hunt: run every detector, merge into one ranked triage queue.
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntWeb } from './hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntWeb } from './hunts.js';
 import { huntPolicy } from './policy.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -63,6 +63,9 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const w of huntWeb(db, datasetId, { limit: 15 })) {
     rows.push({ hunt: 'web', subject: w.dst_ip === null ? w.src_ip : pair(w.src_ip, w.dst_ip, null), score: w.score, detail: `${w.kind}: ${w.detail}` });
+  }
+  for (const s of huntPortScan(db, datasetId, { limit: 15 })) {
+    rows.push({ hunt: 'scan', subject: s.src_ip, score: s.score, detail: s.detail });
   }
   for (const f of tenantRanges(db, tenant).findings.slice(0, 15)) {
     rows.push({ hunt: 'coverage', subject: f.range, score: f.score, detail: `${f.kind}: ${f.detail}` });

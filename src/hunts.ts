@@ -498,6 +498,77 @@ export function huntLateral(db: DatabaseSync, datasetId: number, opts: { limit?:
   return findings.slice(0, limit);
 }
 
+// ---------- port scans (discovery) ----------
+
+export interface ScanFinding {
+  src_ip: string;
+  pairs: number;
+  ports: number;
+  conns: number;
+  score: number;
+  samples: string[];
+  detail: string;
+}
+
+/** Port-scan discovery (T1046): one src touching many distinct (host, port) pairs with mostly tiny/empty responses - real traffic fans out with substance. */
+export function huntPortScan(db: DatabaseSync, datasetId: number, opts: { limit?: number; minPairs?: number; minPorts?: number; minLowShare?: number } = {}): ScanFinding[] {
+  const limit = opts.limit ?? 25;
+  const minPairs = opts.minPairs ?? 25;
+  const minPorts = opts.minPorts ?? 10;
+  const minLowShare = opts.minLowShare ?? 0.6;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, dst_port, bytes_sent, bytes_recv, COUNT(*) AS n
+       FROM events
+       WHERE dataset_id = ? AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND dst_port IS NOT NULL
+       GROUP BY src_ip, dst_ip, dst_port`,
+    )
+    .all(datasetId) as Row[];
+  const perSrc = new Map<string, { pairs: number; ports: Set<number>; conns: number; low: number; top: Map<string, number> }>();
+  for (const r of rows) {
+    const src = String(r.src_ip);
+    const st = perSrc.get(src) ?? { pairs: 0, ports: new Set<number>(), conns: 0, low: 0, top: new Map<string, number>() };
+    const pair = `${r.dst_ip}:${r.dst_port}`;
+    st.pairs++;
+    st.ports.add(Number(r.dst_port));
+    const n = Number(r.n);
+    st.conns += n;
+    const bytes = (Number(r.bytes_sent) || 0) + (Number(r.bytes_recv) || 0);
+    if (bytes < 1024) st.low += n;
+    st.top.set(pair, n);
+    perSrc.set(src, st);
+  }
+  const findings: ScanFinding[] = [];
+  for (const [src, st] of perSrc) {
+    if (st.pairs < minPairs || st.ports.size < minPorts) continue;
+    const lowShare = st.low / st.conns;
+    if (lowShare < minLowShare) continue;
+    const score = Math.min(95, 50 + Math.min(30, Math.floor(st.pairs / 10) * 5) + (lowShare >= 0.9 ? 10 : 0));
+    findings.push({
+      src_ip: src,
+      pairs: st.pairs,
+      ports: st.ports.size,
+      conns: st.conns,
+      score,
+      samples: [...st.top.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([p]) => p),
+      detail: `${st.pairs} distinct (host, port) pairs across ${st.ports.size} ports, ${Math.round(lowShare * 100)}% tiny/empty responses - host sweep (T1046)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.pairs - a.pairs);
+  return findings.slice(0, limit);
+}
+
+export function renderPortScan(findings: ScanFinding[], o: { json?: boolean }): void {
+  if (o.json) return void console.log(JSON.stringify(findings, null, 2));
+  if (!findings.length) return void console.log('no port-scan candidates');
+  console.log(`port-scan candidates: ${findings.length}\n`);
+  for (const f of findings) {
+    const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
+    console.log(`${sev}  ${f.src_ip.padEnd(16)} ${String(f.pairs).padStart(4)} pairs, ${String(f.ports).padStart(3)} ports, ${String(f.conns).padStart(5)} conns`);
+    console.log(`    ${c('gray', f.detail)}`);
+  }
+}
+
 export function renderLateral(findings: LateralFinding[], o: { json?: boolean }): void {
   if (o.json) return void console.log(JSON.stringify(findings, null, 2));
   if (!findings.length) return void console.log('no lateral-movement candidates');
