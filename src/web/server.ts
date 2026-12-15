@@ -212,7 +212,7 @@ function httpErr(statusCode: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode });
 }
 
-async function callLlm(endpoint: string, model: string, prompt: string, timeoutMs = 120000): Promise<string> {
+export async function callLlm(endpoint: string, model: string, prompt: string, timeoutMs = 120000): Promise<string> {
   let res: Response;
   try {
     res = await fetch(endpoint, {

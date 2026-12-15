@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
-import { startServe, sweepStaleStage } from '../web/server.js';
+import { startServe, sweepStaleStage, callLlm } from '../web/server.js';
 
 // fixture db: one tenant with two dns datasets and one events dataset
 const dir = mkdtempSync(join(tmpdir(), 'th-web-'));
@@ -702,6 +702,117 @@ test('POST /api/brief sends the rows to the configured LLM and returns its text'
       assert.ok(prompt.includes('FINDINGS JSON:'), 'prompt carries the findings marker');
       assert.ok(prompt.includes('10.0.0.5 -> 203.0.113.66:443'), 'prompt carries the row subject');
       assert.ok(prompt.includes('beaconing'), 'prompt carries the hunt name');
+    } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
+test('POST /api/brief without LLM env vars returns 400 naming both vars', async () => {
+  const brief = await startBriefServer();
+  const hadUrl = process.env.THREATHUNT_LLM_URL;
+  const hadModel = process.env.THREATHUNT_LLM_MODEL;
+  delete process.env.THREATHUNT_LLM_URL;
+  delete process.env.THREATHUNT_LLM_MODEL;
+  try {
+    const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+    assert.equal(status, 400);
+    assert.ok(body.error.includes('THREATHUNT_LLM_URL'), 'error names THREATHUNT_LLM_URL');
+    assert.ok(body.error.includes('THREATHUNT_LLM_MODEL'), 'error names THREATHUNT_LLM_MODEL');
+  } finally {
+    if (hadUrl !== undefined) process.env.THREATHUNT_LLM_URL = hadUrl;
+    if (hadModel !== undefined) process.env.THREATHUNT_LLM_MODEL = hadModel;
+    brief.close();
+  }
+});
+
+test('POST /api/brief with empty or missing rows returns 400', async () => {
+  await withLlmEnv(async () => {
+    const brief = await startBriefServer();
+    try {
+      for (const rows of [[], undefined]) {
+        const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows });
+        assert.equal(status, 400);
+        assert.equal(body.error, 'no findings to brief - run all hunts first');
+      }
+    } finally {
+      brief.close();
+    }
+  });
+});
+
+test('callLlm aborts and maps timeout to 502 within its timeoutMs', async () => {
+  const http = await import('node:http');
+  const silent = http.createServer(() => { /* never responds */ });
+  await new Promise<void>((res) => silent.listen(0, '127.0.0.1', res));
+  const url = `http://127.0.0.1:${(silent.address() as import('node:net').AddressInfo).port}/v1/chat/completions`;
+  try {
+    const t0 = Date.now();
+    await assert.rejects(callLlm(url, 'mock-model', 'prompt', 300), (err: { statusCode?: number; message: string }) => {
+      assert.equal(err.statusCode, 502);
+      assert.ok(err.message.includes('llm request failed'), 'error is the llm failure message');
+      return true;
+    });
+    assert.ok(Date.now() - t0 < 1500, `timeout fired within timeoutMs, took ${Date.now() - t0}ms`);
+  } finally {
+    silent.close();
+  }
+});
+
+test('POST /api/brief maps LLM HTTP errors to 502', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 500, body: 'boom' }));
+    const brief = await startBriefServer();
+    try {
+      process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+      process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+      const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+      assert.equal(status, 502);
+      assert.ok(body.error.includes('llm request failed'), 'readable llm failure');
+      assert.ok(body.error.includes('HTTP 500'), 'carries upstream status');
+    } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
+test('POST /api/brief maps non-JSON LLM responses to 502', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 200, body: 'not json at all' }));
+    const brief = await startBriefServer();
+    try {
+      process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+      process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+      const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+      assert.equal(status, 502);
+      assert.ok(body.error.includes('llm request failed'), 'readable llm failure');
+      assert.ok(body.error.includes('non-JSON'), 'names the non-JSON cause');
+    } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
+test('POST /api/brief caps the prompt at 100 rows with a note', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'CAP BRIEF' } }] }) }));
+    const brief = await startBriefServer();
+    try {
+      process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+      process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+      const rows = Array.from({ length: 150 }, (_, i) => ({ hunt: 'h', subject: `s${i}`, score: i % 100 }));
+      const { status } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows });
+      assert.equal(status, 200);
+      const sent = JSON.parse(llm.requests[0]);
+      const prompt: string = sent.messages[0].content;
+      assert.ok(prompt.includes('Note: showing first 100 of 150 findings.'), 'cap note present');
+      const shown = JSON.parse(prompt.split('FINDINGS JSON:\n')[1]) as Array<{ subject: string }>;
+      assert.equal(shown.length, 100);
+      assert.equal(shown[0].subject, 's0');
+      assert.equal(shown[99].subject, 's99');
     } finally {
       brief.close();
       llm.server.close();
