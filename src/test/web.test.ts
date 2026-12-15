@@ -503,6 +503,14 @@ test('GET /api/hunt peers + epochs: payload shape and honest notes', async () =>
   assert.ok(Array.isArray(epochs.body.summary.weeks) && epochs.body.summary.weeks.length >= 1);
 });
 
+test('GET /api/hunt iso-forest: honest empty below the population gate', async () => {
+  // acme/zeek-test has only 2 hosts - below the 12-host gate, so [] is correct, not a failure
+  const r = await getJson('/api/hunt?tenant=acme&hunt=iso-forest');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.dataset.label, 'zeek-test');
+  assert.deepEqual(r.body.findings, []);
+});
+
 // ---------- staged uploads (/api/stage + import cleanup) ----------
 
 async function postRaw(path: string, body: Buffer | string): Promise<{ status: number; body: any }> {

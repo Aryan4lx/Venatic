@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fftMagnitudes, nextPow2, dbscan, standardize, pca2, qnameFeatures } from '../ml.js';
-import { huntFftBeacons, huntDnsClusters } from '../hunts.js';
+import { fftMagnitudes, nextPow2, dbscan, standardize, pca2, qnameFeatures, isolationForest } from '../ml.js';
+import { huntFftBeacons, huntDnsClusters, huntIsoForest } from '../hunts.js';
 import { trainAutoencoder, scoreHosts } from '../nn.js';
 import { openDb, createDataset } from '../store.js';
 
@@ -177,5 +177,43 @@ test('autoencoder trains on host profiles and ranks the outlier first', () => {
     assert.equal(findings[0].ip, '10.0.0.250', 'exfil host ranks first');
     assert.ok(findings[0].score > findings[findings.length - 1].score);
     assert.ok(findings[0].topDeviations.length >= 1);
+  });
+});
+// ---------- isolation forest ----------
+test('isolationForest ranks outliers higher and is deterministic', () => {
+  // 40 points in a tight cluster + 3 far outliers
+  const points: number[][] = [];
+  for (let i = 0; i < 40; i++) points.push([Math.sin(i * 12.9898) * 0.5, Math.cos(i * 78.233) * 0.5]);
+  const outliers = [[25, -30], [-40, 15], [60, 60]];
+  const all = [...points, ...outliers];
+  const a = isolationForest(all, { seed: 7 });
+  const b = isolationForest(all, { seed: 7 });
+  assert.deepEqual(a, b, 'same seed -> identical scores');
+  assert.ok(a.every((s) => s > 0 && s < 1), 'scores in (0,1)');
+  const top3 = a.map((s, i) => [s, i]).sort((x, y) => y[0] - x[0]).slice(0, 3).map((p) => p[1]);
+  assert.ok(top3.every((i) => i >= 40), 'the 3 planted outliers take the top scores');
+});
+test('huntIsoForest flags the odd host and gates on population size', () => {
+  return withTempDb((db, dsId) => {
+    const base = Date.parse('2026-10-31T10:00:00Z');
+    // 13 ordinary office hosts: tcp web, few conns, similar bytes
+    for (let h = 0; h < 13; h++) {
+      for (let i = 0; i < 8; i++) {
+        insertEvent(db, dsId, { ts: base + i * 600000, src_ip: `10.0.1.${h + 1}`, dst_ip: h % 2 ? '10.0.0.2' : '10.0.0.3', dst_port: 443, proto: 'tcp', duration_ms: 500 + i * 10, bytes_sent: 800, bytes_recv: 4000 });
+      }
+    }
+    // one exfil-ish host: many conns, many dsts, odd port, big uploads
+    for (let i = 0; i < 120; i++) {
+      insertEvent(db, dsId, { ts: base + (i % 4) * 3600000, src_ip: '10.0.1.200', dst_ip: `45.77.${i % 25}.${i % 13}`, dst_port: 8443, proto: 'tcp', duration_ms: 100, bytes_sent: 500000, bytes_recv: 100 });
+    }
+    const findings = huntIsoForest(db, dsId, {});
+    assert.ok(findings.length >= 1, 'flags at least the odd host');
+    assert.equal(findings[0].ip, '10.0.1.200', 'exfil host ranks first');
+    assert.ok(findings[0].topDeviations.length <= 2);
+    assert.ok(findings[0].topDeviations.some((d) => Math.abs(d.z) > 1), 'deviations are real outliers vs population');
+    // gate: a 5-host population has no baseline to compare against
+    const small = createDataset(db, 't1', 'events-small', 'events');
+    for (let i = 0; i < 5; i++) insertEvent(db, small.id, { ts: base + i, src_ip: `10.9.0.${i}`, dst_ip: '10.9.9.1', dst_port: 443, proto: 'tcp' });
+    assert.deepEqual(huntIsoForest(db, small.id, {}), [], 'too few hosts -> no findings, no false alarms');
   });
 });

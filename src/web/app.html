@@ -155,7 +155,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, ML outliers - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, ML outliers, isolation forest host outliers - and ranks everything into one triage queue.">?</span>
     </div>
     <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
   </section>
@@ -608,6 +608,15 @@ function renderMl(rows) {
     <div class="hint">neural net trained on the tenant's own hosts; a bad reconstruction = "doesn't look like the rest of the estate" - where to look, not a verdict</div>`);
 }
 
+function renderIsoForest(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Host outliers - isolation forest (${rows.length})`, `
+    <table><tr><th>host</th><th class="num">conns</th><th class="num">score</th><th>strongest deviations (z)</th></tr>
+    ${rows.map((r) => `<tr><td><b>${esc(r.ip)}</b></td><td class="num">${r.conns}</td><td class="num">${r.score}</td>
+      <td>${r.topDeviations.map((d) => `${esc(d.feature)} z=${d.z}`).join(', ')}</td></tr>`).join('')}</table>
+    <div class="hint">no trained model needed - each host is scored by how easily the forest isolates it from the population; where to look, not a verdict</div>`);
+}
+
 // ---------- ensemble triage workbench ----------
 // the queue keeps its rows so filters/sort/export re-render without re-fetching
 const queue = { rows: [], datasetLabel: '' };
@@ -818,7 +827,7 @@ async function runAll() {
   queue.datasetLabel = label;
   setBusy($('runAll'), true);
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'ml-anomaly', 'ensemble'];
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'iso-forest', 'ml-anomaly', 'ensemble'];
   const ENSEMBLE = names.length - 1;
   try {
     // allSettled: ml-anomaly legitimately 400s before ml-train has been run
@@ -856,6 +865,7 @@ ${any(17, (r) => renderRareUri(r.findings))}
 ${any(18, (r) => renderDga(r.findings))}
 ${any(19, (r) => renderAuthBrute(r.findings))}
 ${any(20, (r) => renderFastFlux(r.findings))}
+${any(21, (r) => renderIsoForest(r.findings))}
       ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3]?.findings ?? []);

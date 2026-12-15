@@ -1,7 +1,7 @@
 // Ensemble hunt: run every detector, merge into one ranked triage queue.
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux } from './hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -118,6 +118,9 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   for (const c of huntDnsClusters(db, datasetId, { limit: 5 }).clusters) {
     if (c.weirdness < 1.0) continue;
     rows.push({ hunt: 'dns-cluster', subject: c.samples[0] ?? `cluster ${c.cluster}`, score: Math.min(90, Math.round(c.weirdness * 30)), detail: `${c.size} odd names clustered together (e.g. ${c.samples.slice(0, 2).join(', ')})` });
+  }
+  for (const f of huntIsoForest(db, datasetId, { limit: 10 })) {
+    rows.push({ hunt: 'iso-forest', subject: f.ip, score: f.score, detail: `isolation forest outlier: ${f.topDeviations.map((d) => `${d.feature} z=${d.z}`).join(', ')}` });
   }
   try {
     const ml = await scoreHosts(db, datasetId, dbPath, tenant, 10);

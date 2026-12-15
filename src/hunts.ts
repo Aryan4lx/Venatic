@@ -1,7 +1,8 @@
 import { styleText } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Row } from './store.js';
-import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures } from './ml.js';
+import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures, isolationForest } from './ml.js';
+import { extractHostProfiles, standardizeRows, PROFILE_FEATURES } from './nn.js';
 import { hostRoles } from './netmap.js';
 import { isPrivateV4 } from './ranges.js';
 
@@ -1721,5 +1722,56 @@ export function renderAuthBrute(f: AuthBruteFinding[], o: HuntOpts): void {
     const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
     console.log(`${sev}  ${x.src} -> ${x.host}  ${x.failures} failures`);
     console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+// ---------- isolation forest host outliers (ml) ----------
+export interface IsoFinding {
+  ip: string;
+  score: number; // 10-95, scaled by distance below the best score (comparative only)
+  conns: number;
+  topDeviations: { feature: string; z: number }[]; // strongest |z| dims vs the population
+}
+/**
+ * Unsupervised host outliers: an isolation forest over the same per-host
+ * behavior vectors the autoencoder uses, but with no trained model required.
+ * Needs >= minHosts hosts to form a population; flags hosts whose average
+ * isolation path is much shorter than the population's (raw score > 0.5,
+ * the same cutoff sklearn's 'auto' contamination uses).
+ */
+export function huntIsoForest(db: DatabaseSync, datasetId: number, opts: { limit?: number; minHosts?: number } = {}): IsoFinding[] {
+  const limit = opts.limit ?? 25;
+  const minHosts = opts.minHosts ?? 12;
+  const hosts = extractHostProfiles(db, datasetId);
+  if (hosts.length < minHosts) return [];
+  const { data } = standardizeRows(hosts.map((h) => h.vector));
+  const raw = isolationForest(data, { seed: 0 });
+  const ranked = hosts
+    .map((h, i) => ({ host: h, raw: raw[i] }))
+    .filter((x) => x.raw > 0.5)
+    .sort((a, b) => b.raw - a.raw)
+    .slice(0, limit);
+  const best = ranked[0]?.raw ?? 1;
+  const byIp = new Map(hosts.map((h, i) => [h.ip, i]));
+  return ranked.map((x) => {
+    const z = data[byIp.get(x.host.ip) as number];
+    const devs = PROFILE_FEATURES.map((feature, i) => ({ feature, z: Math.round(z[i] * 100) / 100 }))
+      .sort((a, b) => Math.abs(b.z) - Math.abs(a.z))
+      .slice(0, 2);
+    return {
+      ip: x.host.ip,
+      score: Math.round(Math.max(10, Math.min(95, (x.raw / best) * 95))),
+      conns: x.host.vector[0], // raw conns (vector[0] is pre-standardization)
+      topDeviations: devs,
+    };
+  });
+}
+export function renderIsoForest(f: IsoFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`isolation forest host outliers: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.ip}`);
+    console.log(`     ${c('gray', x.topDeviations.map((d) => `${d.feature} z=${d.z.toFixed(2)}`).join(', '))}`);
   }
 }

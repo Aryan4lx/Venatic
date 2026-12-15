@@ -15,7 +15,7 @@ import {
   iterAdded, iterRemoved, iterChanged,
   type Dataset,
 } from '../store.js';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux } from '../hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux, huntIsoForest } from '../hunts.js';
 import { huntPolicy, inferProxies } from '../policy.js';
 import { huntGaps } from '../gaps.js';
 import { isInternalIp, tenantProfile, type HostProfile } from '../profile.js';
@@ -227,7 +227,7 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
   };
 }
 
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ensemble'] as const;
+const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'iso-forest', 'ensemble'] as const;
 
 function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
@@ -341,6 +341,9 @@ async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string
       break;
     case 'ml-anomaly':
       findings = await scoreHosts(db, ds.id, resolveDbPath(q.get('db') ?? undefined), tenant, num('limit') ?? 25);
+      break;
+    case 'iso-forest':
+      findings = huntIsoForest(db, ds.id, { limit: num('limit') });
       break;
     default: // 'ensemble' - name was validated above
       findings = await runEnsemble(db, ds.id, resolveDbPath(q.get('db') ?? undefined), tenant, num('limit') ?? 50);

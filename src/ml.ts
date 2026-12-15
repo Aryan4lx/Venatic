@@ -216,3 +216,80 @@ export function entropy(s: string): number {
   }
   return e;
 }
+
+// ---------- isolation forest ----------
+// deterministic PRNG so reruns on the same data give identical scores
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+/** Average path length of a failed BST search over n items (Liu et al. 2008). */
+function cFactor(n: number): number {
+  if (n <= 1) return 0;
+  if (n === 2) return 1;
+  return 2 * (Math.log(n - 1) + 0.5772156649) - (2 * (n - 1)) / n;
+}
+type IsoNode = { dim: number; splitVal: number; left: IsoNode | null; right: IsoNode | null; size: number };
+function isoLeaf(size: number): IsoNode {
+  return { dim: -1, splitVal: 0, left: null, right: null, size };
+}
+/** One iTree: recursively split the sample on a random feature at a random value. */
+function buildIsoTree(points: number[][], rows: number[], depth: number, maxDepth: number, rng: () => number): IsoNode {
+  if (depth >= maxDepth || rows.length <= 1) return isoLeaf(rows.length);
+  const dim = Math.floor(rng() * points[0].length);
+  let min = Infinity;
+  let max = -Infinity;
+  for (const r of rows) {
+    const v = points[r][dim];
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (max <= min) return isoLeaf(rows.length);
+  const splitVal = min + rng() * (max - min);
+  const leftRows: number[] = [];
+  const rightRows: number[] = [];
+  for (const r of rows) (points[r][dim] < splitVal ? leftRows : rightRows).push(r);
+  return {
+    dim,
+    splitVal,
+    left: buildIsoTree(points, leftRows, depth + 1, maxDepth, rng),
+    right: buildIsoTree(points, rightRows, depth + 1, maxDepth, rng),
+    size: rows.length,
+  };
+}
+function isoPathLen(node: IsoNode, value: number[], depth: number): number {
+  if (node.dim < 0) return depth + cFactor(node.size);
+  const next = value[node.dim] < node.splitVal ? node.left : node.right;
+  return next ? isoPathLen(next, value, depth + 1) : depth;
+}
+/**
+ * Isolation forest anomaly scores: one value per point in [0,1], higher = more
+ * anomalous (sklearn-compatible scaling). Deterministic given the seed.
+ */
+export function isolationForest(points: number[][], opts: { trees?: number; sample?: number; seed?: number } = {}): number[] {
+  const nTrees = opts.trees ?? 100;
+  const sampleSize = Math.min(opts.sample ?? 256, points.length);
+  const rng = mulberry32(opts.seed ?? 0);
+  const maxDepth = Math.ceil(Math.log2(Math.max(sampleSize, 2)));
+  const meanPaths: number[] = [];
+  for (let i = 0; i < points.length; i++) meanPaths.push(0);
+  for (let t = 0; t < nTrees; t++) {
+    // subsample without replacement by shuffling a copy (Fisher-Yates, seeded)
+    const idx: number[] = [];
+    for (let i = 0; i < points.length; i++) idx.push(i);
+    for (let i = idx.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [idx[i], idx[j]] = [idx[j], idx[i]];
+    }
+    const subset = idx.slice(0, sampleSize);
+    const root = buildIsoTree(points, subset, 0, maxDepth, rng);
+    for (const r of subset) meanPaths[r] += isoPathLen(root, points[r], 0);
+  }
+  const norm = cFactor(sampleSize) || 1;
+  return meanPaths.map((p) => Math.pow(2, -(p / nTrees) / norm));
+}

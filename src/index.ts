@@ -62,6 +62,8 @@ import {
   renderAuthBrute,
   huntFastFlux,
   renderFastFlux,
+  huntIsoForest,
+  renderIsoForest,
   huntHeader,
   c,
   formatBytes,
@@ -444,6 +446,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       case 'ml-anomaly':
         renderMl(await scoreHosts(db, ds.id, dbPath, tenant, limit), opts);
         break;
+      case 'iso-forest':
+        renderIsoForest(huntIsoForest(db, ds.id, { limit }), opts);
+        break;
       case 'lateral':
         renderLateral(huntLateral(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
         break;
@@ -766,8 +771,8 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, lateral, scan, transfer, exfil, policy, gaps, web, ddns-c2, resp-outlier, pcr, ingress, rare-uri, dga, auth-brute, fast-flux, ensemble, drift, peers, epochs)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
+  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, iso-forest, lateral, scan, transfer, exfil, policy, gaps, web, ddns-c2, resp-outlier, pcr, ingress, rare-uri, dga, auth-brute, fast-flux, ensemble, drift, peers, epochs)')
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'iso-forest', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')
