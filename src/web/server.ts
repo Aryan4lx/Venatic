@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, type Dirent } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { exec } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -93,6 +93,22 @@ function rmStagedUpload(path: string): void {
 function inStageRoot(p: string): boolean {
   const r = resolve(p);
   return r === STAGE_ROOT || r.startsWith(STAGE_ROOT + sep);
+}
+
+/** startup sweep: drop upload-* dirs abandoned by servers that died mid-upload (24h grace so a concurrent instance's in-flight uploads survive) */
+export function sweepStaleStage(root: string, maxAgeMs: number): void {
+  let entries: Dirent[];
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (!e.isDirectory() || !e.name.startsWith('upload-')) continue;
+    const full = join(root, e.name);
+    try {
+      // Windows cleaners reset dir mtimes, so age = older of birthtime/mtime; birthtime can be 0 on platforms without it
+      const st = statSync(full);
+      const born = st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
+      if (Date.now() - Math.min(born, st.mtimeMs) > maxAgeMs) rmSync(full, { recursive: true, force: true });
+    } catch { /* AV/indexer may hold a file; try again next start */ }
+  }
 }
 
 interface StageResult { ok: true; dir: string; file: string }
@@ -390,6 +406,7 @@ function profileSummary(db: DatabaseSync, tenant: string): ProfileSummary {
 
 export async function startServe(o: ServeOpts = {}): Promise<{ port: number; close(): void; url: string }> {
   const db = openDb(resolveDbPath(o.db));
+  sweepStaleStage(STAGE_ROOT, 24 * 3600 * 1000); // reclaim staged uploads left by servers that died mid-upload
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     try {

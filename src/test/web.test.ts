@@ -1,10 +1,10 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync, mkdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
-import { startServe } from '../web/server.js';
+import { startServe, sweepStaleStage } from '../web/server.js';
 
 // fixture db: one tenant with two dns datasets and one events dataset
 const dir = mkdtempSync(join(tmpdir(), 'th-web-'));
@@ -488,6 +488,25 @@ test('GET /api/hunt drift: learned baseline findings + honest single-dataset not
   const single = await getJson('/api/hunt?tenant=ml-gui&hunt=drift');
   assert.equal(single.status, 200);
   assert.match(single.body.note ?? '', /no learned baseline yet/);
+});
+
+test('sweepStaleStage removes old upload dirs, keeps fresh ones and foreign names', () => {
+  const root = mkdtempSync(join(tmpdir(), 'th-stage-sweep-'));
+  try {
+    mkdirSync(join(root, 'upload-old'), { recursive: true });
+    writeFileSync(join(root, 'upload-old', 'conn.log'), '#path\tconn\n');
+    const old = new Date(Date.now() - 25 * 3600 * 1000);
+    utimesSync(join(root, 'upload-old'), old, old);
+    mkdirSync(join(root, 'upload-fresh'), { recursive: true });
+    writeFileSync(join(root, 'upload-fresh', 'conn.log'), '#path\tconn\n');
+    mkdirSync(join(root, 'not-an-upload'), { recursive: true });
+    sweepStaleStage(root, 24 * 3600 * 1000);
+    assert.ok(!existsSync(join(root, 'upload-old')), 'stale upload dir removed');
+    assert.ok(existsSync(join(root, 'upload-fresh')), 'fresh upload dir kept');
+    assert.ok(existsSync(join(root, 'not-an-upload')), 'non-upload entry untouched');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('GET /api/hunt peers + epochs: payload shape and honest notes', async () => {
