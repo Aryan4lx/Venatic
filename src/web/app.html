@@ -49,6 +49,7 @@
   .bar.hi i { background: var(--red); } .bar.md i { background: var(--yellow); } .bar.lo i { background: #2ea04366; }
   .up { color: var(--red); } .down { color: var(--green); }
   .meta { color: var(--muted); font-size: 12px; margin: 4px 0; }
+  .brief { white-space: pre-wrap; padding: 10px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); margin: 10px 0; }
   .empty { color: var(--muted); padding: 14px 0; font-style: italic; }
   .error { color: var(--red); padding: 10px 14px; border: 1px solid var(--red); border-radius: 6px; background: #f8514911; margin: 10px 0; }
   .bad { color: var(--red); padding: 4px 0; }
@@ -156,8 +157,11 @@
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
       <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, ML outliers, isolation forest host outliers - and ranks everything into one triage queue.">?</span>
+      <button id="brief">Briefing</button>
+      <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the configured local LLM for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL on the server - nothing leaves the machine except the findings JSON itself.">?</span>
     </div>
     <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
+    <div id="briefOut" aria-live="polite"></div>
   </section>
 
   <section id="tab-diff" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-diff" hidden>
@@ -875,6 +879,18 @@ ${any(21, (r) => renderIsoForest(r.findings))}
   finally { setBusy($('runAll'), false); }
 }
 
+async function briefing() {
+  const out = $('briefOut');
+  if (!queue.rows?.length) { showError(out, new Error('run all hunts first - briefing sends the triage queue to the model')); return; }
+  setBusy($('brief'), true);
+  out.innerHTML = '<div class="empty">briefing...</div>';
+  try {
+    const r = await apiPost('/api/brief', { tenant: state.tenant, datasetLabel: $('huntDs').value, rows: queue.rows });
+    setHtml(out, `<h2>LLM briefing</h2><div class="meta">${esc(r.model)} - ${esc(r.generated_at)}</div><div class="brief">${esc(r.brief)}</div>`);
+  } catch (err) { showError(out, err); }
+  finally { setBusy($('brief'), false); }
+}
+
 // ---------- network map ----------
 let netSimRun = 0;
 function fmtStamp(ms) {
@@ -1116,6 +1132,7 @@ async function runBaseline() {
 
 $('runDiff').onclick = runDiff;
 $('runAll').onclick = runAll;
+$('brief').onclick = briefing;
 $('runNet').onclick = runNet;
 $('runBaseline').onclick = runBaseline;
 
