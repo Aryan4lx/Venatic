@@ -190,13 +190,62 @@ async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true
 }
 
 interface TrainBody { tenant?: string; label?: string; epochs?: number }
-
 async function handleMlTrain(db: DatabaseSync, dbOpt: string | undefined, b: TrainBody): Promise<unknown> {
   if (!b.tenant) throw new Error('tenant is required');
   const ds = resolveEventsDataset(db, b.tenant, b.label ?? null);
   const epochs = b.epochs === undefined ? 60 : b.epochs;
   if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 500) throw new Error('epochs must be an integer between 1 and 500');
   return trainAutoencoder(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
+}
+
+interface BriefBody { tenant?: string; datasetLabel?: string; rows?: unknown[] }
+
+const BRIEF_MAX_ROWS = 100;
+const BRIEF_PROMPT = 'You are a SOC triage assistant for threat-hunt findings. Ground every claim in the FINDINGS JSON below; never invent hosts, IPs, URIs, or events. Output exactly these sections: Summary (2-3 sentences), Likely real threats (ranked with scores), Likely benign noise (with reasons from the data), First three things to open. Be concise.';
+
+function buildBriefPrompt(tenant: string, datasetLabel: string, rows: unknown[]): string {
+  return `${BRIEF_PROMPT}\nTenant: ${tenant} - dataset: ${datasetLabel}\nFINDINGS JSON:\n${JSON.stringify(rows)}`;
+}
+
+/** an Error carrying an HTTP status for the route's statusOf() mapper */
+function httpErr(statusCode: number, message: string): Error {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+async function callLlm(endpoint: string, model: string, prompt: string, timeoutMs = 120000): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.2 }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw httpErr(502, `llm request failed: ${err instanceof Error ? err.message : String(err)} (${endpoint})`);
+  }
+  if (!res.ok) throw httpErr(502, `llm request failed: HTTP ${res.status} from ${endpoint}`);
+  let parsed: { choices?: Array<{ message?: { content?: string } }> };
+  try {
+    parsed = await res.json() as typeof parsed;
+  } catch {
+    throw httpErr(502, `llm request failed: non-JSON response from ${endpoint}`);
+  }
+  const content = parsed.choices?.[0]?.message?.content;
+  if (typeof content !== 'string') throw httpErr(502, `llm request failed: no message content in response from ${endpoint}`);
+  return content;
+}
+
+async function handleBrief(b: BriefBody): Promise<unknown> {
+  const endpoint = process.env.THREATHUNT_LLM_URL;
+  const model = process.env.THREATHUNT_LLM_MODEL;
+  if (!endpoint || !model) throw new Error('briefing not configured - set THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL');
+  const rows = Array.isArray(b.rows) ? b.rows : [];
+  if (!rows.length) throw new Error('no findings to brief - run all hunts first');
+  const shown = rows.slice(0, BRIEF_MAX_ROWS);
+  const capNote = rows.length > BRIEF_MAX_ROWS ? `Note: showing first ${BRIEF_MAX_ROWS} of ${rows.length} findings.\n` : '';
+  const brief = await callLlm(endpoint, model, capNote + buildBriefPrompt(b.tenant ?? 'unknown', b.datasetLabel ?? 'unknown', shown));
+  return { brief, model, generated_at: new Date().toISOString() };
 }
 
 function sendFile(res: ServerResponse, path: string, type: string): void {
@@ -438,6 +487,8 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           return sendJson(res, 200, await handleImport(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportBody));
         case req.method === 'POST' && url.pathname === '/api/ml-train':
           return sendJson(res, 200, await handleMlTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody));
+        case req.method === 'POST' && url.pathname === '/api/brief':
+          return sendJson(res, 200, await handleBrief((JSON.parse((await readBody(req)) || '{}') ?? {}) as BriefBody));
         case url.pathname === '/':
           return sendFile(res, asset('app.html'), 'text/html; charset=utf-8');
         case url.pathname === '/chart.umd.js':

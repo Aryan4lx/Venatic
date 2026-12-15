@@ -636,6 +636,79 @@ test('failed staged import (unknown kind) removes the staged dir', async () => {
   assert.equal(existsSync(s.body.dir), false, 'failure path cleaned the staged dir');
 });
 
+// ---------- LLM briefing (/api/brief) ----------
+
+interface MockLlm { url: string; requests: string[]; server: import('node:http').Server }
+
+async function startMockLlm(reply: (reqBody: any) => { status: number; body: string }): Promise<MockLlm> {
+  const http = await import('node:http');
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    let data = '';
+    req.on('data', (c) => { data += c; });
+    req.on('end', () => {
+      requests.push(data);
+      const { status, body } = reply(data ? JSON.parse(data) : {});
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(body);
+    });
+  });
+  await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  return { url: `http://127.0.0.1:${port}`, requests, server };
+}
+
+const briefRows = [
+  { hunt: 'beaconing', subject: '10.0.0.5 -> 203.0.113.66:443', score: 99, detail: '45 conns at 60s intervals' },
+  { hunt: 'volume', subject: '10.0.0.9', score: 40, detail: 'traffic spike vs baseline' },
+];
+
+async function startBriefServer(): Promise<{ url: string; close(): void }> {
+  const small = mkdtempSync(join(tmpdir(), 'th-brief-'));
+  const srv = await startServe({ db: join(small, 'brief.db'), port: 0, open: false });
+  return { url: srv.url, close: () => srv.close() };
+}
+
+function withLlmEnv<T>(fn: () => Promise<T>): Promise<T> {
+  process.env.THREATHUNT_LLM_URL = 'set-in-test';
+  process.env.THREATHUNT_LLM_MODEL = 'set-in-test';
+  return fn().finally(() => {
+    delete process.env.THREATHUNT_LLM_URL;
+    delete process.env.THREATHUNT_LLM_MODEL;
+  });
+}
+
+async function postBrief(url: string, body: unknown): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${url}/api/brief`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json() };
+}
+
+test('POST /api/brief sends the rows to the configured LLM and returns its text', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'MOCK BRIEF' } }] }) }));
+    const brief = await startBriefServer();
+    try {
+      process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+      process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+      const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+      assert.equal(status, 200);
+      assert.equal(body.brief, 'MOCK BRIEF');
+      assert.equal(body.model, 'mock-model');
+      assert.ok(!Number.isNaN(Date.parse(body.generated_at)), 'generated_at is a date');
+      assert.equal(llm.requests.length, 1);
+      const sent = JSON.parse(llm.requests[0]);
+      assert.equal(sent.model, 'mock-model');
+      const prompt: string = sent.messages[0].content;
+      assert.ok(prompt.includes('FINDINGS JSON:'), 'prompt carries the findings marker');
+      assert.ok(prompt.includes('10.0.0.5 -> 203.0.113.66:443'), 'prompt carries the row subject');
+      assert.ok(prompt.includes('beaconing'), 'prompt carries the hunt name');
+    } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);
