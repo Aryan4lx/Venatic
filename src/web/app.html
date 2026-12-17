@@ -219,7 +219,7 @@
       <button class="primary" id="runAll">Run all hunts</button>
       <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, misconfigurations, ML outliers, isolation forest host outliers, known-bad intel hits - and ranks everything into one triage queue.">?</span>
       <button id="brief">Briefing</button>
-      <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the configured local LLM for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL on the server - nothing leaves the machine except the findings JSON itself.">?</span>
+      <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the LLM configured on the server for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL. By default the endpoint must be loopback (localhost, 127.0.0.1, ::1) so findings stay on this machine; only set THREATHUNT_LLM_ALLOW_REMOTE=1 if you intend to send findings JSON to a remote endpoint.">?</span>
     </div>
     <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
     <div id="briefOut" aria-live="polite"></div>

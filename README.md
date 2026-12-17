@@ -278,6 +278,17 @@ Large diffs are capped at 5,000 rows per section in the UI; `download CSV` on
 Baseline diff and the CLI `--csv` export stream the complete diff. Raw-event
 search displays at most 200 rows, while its CSV export streams every match.
 
+### Optional LLM briefing
+
+The dashboard Briefing button sends the current triage queue (first 100 rows)
+to an OpenAI-compatible chat completions endpoint for a written first-read.
+It is disabled unless `THREATHUNT_LLM_URL` and `THREATHUNT_LLM_MODEL` are set
+on the server process. By default the endpoint must be loopback (`localhost`,
+`127.0.0.1`, or `::1`) so findings stay on the machine. To send findings JSON
+to a remote endpoint, explicitly set `THREATHUNT_LLM_ALLOW_REMOTE=1`; only do
+that when you intend findings to leave the machine. Requests time out after
+120 seconds.
+
 ## Tests
 
 ```sh

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, deleteDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
 import { eventsCsv, type EventRow } from '../events.js';
-import { startServe, sweepStaleStage, callLlm } from '../web/server.js';
+import { startServe, sweepStaleStage, callLlm, briefingEndpointAllowed } from '../web/server.js';
 
 // fixture db: one tenant with two dns datasets and one events dataset
 const dir = mkdtempSync(join(tmpdir(), 'th-web-'));
@@ -1144,7 +1144,7 @@ test('failed staged import (unknown kind) removes the staged dir', async () => {
 
 interface MockLlm { url: string; requests: string[]; server: import('node:http').Server }
 
-async function startMockLlm(reply: (reqBody: any) => { status: number; body: string }): Promise<MockLlm> {
+async function startMockLlm(reply: (reqBody: any) => { status: number; body: string }, host = '127.0.0.1'): Promise<MockLlm> {
   const http = await import('node:http');
   const requests: string[] = [];
   const server = http.createServer((req, res) => {
@@ -1157,9 +1157,9 @@ async function startMockLlm(reply: (reqBody: any) => { status: number; body: str
       res.end(body);
     });
   });
-  await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
+  await new Promise<void>((res) => server.listen(0, host, res));
   const port = (server.address() as import('node:net').AddressInfo).port;
-  return { url: `http://127.0.0.1:${port}`, requests, server };
+  return { url: `http://${host}:${port}`, requests, server };
 }
 
 const briefRows = [
@@ -1174,7 +1174,7 @@ async function startBriefServer(): Promise<{ url: string; close(): void }> {
 }
 
 function withLlmEnv<T>(fn: () => Promise<T>): Promise<T> {
-  process.env.THREATHUNT_LLM_URL = 'set-in-test';
+  process.env.THREATHUNT_LLM_URL = 'http://127.0.0.1:9/v1/chat/completions';
   process.env.THREATHUNT_LLM_MODEL = 'set-in-test';
   return fn().finally(() => {
     delete process.env.THREATHUNT_LLM_URL;
@@ -1207,6 +1207,58 @@ test('POST /api/brief sends the rows to the configured LLM and returns its text'
       assert.ok(prompt.includes('10.0.0.5 -> 203.0.113.66:443'), 'prompt carries the row subject');
       assert.ok(prompt.includes('beaconing'), 'prompt carries the hunt name');
     } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
+test('briefingEndpointAllowed accepts loopback http(s) endpoints only', () => {
+  assert.equal(briefingEndpointAllowed('http://127.0.0.1:8080/v1/chat/completions'), true);
+  assert.equal(briefingEndpointAllowed('http://localhost:11434/v1/chat/completions'), true);
+  assert.equal(briefingEndpointAllowed('http://[::1]:8080/v1/chat/completions'), true);
+  assert.equal(briefingEndpointAllowed('https://example.com/v1/chat/completions'), false);
+  assert.equal(briefingEndpointAllowed('http://127.0.0.2:8080/v1/chat/completions'), false);
+  assert.equal(briefingEndpointAllowed('file:///tmp/model'), false);
+  assert.equal(briefingEndpointAllowed('not a url'), false);
+});
+
+test('POST /api/brief rejects non-loopback LLM endpoints unless explicitly opted in', async () => {
+  await withLlmEnv(async () => {
+    const brief = await startBriefServer();
+    const hadAllow = process.env.THREATHUNT_LLM_ALLOW_REMOTE;
+    delete process.env.THREATHUNT_LLM_ALLOW_REMOTE;
+    process.env.THREATHUNT_LLM_URL = 'https://example.com/v1/chat/completions';
+    process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+    try {
+      const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+      assert.equal(status, 400);
+      assert.match(body.error, /loopback/);
+      assert.ok(body.error.includes('THREATHUNT_LLM_ALLOW_REMOTE=1'));
+    } finally {
+      if (hadAllow === undefined) delete process.env.THREATHUNT_LLM_ALLOW_REMOTE;
+      else process.env.THREATHUNT_LLM_ALLOW_REMOTE = hadAllow;
+      brief.close();
+    }
+  });
+});
+
+test('POST /api/brief allows a non-loopback endpoint once THREATHUNT_LLM_ALLOW_REMOTE=1', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'REMOTE OPT-IN' } }] }) }), '127.0.0.2');
+    const brief = await startBriefServer();
+    const hadAllow = process.env.THREATHUNT_LLM_ALLOW_REMOTE;
+    process.env.THREATHUNT_LLM_ALLOW_REMOTE = '1';
+    process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+    process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+    try {
+      const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+      assert.equal(status, 200, body.error);
+      assert.equal(body.brief, 'REMOTE OPT-IN');
+      assert.equal(llm.requests.length, 1);
+    } finally {
+      if (hadAllow === undefined) delete process.env.THREATHUNT_LLM_ALLOW_REMOTE;
+      else process.env.THREATHUNT_LLM_ALLOW_REMOTE = hadAllow;
       brief.close();
       llm.server.close();
     }

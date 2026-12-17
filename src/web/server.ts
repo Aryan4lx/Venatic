@@ -263,10 +263,37 @@ export async function callLlm(endpoint: string, model: string, prompt: string, t
   return content;
 }
 
+export function briefingEndpointAllowed(endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function assertBriefEndpointAllowed(endpoint: string): void {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new Error('THREATHUNT_LLM_URL is not a valid URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('THREATHUNT_LLM_URL must use http or https');
+  }
+  if (!briefingEndpointAllowed(endpoint) && process.env.THREATHUNT_LLM_ALLOW_REMOTE !== '1') {
+    throw new Error('briefing endpoint must be loopback (localhost, 127.0.0.1, ::1) - set THREATHUNT_LLM_ALLOW_REMOTE=1 to allow sending findings to a remote endpoint');
+  }
+}
+
 async function handleBrief(b: BriefBody): Promise<unknown> {
   const endpoint = process.env.THREATHUNT_LLM_URL;
   const model = process.env.THREATHUNT_LLM_MODEL;
   if (!endpoint || !model) throw new Error('briefing not configured - set THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL');
+  assertBriefEndpointAllowed(endpoint);
   const rows = Array.isArray(b.rows) ? b.rows : [];
   if (!rows.length) throw new Error('no findings to brief - run all hunts first');
   const shown = rows.slice(0, BRIEF_MAX_ROWS);
