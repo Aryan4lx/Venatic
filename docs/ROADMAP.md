@@ -117,7 +117,7 @@ M = a few sessions, L = multi-session.
   next-action guide (Import -> Run hunts -> Triage), recent runs, dataset
   health, unread/notes count, and quick links. Replace the empty "run all hunts
   to triage" dead end with a guided start.
-- [ ] **P1.3 Reduce navigation fragmentation.** Reorganize the 10 flat tabs
+- [x] **P1.3 Reduce navigation fragmentation.** Reorganize the 10 flat tabs
   into 4 workspaces: Triage (queue + detectors), Investigate (events, host,
   network, diff, book), Environment (learning, coverage, inventory, intel,
   rules), Operations (data & models, schedules, settings). Keep deep links to

@@ -78,8 +78,12 @@
   summary { cursor: pointer; color: var(--muted); }
   #volumeChart { max-height: 320px; margin: 10px 0; }
   .hint { color: var(--muted); font-size: 12px; }
-  .tabbar { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); background: var(--panel); overflow-x: auto; }
-  .tab { background: none; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--muted); padding: 7px 14px; flex: none; white-space: nowrap; }
+  .tabbar { display: flex; gap: 4px; padding: 8px 20px; border-bottom: 1px solid var(--border); background: var(--panel); overflow-x: auto; align-items: center; }
+  .wstab { background: none; border: 1px solid transparent; border-radius: 6px; color: var(--muted); padding: 6px 12px; flex: none; white-space: nowrap; font: inherit; cursor: pointer; }
+  .wstab:hover { color: var(--fg); }
+  .wstab.active { color: var(--accent); border-color: var(--border); background: var(--bg); font-weight: 600; }
+  .subnav { display: flex; gap: 4px; padding: 6px 20px 0; border-bottom: 1px solid var(--border); background: var(--panel); overflow-x: auto; }
+  .tab { background: none; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--muted); padding: 6px 12px; flex: none; white-space: nowrap; }
   .tab:hover { color: var(--fg); }
   .tab.active { color: var(--accent); border-color: var(--border); background: var(--bg); margin-bottom: -1px; }
   [hidden] { display: none !important; }
@@ -128,9 +132,9 @@
   #evHead span { font-weight: 600; }
   .ev-btn, #evClose, #evExport { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; }
   .ev-btn:hover, #evClose:hover, #evExport:hover { border-color: var(--accent); }
-  .tabbar { scrollbar-width: thin; }
-  .tabbar::-webkit-scrollbar { height: 4px; }
-  .tabbar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  .tabbar, .subnav { scrollbar-width: thin; }
+  .tabbar::-webkit-scrollbar, .subnav::-webkit-scrollbar { height: 4px; }
+  .tabbar::-webkit-scrollbar-thumb, .subnav::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
   .supp-scroll { overflow-x: auto; }
   #suppListOut td:nth-child(3) code { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
   #suppListOut td:nth-child(5), #suppListOut td:nth-child(6) { white-space: nowrap; }
@@ -198,8 +202,9 @@
     header { padding: 10px 12px; flex-wrap: wrap; }
   }
   @media (max-width: 720px) {
-    .tabbar { overflow-x: auto; padding: 8px 8px 0; }
-    .tab { white-space: nowrap; }
+    .tabbar { overflow-x: auto; padding: 8px 8px; }
+    .subnav { padding: 6px 8px 0; }
+    .wstab, .tab { white-space: nowrap; }
     table { display: block; overflow-x: auto; }
     #suppListOut table { display: table; min-width: 680px; }
     #fbListOut table { display: table; min-width: 680px; }
@@ -217,18 +222,25 @@
   <h1>venatic<span>.</span></h1>
   <div class="sub">threat hunting for SOC teams</div>
 </header>
-<nav class="tabbar" aria-label="dashboard sections" role="tablist">
-  <button class="tab active" data-tab="overview" role="tab" aria-selected="true" aria-controls="tab-overview" id="tabbtn-overview">Overview</button>
-  <button class="tab" data-tab="hunts" role="tab" aria-selected="false" aria-controls="tab-hunts" id="tabbtn-hunts" tabindex="-1">Hunts</button>
+<nav class="tabbar" aria-label="workspaces">
+  <button class="wstab active" data-ws="overview" id="wsbtn-overview" aria-current="page">Overview</button>
+  <button class="wstab" data-ws="triage">Triage</button>
+  <button class="wstab" data-ws="investigate">Investigate</button>
+  <button class="wstab" data-ws="environment">Environment</button>
+  <button class="wstab" data-ws="operations">Operations</button>
+</nav>
+<nav class="subnav" id="subnav" aria-label="views" role="tablist" hidden>
+  <button class="tab" data-tab="hunts" role="tab" aria-selected="false" aria-controls="tab-hunts" id="tabbtn-hunts" tabindex="-1">Hunts &amp; queue</button>
+  <button class="tab" data-tab="events" role="tab" aria-selected="false" aria-controls="tab-events" id="tabbtn-events" tabindex="-1">Events</button>
+  <button class="tab" data-tab="net" role="tab" aria-selected="false" aria-controls="tab-net" id="tabbtn-net" tabindex="-1">Network &amp; hosts</button>
   <button class="tab" data-tab="diff" role="tab" aria-selected="false" aria-controls="tab-diff" id="tabbtn-diff" tabindex="-1">Baseline diff</button>
-  <button class="tab" data-tab="net" role="tab" aria-selected="false" aria-controls="tab-net" id="tabbtn-net" tabindex="-1">Network</button>
-  <button class="tab" data-tab="baseline" role="tab" aria-selected="false" aria-controls="tab-baseline" id="tabbtn-baseline" tabindex="-1">Learning</button>
-  <button class="tab" data-tab="coverage" role="tab" aria-selected="false" aria-controls="tab-coverage" id="tabbtn-coverage" tabindex="-1">Coverage</button>
-  <button class="tab" data-tab="intel" role="tab" aria-selected="false" aria-controls="tab-intel" id="tabbtn-intel" tabindex="-1">Intel</button>
-  <button class="tab" data-tab="allow" role="tab" aria-selected="false" aria-controls="tab-allow" id="tabbtn-allow" tabindex="-1">Allow-list</button>
   <button class="tab" data-tab="book" role="tab" aria-selected="false" aria-controls="tab-book" id="tabbtn-book" tabindex="-1">Hunting book</button>
-  <button class="tab" data-tab="schedules" role="tab" aria-selected="false" aria-controls="tab-schedules" id="tabbtn-schedules" tabindex="-1">Schedules</button>
+  <button class="tab" data-tab="baseline" role="tab" aria-selected="false" aria-controls="tab-baseline" id="tabbtn-baseline" tabindex="-1">Learning</button>
+  <button class="tab" data-tab="coverage" role="tab" aria-selected="false" aria-controls="tab-coverage" id="tabbtn-coverage" tabindex="-1">Coverage &amp; inventory</button>
+  <button class="tab" data-tab="intel" role="tab" aria-selected="false" aria-controls="tab-intel" id="tabbtn-intel" tabindex="-1">Intel</button>
+  <button class="tab" data-tab="allow" role="tab" aria-selected="false" aria-controls="tab-allow" id="tabbtn-allow" tabindex="-1">Allow-list &amp; rules</button>
   <button class="tab" data-tab="data" role="tab" aria-selected="false" aria-controls="tab-data" id="tabbtn-data" tabindex="-1">Data &amp; models</button>
+  <button class="tab" data-tab="schedules" role="tab" aria-selected="false" aria-controls="tab-schedules" id="tabbtn-schedules" tabindex="-1">Schedules</button>
 </nav>
 <main>
   <div class="scopebar" id="scopebar" aria-label="active context">
@@ -247,7 +259,7 @@
     <span class="ctx-chip" id="ctxSched">schedules: -</span>
   </div>
 
-  <section id="tab-overview" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-overview">
+  <section id="tab-overview" class="tabpane" role="tabpanel" aria-labelledby="wsbtn-overview">
     <p class="purpose">Start here: confirm what data is loaded, run hunts on the active dataset, then work the ranked queue. Everything updates as the active tenant and dataset change above.</p>
     <div id="overviewOut" aria-live="polite"><div class="empty">loading overview...</div></div>
   </section>
@@ -453,8 +465,37 @@
     <div id="schedOut"></div>
   </section>
 
+  <section id="tab-events" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-events" hidden>
+    <p class="purpose">Search raw event rows from a Zeek or SIEM import by exact fields, time window or free text, then inspect matched rows or export the full match set as CSV.</p>
+    <h2>Search raw events</h2>
+    <form id="evForm" class="form">
+      <label for="evDs">events dataset</label>
+      <div><select id="evDs"></select>
+        <span class="help" tabindex="0" title="Raw event rows come from events datasets imported from Zeek or SIEM logs.">?</span></div>
+      <label for="evSrc">source IP</label>
+      <div><input id="evSrc" type="text" placeholder="exact match, e.g. 10.0.0.5"></div>
+      <label for="evDst">destination IP</label>
+      <div><input id="evDst" type="text" placeholder="exact match, e.g. 203.0.113.66"></div>
+      <label for="evPort">destination port</label>
+      <div><input id="evPort" type="number" min="1" max="65535" placeholder="e.g. 445"></div>
+      <label for="evProto">protocol</label>
+      <div><input id="evProto" type="text" placeholder="tcp, udp, ..."></div>
+      <label for="evFrom">from (local)</label>
+      <div><input id="evFrom" type="datetime-local" step="1"></div>
+      <label for="evTo">to (local)</label>
+      <div><input id="evTo" type="datetime-local" step="1">
+        <span class="help" tabindex="0" title="Optional inclusive time window entered in your local timezone. Result times are displayed in UTC.">?</span></div>
+      <label for="evQ">text search</label>
+      <div><input id="evQ" type="text" maxlength="200" placeholder="IP, host, URI, user agent, DNS answer or raw log text">
+        <span class="help" tabindex="0" title="Case-insensitive substring across source/destination IP, destination host, URI, user agent, DNS answers and the original SIEM log line when retained. Port numbers are not searched by text - use destination port above; the newest 200 matches are shown.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Search</button></div>
+    </form>
+    <div id="evOut" aria-live="polite"></div>
+  </section>
+
   <section id="tab-data" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-data" hidden>
-    <p class="purpose">Bring logs in (server path or browser upload), train the outlier model, manage stored datasets.</p>
+    <p class="purpose">Bring logs in (server path or browser upload), manage stored datasets and train or inspect the ML models.</p>
     <h2>Import data</h2>
     <form id="ingestForm" class="form">
       <label for="ingTenant">tenant</label>
@@ -562,32 +603,6 @@
     </form>
     <div id="protoScanOut" aria-live="polite"></div>
 
-    <h2>Search raw events</h2>
-    <form id="evForm" class="form">
-      <label for="evDs">events dataset</label>
-      <div><select id="evDs"></select>
-        <span class="help" tabindex="0" title="Raw event rows come from events datasets imported from Zeek or SIEM logs.">?</span></div>
-      <label for="evSrc">source IP</label>
-      <div><input id="evSrc" type="text" placeholder="exact match, e.g. 10.0.0.5"></div>
-      <label for="evDst">destination IP</label>
-      <div><input id="evDst" type="text" placeholder="exact match, e.g. 203.0.113.66"></div>
-      <label for="evPort">destination port</label>
-      <div><input id="evPort" type="number" min="1" max="65535" placeholder="e.g. 445"></div>
-      <label for="evProto">protocol</label>
-      <div><input id="evProto" type="text" placeholder="tcp, udp, ..."></div>
-      <label for="evFrom">from (local)</label>
-      <div><input id="evFrom" type="datetime-local" step="1"></div>
-      <label for="evTo">to (local)</label>
-      <div><input id="evTo" type="datetime-local" step="1">
-        <span class="help" tabindex="0" title="Optional inclusive time window entered in your local timezone. Result times are displayed in UTC.">?</span></div>
-      <label for="evQ">text search</label>
-      <div><input id="evQ" type="text" maxlength="200" placeholder="IP, host, URI, user agent, DNS answer or raw log text">
-        <span class="help" tabindex="0" title="Case-insensitive substring across source/destination IP, destination host, URI, user agent, DNS answers and the original SIEM log line when retained. Port numbers are not searched by text - use destination port above; the newest 200 matches are shown.">?</span></div>
-      <div></div>
-      <div><button class="primary" type="submit">Search</button></div>
-    </form>
-    <div id="evOut" aria-live="polite"></div>
-
     <h2>Stored datasets</h2>
     <div id="dsMsg" aria-live="polite"></div>
     <div id="dsListOut"></div>
@@ -614,7 +629,20 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', models: null, lastRun: null, running: null };
-const TAB_NAMES = new Set([...document.querySelectorAll('.tab')].map((b) => b.dataset.tab));
+const WORKSPACES = {
+  triage: { views: ['hunts'], defaultTab: 'hunts' },
+  investigate: { views: ['events', 'net', 'diff', 'book'], defaultTab: 'events' },
+  environment: { views: ['baseline', 'coverage', 'intel', 'allow'], defaultTab: 'baseline' },
+  operations: { views: ['data', 'schedules'], defaultTab: 'data' },
+};
+const workspaceLast = {};
+function workspaceForTab(tab) {
+  for (const [ws, cfg] of Object.entries(WORKSPACES)) {
+    if (cfg.views.includes(tab)) return ws;
+  }
+  return 'overview';
+}
+const TAB_NAMES = new Set(['overview', ...[...document.querySelectorAll('.tab')].map((b) => b.dataset.tab)]);
 // generation token: switching tenant/dataset invalidates in-flight renders from the old scope
 let renderGen = 0;
 let diffPair = null;
@@ -760,10 +788,28 @@ function restoreQueueFilters() {
 }
 
 // ---------- tabs ----------
+function showWorkspace(ws) {
+  if (ws === 'overview') { showTab('overview'); return; }
+  const cfg = WORKSPACES[ws];
+  if (!cfg) return;
+  showTab(workspaceLast[ws] || cfg.defaultTab);
+}
 function showTab(name, opts = {}) {
   if (!TAB_NAMES.has(name)) name = 'overview';
   state.tab = name;
+  const ws = workspaceForTab(name);
+  if (ws !== 'overview') workspaceLast[ws] = name;
+  for (const b of document.querySelectorAll('.wstab')) {
+    const on = b.dataset.ws === ws;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
+  const subnav = $('subnav');
+  subnav.hidden = ws === 'overview';
+  const views = ws === 'overview' ? [] : WORKSPACES[ws].views;
   for (const b of document.querySelectorAll('.tab')) {
+    b.hidden = !views.includes(b.dataset.tab);
     const on = b.dataset.tab === name;
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', String(on));
@@ -2699,13 +2745,28 @@ async function runDrift() {
 }
 $('runDrift').onclick = runDrift;
 for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
-// roving-tabindex tablist: arrow keys move between tabs
+for (const b of document.querySelectorAll('.wstab')) b.onclick = () => showWorkspace(b.dataset.ws);
+// roving-tabindex navigation: arrows move within the active workspace's view tabs or the workspace bar
 document.querySelector('.tabbar').addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  const tabs = [...document.querySelectorAll('.tab')];
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+  const wsTabs = [...document.querySelectorAll('.wstab')];
+  const i = wsTabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const next = e.key === 'Home' ? wsTabs[0]
+    : e.key === 'End' ? wsTabs[wsTabs.length - 1]
+    : wsTabs[(i + (e.key === 'ArrowRight' ? 1 : wsTabs.length - 1)) % wsTabs.length];
+  next.focus();
+  showWorkspace(next.dataset.ws);
+  e.preventDefault();
+});
+$('subnav').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+  const tabs = [...$('subnav').querySelectorAll('.tab:not([hidden])')];
   const i = tabs.indexOf(document.activeElement);
   if (i < 0) return;
-  const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  const next = e.key === 'Home' ? tabs[0]
+    : e.key === 'End' ? tabs[tabs.length - 1]
+    : tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
   next.focus();
   showTab(next.dataset.tab);
   e.preventDefault();

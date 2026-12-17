@@ -250,6 +250,11 @@ data -> Run hunts -> Triage findings), recent all-hunts and schedule runs,
 dataset/model/note health and quick links to the main work areas; it updates
 after run-all, notes, imports and schedule runs, and empty hunt queues link
 back to it
+- navigation is grouped into four workspaces below the Overview landing view:
+  Triage (Hunts & queue), Investigate (Events, Network & hosts, Baseline diff,
+  Hunting book), Environment (Learning, Coverage & inventory, Intel,
+  Allow-list & rules), and Operations (Data & models, Schedules); every view
+  keeps its `#tab=...` deep link and old links continue to work
 - the context bar stays on every tab with tenant, active events dataset,
   model readiness, last hunt run and schedule status; changing tenant or
   dataset there updates the event dataset pickers across tabs (protocol-prefix
@@ -258,8 +263,8 @@ back to it
   kept in localStorage, so reload and browser back/forward restore the view
 - pick a tenant, browse and remove stored datasets, import Zeek/SIEM/DNS CSV/
   protocol-prefix datasets, train the host, log-line, and protocol-prefix models
-  and see which models are trained or stale, scan prefix anomalies, search raw
-  event rows on the Data tab
+  and see which models are trained or stale, scan prefix anomalies, and search
+  raw event rows on the Investigate -> Events view
   (source/destination IP, destination port, protocol, an inclusive local-time
   window and free-text across IPs, host, URI, user agent, DNS answers and raw
   SIEM log lines; the table shows the newest 200 matches and download CSV exports
