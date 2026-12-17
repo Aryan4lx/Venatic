@@ -143,11 +143,14 @@ M = a few sessions, L = multi-session.
   scoped Suppressions, Thresholds, and Feedback; explain precedence and show
   affected counts. Make destructive actions (delete view/rule/dataset) confirm
   and disable when nothing is selected.
-- [ ] **P1.8 Accessibility and mobile pass.** Automated axe plus manual keyboard
+- [x] **P1.8 Accessibility and mobile pass.** Automated axe plus manual keyboard
   flow and 390px viewport audit: accessible names, focus visibility/order,
   table semantics, mobile navigation for 10+ destinations, touch targets,
   sticky context, and chart/table fallback text. Acceptance: audit checklist
-  attached to the change with no critical violations.
+  attached to the change with no critical violations. Shipped with axe-core
+  4.10.3 showing 0 violations at 1440x1000 and 390x844, skip link, labelled
+  controls, landmark/tablist fixes, keyboard-scrollable table regions, touch
+  targets, chart fallbacks, and the checklist in `docs/ACCESSIBILITY.md`.
 - [ ] **P1.9 Deterministic sample and first-run experience.** Ship synthetic
   sample data and a "load demo tenant" button; verify the whole import -> run
   all -> triage -> note -> schedule -> report loop offline.

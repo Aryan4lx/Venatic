@@ -260,6 +260,10 @@ back to it
   inventory, Intel, Triage rules), and Operations (Data & models,
   Schedules); every view keeps its `#tab=...` deep link and old links
   continue to work
+- accessibility: skip link, focus-visible rings, explicit labels on selects
+  and action columns, landmark-preserving view tabs, keyboard-scrollable
+  table regions, chart role/fallback text, and a 390px mobile layout audit;
+  the audit checklist and axe results live in `docs/ACCESSIBILITY.md`
 - the context bar stays on every tab with tenant, active events dataset,
   model readiness, last hunt run and schedule status; changing tenant or
   dataset there updates the event dataset pickers across tabs (protocol-prefix

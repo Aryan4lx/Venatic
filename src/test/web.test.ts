@@ -66,6 +66,11 @@ async function getJson(path: string): Promise<{ status: number; body: any }> {
 test('server serves the dashboard html and chart.js asset', async () => {
   const html = await (await fetch(`${base}/`)).text();
   assert.ok(html.includes('venatic'), 'app html served');
+  assert.ok(html.includes('class="skip-link" href="#main"'), 'skip link present');
+  assert.ok(html.includes('<main id="main" tabindex="-1">'), 'main landmark target present');
+  assert.ok(html.includes('<div class="subnav-list" role="tablist">'), 'view tablist wrapped in navigation landmark');
+  assert.ok(html.includes('<label class="lbl" for="diffFrom">baseline</label>'), 'diff select labelled');
+  assert.ok(html.includes('id="volumeChart" role="img"'), 'volume chart has accessible fallback');
   const js = await fetch(`${base}/chart.umd.js`);
   assert.equal(js.status, 200);
   assert.match(js.headers.get('content-type') ?? '', /javascript/);

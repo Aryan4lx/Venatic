@@ -15,6 +15,9 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  .skip-link { position: absolute; left: -9999px; top: 0; z-index: 300; background: var(--panel); color: var(--fg); border: 1px solid var(--accent); border-radius: 6px; padding: 8px 12px; }
+  .skip-link:focus { left: 8px; top: 8px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
   header h1 { font-size: 18px; margin: 0; letter-spacing: 1px; }
   header h1 span { color: var(--accent); }
@@ -83,7 +86,8 @@
   .wstab { background: none; border: 1px solid transparent; border-radius: 6px; color: var(--muted); padding: 6px 12px; flex: none; white-space: nowrap; font: inherit; cursor: pointer; }
   .wstab:hover { color: var(--fg); }
   .wstab.active { color: var(--accent); border-color: var(--border); background: var(--bg); font-weight: 600; }
-  .subnav { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 20px 0; border-bottom: 1px solid var(--border); background: var(--panel); }
+  .subnav { padding: 6px 20px 0; border-bottom: 1px solid var(--border); background: var(--panel); }
+  .subnav-list { display: flex; flex-wrap: wrap; gap: 4px; }
   .tab { background: none; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--muted); padding: 6px 12px; flex: none; white-space: nowrap; }
   .tab:hover { color: var(--fg); }
   .tab.active { color: var(--accent); border-color: var(--border); background: var(--bg); margin-bottom: -1px; }
@@ -93,7 +97,7 @@
   #lock h2 { margin: 0; grid-column: 1 / -1; }
   #lock .hint { margin: 0; grid-column: 1 / -1; }
   #lock button { grid-column: 2; justify-self: start; }
-  .scopebar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .scopebar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; padding: 10px 0; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 20; background: var(--bg); }
   .ctx-field { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
   .scopebar select { min-width: 0; max-width: 100%; }
   .ctx-chip { color: var(--muted); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px; background: var(--panel); white-space: normal; overflow-wrap: anywhere; }
@@ -236,10 +240,16 @@
     #dsListOut th, #dsListOut td { padding: 5px 6px; }
     #modelStatusOut table { display: table; min-width: 640px; }
     .bar { width: 90px; }
-    .chip { min-width: 90px; padding: 6px 10px; }  }
+    .chip { min-width: 90px; padding: 6px 10px; }
+    button, select { min-height: 36px; }
+    .wstab, .tab { padding: 8px 12px; }
+    .inv-btn, .note-btn, .ev-btn, #evClose, #evExport, .data-nav button { min-height: 32px; padding: 4px 10px; }
+    .scopebar { padding: 8px 0; position: static; }
+  }
 </style>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to main content</a>
 <header>
   <h1>venatic<span>.</span></h1>
   <div class="sub">threat hunting for SOC teams</div>
@@ -251,7 +261,8 @@
   <button class="wstab" data-ws="environment">Environment</button>
   <button class="wstab" data-ws="operations">Operations</button>
 </nav>
-<nav class="subnav" id="subnav" aria-label="views" role="tablist" hidden>
+<nav class="subnav" id="subnav" aria-label="views" hidden>
+<div class="subnav-list" role="tablist">
   <button class="tab" data-tab="hunts" role="tab" aria-selected="false" aria-controls="tab-hunts" id="tabbtn-hunts" tabindex="-1">Hunts &amp; queue</button>
   <button class="tab" data-tab="finding" role="tab" aria-selected="false" aria-controls="tab-finding" id="tabbtn-finding" tabindex="-1">Finding evidence</button>
   <button class="tab" data-tab="events" role="tab" aria-selected="false" aria-controls="tab-events" id="tabbtn-events" tabindex="-1">Events</button>
@@ -264,8 +275,9 @@
   <button class="tab" data-tab="allow" role="tab" aria-selected="false" aria-controls="tab-allow" id="tabbtn-allow" tabindex="-1">Triage rules</button>
   <button class="tab" data-tab="data" role="tab" aria-selected="false" aria-controls="tab-data" id="tabbtn-data" tabindex="-1">Data &amp; models</button>
   <button class="tab" data-tab="schedules" role="tab" aria-selected="false" aria-controls="tab-schedules" id="tabbtn-schedules" tabindex="-1">Schedules</button>
+</div>
 </nav>
-<main>
+<main id="main" tabindex="-1">
   <div class="scopebar" id="scopebar" aria-label="active context">
     <span class="ctx-field">
       <label class="lbl" for="tenant">tenant</label>
@@ -307,10 +319,10 @@
   <section id="tab-diff" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-diff" hidden>
     <p class="purpose">Compare a known-good baseline against a newer window - new DNS names or event destinations are the first look at fresh infrastructure, good or bad.</p>
     <div class="toolbar">
-      <span class="lbl">baseline</span>
+      <label class="lbl" for="diffFrom">baseline</label>
       <select id="diffFrom"></select>
       <span class="help" tabindex="0" title="The known-good baseline - defaults to the oldest dataset of the same kind.">?</span>
-      <span class="lbl">&rarr; incoming</span>
+      <label class="lbl" for="diffTo">&rarr; incoming</label>
       <select id="diffTo"></select>
       <span class="help" tabindex="0" title="The dataset to compare against the baseline - defaults to the newest of the same kind.">?</span>
       <button id="runDiff" class="primary">Diff</button>
@@ -862,6 +874,7 @@ function showTab(name, opts = {}) {
   if (name === 'book') loadBook();
   if (name === 'schedules') loadSchedules();
   if (name === 'data') scrollToDataSection(state.section, false, state.section === 'import' ? 'nearest' : 'start');
+  syncA11y();
   if (!opts.restoring) syncRoute('push');
 }
 function fmtBytes(n) {
@@ -1605,7 +1618,7 @@ function renderLongConns(rows) {
 function renderVolume(rows) {
   if (!rows.length) return '';
   return huntSection(`Top hosts by volume (${rows.length})`, `
-    <canvas id="volumeChart"></canvas>
+    <canvas id="volumeChart" role="img" aria-label="Bar chart of top hosts by bytes; data table follows">Bar chart of top hosts by bytes; data table follows.</canvas>
     <table><tr><th>host</th><th class="num">bytes</th><th class="num">conns</th><th class="num">vs median</th></tr>
     ${rows.map((r) => `<tr><td>${esc(r.ip)}</td><td class="num">${fmtBytes(r.bytes)}</td><td class="num">${r.conns}</td>
       <td class="num ${r.medianRatio != null && r.medianRatio >= 10 ? 'up' : ''}">${r.medianRatio == null ? '&infin;' : r.medianRatio.toFixed(1) + 'x'}</td></tr>`).join('')}</table>`);
@@ -1660,7 +1673,7 @@ function renderDnsClusters(res) {
   if (!res.clusters.length && !res.outliers.length) return '';
   clusterData = res.scatter;
   return huntSection(`DNS name clustering (${res.uniqueQnames.toLocaleString()} unique names &rarr; ${res.clusters.length} clusters, ${res.noise} lone outliers)`, `
-    <canvas id="clusterChart" height="110"></canvas>
+    <canvas id="clusterChart" height="110" role="img" aria-label="Scatter plot of DNS name clusters; cluster table follows">Scatter plot of DNS name clusters; cluster table follows.</canvas>
     <table><tr><th>cluster</th><th class="num">names</th><th class="num">entropy</th><th class="num">max label</th><th class="num">digits</th><th class="num">rarity</th><th>samples</th></tr>
     ${res.clusters.map((c) => `<tr><td><b>${c.cluster}</b></td><td class="num">${c.size}</td>
       <td class="num">${c.meanEntropy.toFixed(2)}</td><td class="num">${c.meanMaxLabel.toFixed(0)}</td>
@@ -3639,7 +3652,7 @@ function bootFail(err) {
 for (const h of document.querySelectorAll('.help[title]')) {
   h.dataset.tip = h.title;
   h.removeAttribute('title');
-  h.setAttribute('aria-label', 'help');
+  h.setAttribute('aria-label', `Help: ${h.dataset.tip}`);
 }
 let tipEl = null;
 function hideTip() { if (tipEl) { tipEl.remove(); tipEl = null; } }
@@ -3669,6 +3682,39 @@ document.addEventListener('click', (e) => {
 });
 window.addEventListener('scroll', hideTip, true);
 window.addEventListener('resize', hideTip);
+function syncA11y(root = document) {
+  for (const th of root.querySelectorAll('th')) {
+    if (!th.textContent.trim()) th.innerHTML = '<span class="sr-only">actions</span>';
+  }
+  for (const el of root.querySelectorAll('table, .ds-scroll, .supp-scroll, .book-scroll')) {
+    const scrollable = el.scrollWidth > el.clientWidth + 1;
+    const mine = el.dataset.a11yScroll === '1';
+    if (el.tagName === 'TABLE') {
+      if (scrollable && !mine) { el.dataset.a11yScroll = '1'; el.tabIndex = 0; }
+      else if (!scrollable && mine) { delete el.dataset.a11yScroll; el.removeAttribute('tabindex'); }
+      continue;
+    }
+    if (scrollable && !mine) {
+      el.dataset.a11yScroll = '1';
+      el.tabIndex = 0;
+      el.setAttribute('role', 'region');
+      const heads = [...el.querySelectorAll('th')].slice(0, 3).map((th) => th.textContent.trim()).filter(Boolean).join(', ');
+      el.setAttribute('aria-label', heads ? `Scrollable table: ${heads}` : 'Scrollable table');
+    } else if (!scrollable && mine) {
+      delete el.dataset.a11yScroll;
+      el.removeAttribute('tabindex');
+      el.removeAttribute('role');
+      el.removeAttribute('aria-label');
+    }
+  }
+}
+let a11yRaf = 0;
+function queueA11ySync() {
+  if (a11yRaf) return;
+  a11yRaf = requestAnimationFrame(() => { a11yRaf = 0; syncA11y(); });
+}
+new MutationObserver(queueA11ySync).observe(document.body, { childList: true, subtree: true });
+window.addEventListener('resize', queueA11ySync);
 // charts inherit the theme instead of Chart.js defaults
 if (window.Chart) {
   Chart.defaults.color = '#8b949e';
@@ -4014,6 +4060,12 @@ async function boot() {
   await loadTenants();
   await restoreRouteView();
 }
+document.querySelector('.skip-link').addEventListener('click', (ev) => {
+  ev.preventDefault();
+  const main = document.querySelector('main');
+  main.focus();
+  main.scrollIntoView({ block: 'start' });
+});
 document.querySelector('main').addEventListener('click', (ev) => {
   const go = ev.target.closest('[data-goto]');
   if (go) { showTab(go.dataset.goto); return; }
