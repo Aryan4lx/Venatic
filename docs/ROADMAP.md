@@ -123,7 +123,7 @@ M = a few sessions, L = multi-session.
   rules), Operations (data & models, schedules, settings). Keep deep links to
   every existing view. Acceptance: no capability removed; every old view has an
   address; keyboard tab order stays coherent.
-- [ ] **P1.4 Investigation workspace.** Clicking a finding opens a single
+- [x] **P1.4 Investigation workspace.** Clicking a finding opens a single
   evidence view: score explanation, matched fields, raw events, related
   host/network context, note, and disposition (confirm / false positive /
   needs follow-up) in one place. Acceptance: one flow records a note and

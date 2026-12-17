@@ -1557,10 +1557,10 @@ program
 
 program
   .command('feedback-set')
-  .description('save or update an analyst disposition that adjusts finding scores (confirmed +10, false-positive halves)')
+  .description('save or update an analyst disposition that adjusts finding scores (confirmed +10, false-positive halves, needs-follow-up unchanged)')
   .argument('<pattern>', 'glob matched against finding fields')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
-  .requiredOption('--verdict <verdict>', 'confirmed or false-positive')
+  .requiredOption('--verdict <verdict>', 'confirmed, false-positive or needs-follow-up')
   .option('--hunt <name>', 'hunt name to apply to, or * for all hunts', '*')
   .option('--note <text>', 'why this disposition was set')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')

@@ -283,6 +283,14 @@ test('feedback adjusts finding scores and is managed over the API', async () => 
     assert.equal(ensRow.feedback, 'confirmed');
     assert.ok(ensRow.score >= ensRow.baseScore);
 
+    const followUp = await postJson('/api/feedback', { tenant: 'acme', hunt: 'beaconing', pattern: '203.0.113.66', verdict: 'needs-follow-up' });
+    assert.equal(followUp.status, 200);
+    assert.equal(followUp.body.rule.id, id);
+    const followed = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    assert.equal(followed.body.findings[0].score, base.score);
+    assert.equal(followed.body.findings[0].baseScore, base.score);
+    assert.equal(followed.body.findings[0].feedback, 'needs-follow-up');
+
     const updated = await postJson('/api/feedback', { tenant: 'acme', hunt: 'beaconing', pattern: '203.0.113.66', verdict: 'false-positive' });
     assert.equal(updated.body.rule.id, id);
     assert.equal(updated.body.rule.note, 'known C2 lab fixture');

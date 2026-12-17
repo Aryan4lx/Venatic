@@ -100,7 +100,7 @@ th threshold-set beaconing 60 -t acme
 th thresholds -t acme
 th threshold-remove beaconing -t acme
 
-# analyst feedback: re-score matching findings (confirmed +10, false positive halves)
+# analyst feedback: re-score matching findings (confirmed +10, false positive halves, needs-follow-up unchanged)
 th feedback-set 203.0.113.66 -t acme --hunt beaconing --verdict confirmed --note "known C2"
 th feedback -t acme
 th feedback-remove --id 1 -t acme
@@ -251,10 +251,11 @@ dataset/model/note health and quick links to the main work areas; it updates
 after run-all, notes, imports and schedule runs, and empty hunt queues link
 back to it
 - navigation is grouped into four workspaces below the Overview landing view:
-  Triage (Hunts & queue), Investigate (Events, Network & hosts, Baseline diff,
-  Hunting book), Environment (Learning, Coverage & inventory, Intel,
-  Allow-list & rules), and Operations (Data & models, Schedules); every view
-  keeps its `#tab=...` deep link and old links continue to work
+  Triage (Hunts & queue, Finding evidence), Investigate (Events, Network &
+  hosts, Baseline diff, Hunting book), Environment (Learning, Coverage &
+  inventory, Intel, Allow-list & rules), and Operations (Data & models,
+  Schedules); every view keeps its `#tab=...` deep link and old links
+  continue to work
 - the context bar stays on every tab with tenant, active events dataset,
   model readiness, last hunt run and schedule status; changing tenant or
   dataset there updates the event dataset pickers across tabs (protocol-prefix
@@ -278,9 +279,13 @@ back to it
   tab manages known-bad indicators and scans DNS baselines or event traffic;
   the Allow-list tab manages tenant allow-list rules and per-hunt severity
   thresholds (findings scored below the floor are hidden from hunts and the
-  ensemble queue); analyst feedback rules (confirmed or false positive) re-score
-  matching findings without hiding them and are managed from the same tab or
-  the finding note editor; the Hunting book tab keeps tenant-scoped notes on findings
+  ensemble queue); analyst feedback rules (confirmed, false positive, or needs
+  follow-up) re-score matching findings without hiding them (needs follow-up
+  leaves the score unchanged) and are managed from the same tab or the finding
+  evidence view; clicking investigate on a queue row opens Finding evidence
+  with score explanation, matched fields, raw event rows, related host context,
+  note editing and dispositions, and back to queue restores the filters and
+  focuses the same investigate button; the Hunting book tab keeps tenant-scoped notes on findings
   and saved triage queue views for the next shift; the Schedules tab saves
   recurring hunt assignments and shows each run's last result plus recent run
   history, and the dashboard timer executes due ones

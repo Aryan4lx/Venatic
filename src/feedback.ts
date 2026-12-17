@@ -2,7 +2,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { ensembleKeys, findingKeys, globToRegExp, huntMatches } from './suppressions.js';
 
-export const FEEDBACK_VERDICTS = ['confirmed', 'false-positive'] as const;
+export const FEEDBACK_VERDICTS = ['confirmed', 'false-positive', 'needs-follow-up'] as const;
 export type FeedbackVerdict = (typeof FEEDBACK_VERDICTS)[number];
 
 export interface FindingFeedback {
@@ -25,17 +25,39 @@ export interface FeedbackInput {
 
 const CONFIRMED_BONUS = 10;
 
+const FEEDBACK_TABLE = `CREATE TABLE IF NOT EXISTS finding_feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant TEXT NOT NULL,
+  hunt TEXT NOT NULL DEFAULT '*',
+  pattern TEXT NOT NULL,
+  verdict TEXT NOT NULL CHECK (verdict IN ('confirmed', 'false-positive', 'needs-follow-up')),
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`;
+
 function ensureSchema(db: DatabaseSync): void {
-  db.exec(`CREATE TABLE IF NOT EXISTS finding_feedback (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    tenant TEXT NOT NULL,
-    hunt TEXT NOT NULL DEFAULT '*',
-    pattern TEXT NOT NULL,
-    verdict TEXT NOT NULL CHECK (verdict IN ('confirmed', 'false-positive')),
-    note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  )`);
+  const existing = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'finding_feedback'").get() as { sql: string } | undefined;
+  if (existing && !String(existing.sql).includes('needs-follow-up')) {
+    // rebuild legacy two-verdict tables so the CHECK constraint accepts the new disposition
+    db.exec(`BEGIN;
+      ALTER TABLE finding_feedback RENAME TO finding_feedback_v1;
+      CREATE TABLE finding_feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant TEXT NOT NULL,
+        hunt TEXT NOT NULL DEFAULT '*',
+        pattern TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK (verdict IN ('confirmed', 'false-positive', 'needs-follow-up')),
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO finding_feedback (id, tenant, hunt, pattern, verdict, note, created_at, updated_at)
+        SELECT id, tenant, hunt, pattern, verdict, note, created_at, updated_at FROM finding_feedback_v1;
+      DROP TABLE finding_feedback_v1;
+    COMMIT;`);
+  }
+  db.exec(FEEDBACK_TABLE);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_finding_feedback_rule ON finding_feedback(tenant, hunt, pattern COLLATE NOCASE)');
 }
 
@@ -114,6 +136,7 @@ export function removeFeedback(db: DatabaseSync, tenant: string, id: number): bo
 
 export function adjustFeedbackScore(score: number, verdict: FeedbackVerdict): number {
   if (verdict === 'confirmed') return Math.min(100, Math.round(score + CONFIRMED_BONUS));
+  if (verdict === 'needs-follow-up') return Math.max(0, Math.min(100, Math.round(score)));
   return Math.max(0, Math.round(score * 0.5));
 }
 

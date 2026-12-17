@@ -54,6 +54,11 @@ test('feedback: upsert, list ordering, tenant isolation and validation errors', 
     assert.equal(updated.note, 'known C2 lab fixture');
     assert.equal(updated.verdict, 'false-positive');
 
+    const followUp = setFeedback(db, 'acme', { pattern: '203.0.113.66', verdict: 'needs-follow-up' });
+    assert.equal(followUp.id, first.id);
+    assert.equal(followUp.verdict, 'needs-follow-up');
+    assert.equal(followUp.note, 'known C2 lab fixture');
+
     const beacon = setFeedback(db, 'acme', { hunt: 'beacon', pattern: '203.0.113.66', verdict: 'confirmed' });
     assert.notEqual(beacon.id, first.id);
     setFeedback(db, 'acme', { hunt: 'scan', pattern: '10.0.0.0/24', verdict: 'confirmed', note: 'internal' });
@@ -81,6 +86,31 @@ test('feedback: score adjustments clamp and round', () => {
   assert.equal(adjustFeedbackScore(72, 'false-positive'), 36);
   assert.equal(adjustFeedbackScore(1, 'false-positive'), 1);
   assert.equal(adjustFeedbackScore(0, 'false-positive'), 0);
+  assert.equal(adjustFeedbackScore(72, 'needs-follow-up'), 72);
+});
+
+test('feedback: legacy two-verdict table migrates without losing rules', () => {
+  withDb((db) => {
+    db.exec(`CREATE TABLE finding_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant TEXT NOT NULL,
+      hunt TEXT NOT NULL DEFAULT '*',
+      pattern TEXT NOT NULL,
+      verdict TEXT NOT NULL CHECK (verdict IN ('confirmed', 'false-positive')),
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+    db.exec('CREATE UNIQUE INDEX idx_finding_feedback_rule ON finding_feedback(tenant, hunt, pattern COLLATE NOCASE)');
+    db.prepare("INSERT INTO finding_feedback (tenant, hunt, pattern, verdict, note) VALUES ('acme', '*', '198.51.100.7', 'confirmed', 'legacy')").run();
+    const migrated = listFeedback(db, 'acme');
+    assert.equal(migrated.length, 1);
+    assert.equal(migrated[0].verdict, 'confirmed');
+    assert.equal(migrated[0].note, 'legacy');
+    const followUp = setFeedback(db, 'acme', { pattern: '198.51.100.7', verdict: 'needs-follow-up' });
+    assert.equal(followUp.verdict, 'needs-follow-up');
+    assert.equal(followUp.note, 'legacy');
+  });
 });
 
 test('feedback: rows are annotated without mutating inputs, honoring aliases and specificity', () => {

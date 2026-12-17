@@ -177,12 +177,17 @@ export async function trainLineAutoencoder(
   const ys = tf.cast(tf.oneHot(xs, vocabSize), 'float32');
   const model = tf.sequential({
     layers: [
-      tf.layers.embedding({ inputDim: vocabSize, outputDim: 16, inputLength: MAX_LINE_TOKENS }),
-      tf.layers.conv1d({ filters: 24, kernelSize: 3, padding: 'same', activation: 'relu' }),
-      tf.layers.conv1d({ filters: 12, kernelSize: 3, padding: 'same', activation: 'relu' }),
-      tf.layers.conv1d({ filters: 24, kernelSize: 3, padding: 'same', activation: 'relu' }),
-      tf.layers.conv1d({ filters: 16, kernelSize: 3, padding: 'same', activation: 'relu' }),
-      tf.layers.dense({ units: vocabSize, activation: 'softmax' }),
+      tf.layers.embedding({
+        inputDim: vocabSize,
+        outputDim: 16,
+        inputLength: MAX_LINE_TOKENS,
+        embeddingsInitializer: tf.initializers.randomUniform({ minval: -0.05, maxval: 0.05, seed: 11 }),
+      }),
+      tf.layers.conv1d({ filters: 24, kernelSize: 3, padding: 'same', activation: 'relu', kernelInitializer: tf.initializers.glorotUniform({ seed: 12 }) }),
+      tf.layers.conv1d({ filters: 12, kernelSize: 3, padding: 'same', activation: 'relu', kernelInitializer: tf.initializers.glorotUniform({ seed: 13 }) }),
+      tf.layers.conv1d({ filters: 24, kernelSize: 3, padding: 'same', activation: 'relu', kernelInitializer: tf.initializers.glorotUniform({ seed: 14 }) }),
+      tf.layers.conv1d({ filters: 16, kernelSize: 3, padding: 'same', activation: 'relu', kernelInitializer: tf.initializers.glorotUniform({ seed: 15 }) }),
+      tf.layers.dense({ units: vocabSize, activation: 'softmax', kernelInitializer: tf.initializers.glorotUniform({ seed: 16 }) }),
     ],
   });
   model.compile({ optimizer: tf.train.adam(0.01), loss: 'categoricalCrossentropy' });
