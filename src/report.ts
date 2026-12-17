@@ -1,6 +1,6 @@
 import { styleText } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
-import { iterAdded, iterChanged, iterRemoved, type Dataset, type DiffCounts } from './store.js';
+import { diffKindOf, iterAdded, iterChanged, iterRemoved, type Dataset, type DiffCounts } from './store.js';
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR;
 const c = (color: 'green' | 'red' | 'yellow' | 'gray', s: string): string => (useColor ? styleText(color, s) : s);
@@ -33,10 +33,13 @@ export function renderDiffTerminal(
   counts: DiffCounts,
   limit: number,
 ): void {
+  const kind = diffKindOf(baseline);
+  const unit = kind === 'events' ? 'destinations' : 'hostnames';
+  const countUnit = kind === 'events' ? 'events' : 'count';
   console.log('');
   console.log(`tenant:   ${baseline.tenant}`);
-  console.log(`baseline: ${baseline.label}  (imported ${baseline.imported_at}, ${baseline.row_count} hostnames)`);
-  console.log(`incoming: ${incoming.label}  (${incoming.row_count} hostnames)`);
+  console.log(`baseline: ${baseline.label}  (imported ${baseline.imported_at}, ${baseline.row_count} rows)`);
+  console.log(`incoming: ${incoming.label}  (${incoming.row_count} rows)`);
   console.log('');
   console.log(
     [
@@ -48,15 +51,15 @@ export function renderDiffTerminal(
   );
   console.log('');
 
-  const countLabel = (v: number | null | undefined): string => (v === null || v === undefined ? '' : `  count ${v}`);
+  const countLabel = (v: number | null | undefined): string => (v === null || v === undefined ? '' : `  ${countUnit} ${v}`);
   if (counts.added > 0) {
-    printSection('NEW hostnames', 'green', counts.added, iterAdded(db, baseline.id, incoming.id), limit, (r) => r.hostname.padEnd(36) + c('gray', countLabel(r.count)));
+    printSection(`NEW ${unit}`, 'green', counts.added, iterAdded(db, baseline.id, incoming.id, kind), limit, (r) => r.hostname.padEnd(36) + c('gray', countLabel(r.count)));
   }
   if (counts.removed > 0) {
-    printSection('REMOVED hostnames', 'red', counts.removed, iterRemoved(db, baseline.id, incoming.id), limit, (r) => r.hostname.padEnd(36) + c('gray', countLabel(r.count)));
+    printSection(`REMOVED ${unit}`, 'red', counts.removed, iterRemoved(db, baseline.id, incoming.id, kind), limit, (r) => r.hostname.padEnd(36) + c('gray', countLabel(r.count)));
   }
   if (counts.changed > 0) {
-    printSection('CHANGED hostnames (count)', 'yellow', counts.changed, iterChanged(db, baseline.id, incoming.id), limit, (r) => {
+    printSection(`CHANGED ${unit} (${countUnit})`, 'yellow', counts.changed, iterChanged(db, baseline.id, incoming.id, kind), limit, (r) => {
       const delta = (r.newCount ?? 0) - (r.oldCount ?? 0);
       const sign = delta > 0 ? '+' : '';
       return `${r.hostname.padEnd(36)} ${c('gray', `${r.oldCount} -> ${r.newCount} (${sign}${delta})`)}`;

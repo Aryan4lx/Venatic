@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeHost, resolveColumns, readHosts, type CsvParseOptions } from '../csv.js';
-import { openDb, createDataset, deleteDataset, getDataset, HostWriter, diffCounts, iterAdded, iterRemoved, iterChanged } from '../store.js';
+import { openDb, createDataset, deleteDataset, getDataset, HostWriter, EventWriter, diffCounts, iterAdded, iterRemoved, iterChanged } from '../store.js';
 
 const NO_OPTS: CsvParseOptions = {};
 
@@ -102,6 +102,44 @@ test('diff engine finds NEW, REMOVED, CHANGED, UNCHANGED correctly', async () =>
     assert.equal(getDataset(db, 'acme', 'week1')!.id, base.id);
     assert.equal(getDataset(db, 'acme', 'nope'), undefined);
     deleteDataset(db, other.id);
+  } finally {
+    try { db?.close(); } catch { /* already closed */ }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('events diff groups destinations by dst_host, falling back to dst_ip', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-ev-diff-'));
+  let db: ReturnType<typeof openDb> | undefined;
+  try {
+    db = openDb(join(dir, 'test.db'));
+    const base = createDataset(db, 'acme', 'ev1', 'events');
+    const inc = createDataset(db, 'acme', 'ev2', 'events');
+    const w1 = new EventWriter(db, base.id);
+    const w2 = new EventWriter(db, inc.id);
+    // baseline: shared.example x2, 198.51.100.7 x2 (empty dst_host falls back to dst_ip), gone.example x1
+    w1.add({ dst_host: 'shared.example', dst_ip: '10.0.0.5' });
+    w1.add({ dst_host: 'shared.example', dst_ip: '10.0.0.5' });
+    w1.add({ dst_host: null, dst_ip: '198.51.100.7' });
+    w1.add({ dst_host: '  ', dst_ip: '198.51.100.7' });
+    w1.add({ dst_host: 'gone.example', dst_ip: '10.0.0.9' });
+    w1.add({ dst_host: null, dst_ip: null }); // ignored
+    // incoming: shared.example x3, new.evil x1, 198.51.100.7 x2, blank rows ignored
+    for (let i = 0; i < 3; i++) w2.add({ dst_host: 'shared.example', dst_ip: '10.0.0.5' });
+    w2.add({ dst_host: 'new.evil', dst_ip: '203.0.113.9' });
+    w2.add({ dst_host: null, dst_ip: '198.51.100.7' });
+    w2.add({ dst_host: '', dst_ip: '198.51.100.7' });
+    w2.add({ dst_host: '', dst_ip: null });
+    w2.add({ dst_host: null, dst_ip: null });
+    w1.flush();
+    w2.flush();
+
+    const counts = diffCounts(db, base.id, inc.id, 'events');
+    assert.deepEqual(counts, { added: 1, removed: 1, changed: 1, unchanged: 1 });
+    const plain = <T>(rows: T[]): T[] => rows.map((r) => ({ ...r }));
+    assert.deepEqual(plain([...iterAdded(db, base.id, inc.id, 'events')]), [{ hostname: 'new.evil', count: 1 }]);
+    assert.deepEqual(plain([...iterRemoved(db, base.id, inc.id, 'events')]), [{ hostname: 'gone.example', count: 1 }]);
+    assert.deepEqual(plain([...iterChanged(db, base.id, inc.id, 'events')]), [{ hostname: 'shared.example', oldCount: 2, newCount: 3 }]);
   } finally {
     try { db?.close(); } catch { /* already closed */ }
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

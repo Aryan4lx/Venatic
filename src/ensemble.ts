@@ -3,13 +3,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
+import { huntMisconfig } from './misconfig.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
 import { tenantInventory } from './inventory.js';
 import { tenantDrift } from './drift.js';
 import { tenantPeers } from './peers.js';
 import { tenantEpochs } from './epochs.js';
+import { listIntel, scanIntel } from './intel.js';
 import { scoreHosts } from './nn.js';
+import { scoreLogLines } from './loglines.js';
 
 export interface EnsembleRow {
   hunt: string;
@@ -119,8 +122,25 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
     if (c.weirdness < 1.0) continue;
     rows.push({ hunt: 'dns-cluster', subject: c.samples[0] ?? `cluster ${c.cluster}`, score: Math.min(90, Math.round(c.weirdness * 30)), detail: `${c.size} odd names clustered together (e.g. ${c.samples.slice(0, 2).join(', ')})` });
   }
+  for (const m of huntMisconfig(db, datasetId, { limit: 15 })) {
+    const subject = m.kind === 'zone-crossing' ? (m.zones ?? 'zone crossing') : pair(m.src_ip, m.dst_ip ?? '?', m.dst_port);
+    rows.push({ hunt: 'misconfig', subject, score: m.score, detail: `${m.kind}: ${m.detail}` });
+  }
   for (const f of huntIsoForest(db, datasetId, { limit: 10 })) {
     rows.push({ hunt: 'iso-forest', subject: f.ip, score: f.score, detail: `isolation forest outlier: ${f.topDeviations.map((d) => `${d.feature} z=${d.z}`).join(', ')}` });
+  }
+  const intelIndicators = listIntel(db, tenant);
+  if (intelIndicators.length) {
+    const scan = scanIntel(db, tenant, datasetId, { indicators: intelIndicators, limit: 15 });
+    for (const h of scan.hits) {
+      const via = h.via.replace('_', ' ');
+      rows.push({
+        hunt: 'intel',
+        subject: h.matched,
+        score: 100,
+        detail: `known-bad ${h.kind} ${h.indicator} (${via}, ${h.count} row${h.count === 1 ? '' : 's'})${h.note ? ` - ${h.note}` : ''}`,
+      });
+    }
   }
   try {
     const ml = await scoreHosts(db, datasetId, dbPath, tenant, 10);
@@ -132,6 +152,18 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
     }
   } catch (e) {
     notes.push(`ml-anomaly skipped (${e instanceof Error ? e.message : String(e)})`);
+  }
+  try {
+    const lines = await scoreLogLines(db, datasetId, dbPath, tenant, 10);
+    const max = lines[0]?.score ?? 0;
+    if (max > 0) {
+      for (const m of lines) {
+        const subject = m.line.length > 160 ? `${m.line.slice(0, 157)}...` : m.line;
+        rows.push({ hunt: 'ml-lines', subject, score: Math.round((m.score / max) * 100), detail: `log-line outlier: loss ${m.score.toFixed(3)} tokens: ${m.topTokens.map((t) => t.token).join(' ')}` });
+      }
+    }
+  } catch (e) {
+    notes.push(`ml-lines skipped (${e instanceof Error ? e.message : String(e)})`);
   }
   rows.sort((a, b) => b.score - a.score);
   return { rows: rows.slice(0, limit), notes };

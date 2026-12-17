@@ -17,7 +17,7 @@ function unescapeZeek(s: string): string {
   return s.replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 }
 
-interface ZeekHeader {
+export interface ZeekHeader {
   path: string; // zeek log type: conn, dns, http, ...
   fields: string[];
   sep: string;
@@ -25,7 +25,7 @@ interface ZeekHeader {
   unset: string;
 }
 
-async function* zeekRecords(file: string): AsyncGenerator<{ header: ZeekHeader; data: string[] }> {
+export async function* zeekRecords(file: string): AsyncGenerator<{ header: ZeekHeader; data: string[] }> {
   const stream = createReadStream(file);
   const input = file.toLowerCase().endsWith('.gz') ? stream.pipe(createGunzip()) : stream;
   const rl = createInterface({ input, crlfDelay: Infinity });
@@ -122,14 +122,63 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
   }
 }
 
+export type ZeekAsset =
+  | { kind: 'host'; ip: string; hostnames: string[]; macs: string[] }
+  | { kind: 'service'; ip: string; port: number; proto: string; service: string }
+  | { kind: 'software'; ip: string; softwareType: string; name: string; version: string };
+
+const isIpLike = (v: string): boolean => /^(\d{1,3}\.){3}\d{1,3}$/.test(v) || (v.includes(':') && /^[0-9a-fA-F:]+$/.test(v));
+function splitVec(v: string | undefined): string[] {
+  if (!v) return [];
+  return v.split(',').map((s) => s.trim()).filter((s) => s !== '' && s !== '-');
+}
+
+/** Zeek asset logs: known_hosts / known_services / software (inventory, not traffic). */
+function mapAsset(h: ZeekHeader, data: string[]): ZeekAsset[] {
+  const get = (f: string): string | undefined => {
+    const i = h.fields.indexOf(f);
+    if (i === -1) return undefined;
+    const v = data[i] ?? '';
+    return v === h.unset || v === h.empty || v === '' ? undefined : v;
+  };
+  if (h.path === 'known_hosts') {
+    const host = get('host');
+    const ip = get('ip') ?? (host && isIpLike(host) ? host : undefined);
+    if (!ip) return [];
+    const hostnames = splitVec(get('hostnames'));
+    if (host && !isIpLike(host) && !hostnames.includes(host)) hostnames.push(host);
+    return [{ kind: 'host', ip, hostnames, macs: splitVec(get('mac')) }];
+  }
+  if (h.path === 'known_services') {
+    const ip = get('host');
+    const port = num(get('port'));
+    if (!ip || port === null) return [];
+    const proto = get('transport') ?? get('proto') ?? '';
+    const services = splitVec(get('service_name') ?? get('service'));
+    if (!services.length) services.push('');
+    return services.map((service) => ({ kind: 'service' as const, ip, port, proto, service }));
+  }
+  if (h.path === 'software') {
+    const ip = get('host');
+    const name = get('name') ?? get('unparsed_version');
+    if (!ip || !name) return [];
+    return [{ kind: 'software', ip, softwareType: get('software_type') ?? '', name, version: get('version') ?? get('unparsed_version') ?? '' }];
+  }
+  return [];
+}
+
 export interface ZeekFileResult {
   file: string;
-  kind: string; // conn | dns | http | <skipped type>
+  kind: string; // conn | dns | http | known_hosts | known_services | software | <skipped type>
   rows: number;
 }
 
 /** Stream one Zeek log file (TSV or .gz), calling onEvent for every mapped row. */
-export async function readZeekLog(file: string, onEvent: (e: EventRow) => void): Promise<ZeekFileResult> {
+export async function readZeekLog(
+  file: string,
+  onEvent: (e: EventRow) => void,
+  onAsset?: (a: ZeekAsset) => void,
+): Promise<ZeekFileResult> {
   let kind = '';
   let rows = 0;
   for await (const { header, data } of zeekRecords(file)) {
@@ -138,6 +187,13 @@ export async function readZeekLog(file: string, onEvent: (e: EventRow) => void):
     if (e) {
       onEvent(e);
       rows++;
+      continue;
+    }
+    if (onAsset) {
+      for (const a of mapAsset(header, data)) {
+        onAsset(a);
+        rows++;
+      }
     }
   }
   return { file, kind: kind || 'unknown', rows };
@@ -151,17 +207,21 @@ async function walkLogFiles(dir: string): Promise<string[]> {
     if (e.isDirectory()) out.push(...(await walkLogFiles(p)));
     else if (/\.log(\.gz)?$/i.test(e.name)) out.push(p);
   }
-  return out.sort();
+  return out.sort((a, b) => a.localeCompare(b));
 }
 
 /**
  * Read a Zeek log file or a directory of them (recursively), calling onEvent
  * for every mapped row. Returns per-file summaries.
  */
-export async function readZeek(target: string, onEvent: (e: EventRow) => void): Promise<ZeekFileResult[]> {
+export async function readZeek(
+  target: string,
+  onEvent: (e: EventRow) => void,
+  onAsset?: (a: ZeekAsset) => void,
+): Promise<ZeekFileResult[]> {
   const st = await stat(target);
   const files = st.isDirectory() ? await walkLogFiles(target) : [target];
   const results: ZeekFileResult[] = [];
-  for (const f of files) results.push(await readZeekLog(f, onEvent));
+  for (const f of files) results.push(await readZeekLog(f, onEvent, onAsset));
   return results;
 }

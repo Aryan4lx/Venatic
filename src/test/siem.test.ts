@@ -10,6 +10,12 @@ const FORTI_TRAFFIC =
 const FORTI_DNS_BROKEN_QUOTE =
   '<190>date=2026-10-31 time=20:14:38 devname="FGT-example-Active" devid="FG5H0E0000000000" eventtime=1793465078221852380 tz="+0330" logid="1501054805" type="utm" subtype="dns" eventtype="dns-response" level="information" vd="root" policyid=0 sessionid=0 user=" dstuser=" srcport=0 srcintf="unknown-0" srcintfrole="undefined" dstip=192.168.1.1 dstport=53 dstcountry="Reserved" dstintf="unknown-0" dstintfrole="undefined" proto=17 xid=980 qname="3.91.20.10.in-addr.arpa" qtype="PTR" qtypeval=12 qclass="IN" action="pass"';
 
+const FORTI_WEBFILTER =
+  '<189>date=2026-10-31 time=20:15:00 devname="FGT-example-Active" devid="FG5H0E0000000000" tz="+0330" logid="0316013057" type="utm" subtype="webfilter" eventtype="ftgd_blk" level="warning" vd="root" policyid=7 sessionid=12345679 srcip=172.20.21.40 srcport=51234 srcintf="port1" srcintfrole="lan" dstip=203.0.113.50 dstport=443 dstintf="wan1" dstintfrole="wan" proto=6 hostname="Evil.Example.COM" url="/gate.php?id=1" httpmethod="POST" http_user_agent="Mozilla/5.0 test" action="blocked" msg="URL belongs to a denied category"';
+
+const FORTI_WEBFILTER_BARE =
+  '<188>date=2026-10-31 time=20:14:00 tz="+0330" type="utm" subtype="webfilter" action="blocked" msg="category matching"';
+
 const IIS_LINE =
   ' <13>Oct 31 18:28:29 WSUS IISWebLog 2026-10-31 14:57:47 W3SVC1343212632 WSUS fe80::e19a:152f:d123:fd80%15 POST /ApiRemoting30/WebService.asmx - 8530 WSUS\\Administrator fe80::e19a:152f:d123:fd80%15 HTTP/1.1 Mozilla/4.0+(compatible;+MSIE+6.0;+MS+Web+Services+Client+Protocol+4.0.30319.42000) - - wsus:8530 200 0 0 711 1371 7';
 
@@ -26,6 +32,7 @@ test('parseFortiKv maps traffic logs: ips, ports, proto, duration, bytes, timest
   assert.equal(e.bytes_recv, 0);
   // 2026-10-31 20:14:00 +03:30 == 16:44:00 UTC
   assert.equal(e.ts, Date.parse('2026-10-31T20:14:00+03:30'));
+  assert.equal(e.raw_line, FORTI_TRAFFIC);
 });
 
 test('parseFortiKv maps utm/dns logs and survives a broken user= quote', () => {
@@ -36,10 +43,33 @@ test('parseFortiKv maps utm/dns logs and survives a broken user= quote', () => {
   assert.equal(e.proto, 'udp');
   assert.equal(e.dst_ip, '192.168.1.1');
   assert.equal(e.dst_port, 53);
+  assert.equal(e.raw_line, FORTI_DNS_BROKEN_QUOTE);
 });
 
-test('parseFortiKv rejects unsupported types and traffic rows without ips', () => {
-  assert.equal(parseFortiKv('type="utm" subtype="webfilter" msg="blocked"'), null);
+test('parseFortiKv maps webfilter logs into web request fields', () => {
+  const e = parseFortiKv(FORTI_WEBFILTER);
+  assert.ok(e);
+  assert.equal(e.dst_host, 'evil.example.com');
+  assert.equal(e.uri, '/gate.php?id=1');
+  assert.equal(e.method, 'POST');
+  assert.equal(e.user_agent, 'Mozilla/5.0 test');
+  assert.equal(e.src_ip, '172.20.21.40');
+  assert.equal(e.src_port, 51234);
+  assert.equal(e.dst_ip, '203.0.113.50');
+  assert.equal(e.dst_port, 443);
+  assert.equal(e.proto, 'tcp');
+  assert.equal(e.src_zone, 'port1');
+  assert.equal(e.dst_zone, 'wan1');
+  assert.equal(e.ts, Date.parse('2026-10-31T20:15:00+03:30'));
+  assert.equal(e.raw_line, FORTI_WEBFILTER);
+  const legacy = parseFortiKv('type="webfilter" hostname="legacy.example" url="/x"');
+  assert.ok(legacy);
+  assert.equal(legacy.dst_host, 'legacy.example');
+  assert.equal(legacy.uri, '/x');
+});
+
+test('parseFortiKv rejects unsupported types, empty webfilter rows, and traffic rows without ips', () => {
+  assert.equal(parseFortiKv(FORTI_WEBFILTER_BARE), null); // webfilter needs a hostname or url
   assert.equal(parseFortiKv('type="event" subtype="system"'), null);
   assert.equal(parseFortiKv('type="traffic" srcip=1.2.3.4'), null); // no dstip
 });
@@ -58,6 +88,7 @@ test('parseIisRaw maps standard W3C fields by position', () => {
   assert.equal(e.bytes_recv, 711); // sc-bytes
   assert.equal(e.duration_ms, 7000); // time-taken is seconds
   assert.ok(e.ts !== null);
+  assert.equal(e.raw_line, IIS_LINE);
 });
 
 test('parseIisRaw rejects lines without the marker or with too few fields', () => {
@@ -66,13 +97,14 @@ test('parseIisRaw rejects lines without the marker or with too few fields', () =
   assert.equal(parseIisRaw(short), null);
 });
 
-test('readSiem streams a wrapper csv, auto-detects fortinet vs iis, counts skips', async () => {
+test('readSiem streams a wrapper csv, auto-detects fortinet vs iis, retains unparsed rows', async () => {
   const rows: EventRow[] = [];
   const wrapper = [
     '"Event Source","Event Type","Raw Event Log",',
-    '" FortinetOS"," FortiOS Traffic","' + FORTI_TRAFFIC.replace(/"/g, '""') + '",',
-    '" IIS"," Web request successful","' + IIS_LINE.replace(/"/g, '""').trim() + '",',
+    `" FortinetOS"," FortiOS Traffic","${FORTI_TRAFFIC.replace(/"/g, '""')}",`,
+    `" IIS"," Web request successful","${IIS_LINE.replace(/"/g, '""').trim()}",`,
     '" X"," Unknown thing","<13>Oct 31 18:00:00 host weirdlog nothing=useful",',
+    '" X"," Empty raw","",',
   ].join('\r\n');
   const dir = mkdtempSync(join(tmpdir(), 'th-siem-'));
   try {
@@ -81,18 +113,96 @@ test('readSiem streams a wrapper csv, auto-detects fortinet vs iis, counts skips
     const res = await readSiem(file, (e) => rows.push(e));
     assert.equal(res.fortinet, 1);
     assert.equal(res.iis, 1);
-    assert.equal(res.skipped, 1); // unknown raw line produced no event
-    assert.equal(res.rows, 2);
-    assert.equal(rows.length, 2);
+    assert.equal(res.unparsed, 1); // unknown raw line retained as raw-only event
+    assert.equal(res.skipped, 1); // empty raw log column skipped
+    assert.equal(res.rows, 3);
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].raw_line, FORTI_TRAFFIC);
+    assert.ok(rows[1].raw_line?.includes('IISWebLog'));
+    assert.equal(rows[2].raw_line, '<13>Oct 31 18:00:00 host weirdlog nothing=useful');
+    assert.equal(rows[2].src_ip, undefined);
+    assert.equal(rows[2].ts, null);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
+test('readSiem maps webfilter rows without counting them as unparsed', async () => {
+  const rows: EventRow[] = [];
+  const wrapper = ['"Raw Event Log"', `"${FORTI_WEBFILTER.replace(/"/g, '""')}"`].join('\r\n');
+  const dir = mkdtempSync(join(tmpdir(), 'th-siem-web-'));
+  try {
+    const file = join(dir, 'wrapper.csv');
+    writeFileSync(file, wrapper, 'utf8');
+    const res = await readSiem(file, (e) => rows.push(e));
+    assert.equal(res.fortinet, 1);
+    assert.equal(res.unparsed, 0);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].uri, '/gate.php?id=1');
+    assert.equal(rows[0].dst_host, 'evil.example.com');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('readSiem retains unsupported FortiOS log lines with their timestamp', async () => {
+  const rows: EventRow[] = [];
+  const wrapper = ['"Raw Event Log"', `"${FORTI_WEBFILTER_BARE.replace(/"/g, '""')}"`].join('\r\n');
+  const dir = mkdtempSync(join(tmpdir(), 'th-siem-raw-'));
+  try {
+    const file = join(dir, 'wrapper.csv');
+    writeFileSync(file, wrapper, 'utf8');
+    const res = await readSiem(file, (e) => rows.push(e));
+    assert.equal(res.unparsed, 1);
+    assert.equal(res.rows, 1);
+    assert.equal(rows[0].raw_line, FORTI_WEBFILTER_BARE);
+    assert.equal(rows[0].ts, Date.parse('2026-10-31T20:14:00+03:30'));
+    assert.equal(rows[0].dst_ip, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('ingestSiemDataset keeps unparsed raw lines searchable and reports counts', async () => {
+  const wrapper = [
+    '"Raw Event Log"',
+    `"${FORTI_TRAFFIC.replace(/"/g, '""')}"`,
+    `"${FORTI_WEBFILTER_BARE.replace(/"/g, '""')}"`,
+    '""',
+  ].join('\r\n');
+  const dir = mkdtempSync(join(tmpdir(), 'th-siem-ingest-'));
+  try {
+    const file = join(dir, 'wrapper.csv');
+    writeFileSync(file, wrapper, 'utf8');
+    const db = openDb(join(dir, 'siem.db'));
+    try {
+      const res = await ingestSiemDataset(db, { tenant: 't', label: 'fw', target: file });
+      assert.equal(res.rows, 2);
+      assert.match(res.summary.join('\n'), /fortinet: 1, iis: 0, unparsed retained: 1, skipped 1 empty rows/);
+      const rows = db.prepare('SELECT ts, src_ip, raw_line FROM events ORDER BY id').all() as { ts: number | null; src_ip: string | null; raw_line: string }[];
+      assert.equal(rows.length, 2);
+      assert.equal(rows[0].src_ip, '172.20.21.40');
+      assert.equal(rows[1].src_ip, null);
+      assert.equal(rows[1].ts, Date.parse('2026-10-31T20:14:00+03:30'));
+      assert.match(rows[1].raw_line, /webfilter/);
+      const found = queryEvents(db, 't', { label: 'fw', q: 'category matching' });
+      assert.equal(found.events.length, 1);
+      assert.match(String(found.events[0].raw_line), /webfilter/);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, EventWriter } from '../store.js';
+import { ingestSiemDataset } from '../ingest.js';
+import { queryEvents } from '../events.js';
 
 test('parseFortiKv traffic lines carry srcintf/dstintf as zones', () => {
   const row = parseFortiKv('type=traffic srcip=10.0.1.5 dstip=10.0.1.10 srcport=51000 dstport=445 proto=6 duration=12 sentbyte=100 rcvdbyte=200 date=2026-10-31 time=10:00:00 tz=+0330 srcintf="LAN" dstintf="DMZ"');
@@ -115,11 +225,31 @@ test('events persist and round-trip zone columns', () => {
     try {
       const ds = createDataset(db, 't', 'zones', 'siem');
       const w = new EventWriter(db, ds.id);
-      w.add({ src_ip: '10.0.1.5', dst_ip: '10.0.1.10', src_zone: 'LAN', dst_zone: 'WAN' });
+      w.add({ src_ip: '10.0.1.5', dst_ip: '10.0.1.10', src_zone: 'LAN', dst_zone: 'WAN', raw_line: 'type=traffic policyid=77' });
       w.flush();
-      const got = db.prepare('SELECT src_zone, dst_zone FROM events').get() as { src_zone: string | null; dst_zone: string | null };
+      const got = db.prepare('SELECT src_zone, dst_zone, raw_line FROM events').get() as { src_zone: string | null; dst_zone: string | null; raw_line: string | null };
       assert.equal(got.src_zone, 'LAN');
       assert.equal(got.dst_zone, 'WAN');
+      assert.equal(got.raw_line, 'type=traffic policyid=77');
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('openDb migrates pre-raw-line events tables', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-rawline-'));
+  try {
+    const path = join(dir, 'old.db');
+    const old = new DatabaseSync(path);
+    old.exec('CREATE TABLE events (id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL, ts INTEGER, src_ip TEXT, src_port INTEGER, dst_ip TEXT, dst_port INTEGER, dst_host TEXT, proto TEXT, duration_ms INTEGER, bytes_sent INTEGER, bytes_recv INTEGER, rcode TEXT, qtype TEXT, method TEXT, uri TEXT, status INTEGER, user_agent TEXT)');
+    old.close();
+    const db = openDb(path);
+    try {
+      const cols = db.prepare('PRAGMA table_info(events)').all() as { name: string }[];
+      assert.ok(cols.some((col) => col.name === 'raw_line'));
     } finally {
       db.close();
     }

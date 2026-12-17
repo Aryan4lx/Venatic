@@ -3,6 +3,7 @@ import { Command, Argument } from 'commander';
 import { basename } from 'node:path';
 import { createWriteStream, readFileSync } from 'node:fs';
 import { resolveDbPath } from './config.js';
+import { csvRow } from './csvout.js';
 import { readHosts, type CsvParseOptions } from './csv.js';
 import {
   openDb,
@@ -15,13 +16,16 @@ import {
   refreshRowCount,
   HostWriter,
   diffCounts,
+  diffKindOf,
   iterAdded,
   iterRemoved,
   iterChanged,
   type Dataset,
   type DiffCounts,
+  type DiffKind,
 } from './store.js';
 import { renderDiffTerminal } from './report.js';
+import { listModels, formatModelStatus } from './models.js';
 import { startServe } from './web/server.js';
 import {
   huntBeaconing,
@@ -68,9 +72,12 @@ import {
   c,
   formatBytes,
 } from './hunts.js';
+import { huntMisconfig, renderMisconfig } from './misconfig.js';
 import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset, requireTenant } from './ingest.js';
 import { ingestPcapDataset } from './pcap.js';
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
+import { trainLineAutoencoder, scoreLogLines, renderLogLines } from './loglines.js';
+import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanProtoAnomalies, renderProtoScan } from './prefixes.js';
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
@@ -83,6 +90,12 @@ import { tenantPeers } from './peers.js';
 import { tenantEpochs } from './epochs.js';
 import { readXlsx } from './xlsx.js';
 import { runEnsemble, type EnsembleRow } from './ensemble.js';
+import { listSuppressions, addSuppression, removeSuppression, filterSuppressed, filterEnsembleRows, filterDnsClusterResult, filterReportFindings } from './suppressions.js';
+import { listThresholds, setThreshold, removeThreshold, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
+import { applyFeedbackDnsClusterResult, applyFeedbackEnsembleRows, applyFeedbackRows, listFeedback, setFeedback, removeFeedback } from './feedback.js';
+import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
+import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
+import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
 
 interface CommonOpts {
   db?: string;
@@ -137,6 +150,7 @@ async function cmdDiff(o: DiffOpts): Promise<void> {
   try {
     let baseline: Dataset;
     let incoming: Dataset;
+    let kind: DiffKind;
 
     if (o.file) {
       if (!!o.against === !!o.latest) {
@@ -144,7 +158,9 @@ async function cmdDiff(o: DiffOpts): Promise<void> {
       }
       baseline = o.against
         ? need(getDataset(db, tenant, o.against), `no dataset '${o.against}' for tenant '${tenant}' (see: th list -t ${tenant})`)
-        : need(latestDataset(db, tenant), `tenant '${tenant}' has no datasets yet - import a baseline with 'th import' first`);
+        : need(latestDataset(db, tenant, 'dns'), `tenant '${tenant}' has no DNS baseline datasets yet - import a baseline with 'th import' first`);
+      if (diffKindOf(baseline) !== 'dns') throw new Error(`with --file, baseline '${baseline.label}' must be a DNS baseline (kind=dns)`);
+      kind = 'dns';
       incoming = createDataset(db, tenant, `__diff_tmp_${process.pid}_${Date.now()}`);
       temp = incoming;
       const writer = new HostWriter(db, incoming.id);
@@ -155,15 +171,20 @@ async function cmdDiff(o: DiffOpts): Promise<void> {
     } else if (o.from && o.to) {
       baseline = need(getDataset(db, tenant, o.from), `no dataset '${o.from}' for tenant '${tenant}' (see: th list -t ${tenant})`);
       incoming = need(getDataset(db, tenant, o.to), `no dataset '${o.to}' for tenant '${tenant}' (see: th list -t ${tenant})`);
+      kind = diffKindOf(baseline);
+      const incomingKind = diffKindOf(incoming);
+      if (kind !== incomingKind) {
+        throw new Error(`cannot diff '${baseline.label}' (${baseline.kind}) against '${incoming.label}' (${incoming.kind}) - pick two datasets of the same kind`);
+      }
     } else {
       throw new Error('diff needs --file <csv> (plus --against <label> or --latest), or --from <label> --to <label>');
     }
 
     if (baseline.id === incoming.id) throw new Error('baseline and incoming are the same dataset');
-    const counts = diffCounts(db, baseline.id, incoming.id);
+    const counts = diffCounts(db, baseline.id, incoming.id, kind);
 
-    if (o.csv) await writeCsvExport(o.csv, db, baseline.id, incoming.id);
-    if (o.json) printJson(db, tenant, baseline, incoming, counts);
+    if (o.csv) await writeCsvExport(o.csv, db, baseline.id, incoming.id, kind);
+    if (o.json) printJson(db, tenant, baseline, incoming, counts, kind);
     else if (!o.csv) renderDiffTerminal(db, baseline, incoming, counts, o.limit ? parseInt(o.limit, 10) : 50);
     if (o.csv) console.log(`diff written to ${o.csv}`);
   } finally {
@@ -172,17 +193,19 @@ async function cmdDiff(o: DiffOpts): Promise<void> {
   }
 }
 
-function printJson(db: import('node:sqlite').DatabaseSync, tenant: string, baseline: Dataset, incoming: Dataset, counts: DiffCounts): void {
+function printJson(db: import('node:sqlite').DatabaseSync, tenant: string, baseline: Dataset, incoming: Dataset, counts: DiffCounts, kind: DiffKind): void {
+  const sizeKey = kind === 'events' ? 'events' : 'hostnames';
   console.log(
     JSON.stringify(
       {
         tenant,
-        baseline: { label: baseline.label, imported_at: baseline.imported_at, hostnames: baseline.row_count },
-        incoming: { label: incoming.label, hostnames: incoming.row_count },
+        kind,
+        baseline: { label: baseline.label, imported_at: baseline.imported_at, [sizeKey]: baseline.row_count },
+        incoming: { label: incoming.label, [sizeKey]: incoming.row_count },
         summary: counts,
-        added: [...iterAdded(db, baseline.id, incoming.id)],
-        removed: [...iterRemoved(db, baseline.id, incoming.id)],
-        changed: [...iterChanged(db, baseline.id, incoming.id)],
+        added: [...iterAdded(db, baseline.id, incoming.id, kind)],
+        removed: [...iterRemoved(db, baseline.id, incoming.id, kind)],
+        changed: [...iterChanged(db, baseline.id, incoming.id, kind)],
       },
       null,
       2,
@@ -190,24 +213,19 @@ function printJson(db: import('node:sqlite').DatabaseSync, tenant: string, basel
   );
 }
 
-function csvCell(v: unknown): string {
-  const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-}
-
-async function writeCsvExport(path: string, db: import('node:sqlite').DatabaseSync, baselineId: number, incomingId: number): Promise<void> {
+async function writeCsvExport(path: string, db: import('node:sqlite').DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind): Promise<void> {
   const out = createWriteStream(path);
   let n = 1; // header row
   // Writeable backpressure guard
   const writeAsync = async (line: string): Promise<void> => {
-    if (!out.write(line + '\n')) await new Promise<void>((res) => out.once('drain', res));
+    if (!out.write(`${line}\n`)) await new Promise<void>((res) => out.once('drain', res));
     n++;
   };
 
-  await writeAsync('type,hostname,count_baseline,count_incoming');
-  for (const r of iterAdded(db, baselineId, incomingId)) await writeAsync(`new,${csvCell(r.hostname)},,${r.count ?? ''}`);
-  for (const r of iterRemoved(db, baselineId, incomingId)) await writeAsync(`removed,${csvCell(r.hostname)},${r.count ?? ''},`);
-  for (const r of iterChanged(db, baselineId, incomingId)) await writeAsync(`changed,${csvCell(r.hostname)},${r.oldCount},${r.newCount}`);
+  await writeAsync(csvRow(['type', kind === 'events' ? 'destination' : 'hostname', 'count_baseline', 'count_incoming']));
+  for (const r of iterAdded(db, baselineId, incomingId, kind)) await writeAsync(csvRow(['new', r.hostname, null, r.count ?? null]));
+  for (const r of iterRemoved(db, baselineId, incomingId, kind)) await writeAsync(csvRow(['removed', r.hostname, r.count ?? null, null]));
+  for (const r of iterChanged(db, baselineId, incomingId, kind)) await writeAsync(csvRow(['changed', r.hostname, r.oldCount, r.newCount]));
   await new Promise<void>((res) => out.end(res));
   console.log(`wrote ${n} rows (header + ${n - 1} diff entries) to ${path}`);
 }
@@ -276,6 +294,17 @@ interface InventoryOpts {
   db?: string;
 }
 
+interface EventsOpts extends InventoryOpts {
+  src?: string;
+  dst?: string;
+  port?: string;
+  proto?: string;
+  query?: string;
+  from?: string;
+  to?: string;
+  csv?: string;
+}
+
 /** Resolve -t/-l to an events dataset, or throw with the house error text. */
 function parseLimit(raw: string | undefined, fallback: number): number {
   if (raw === undefined) return fallback;
@@ -315,7 +344,9 @@ function cmdInventory(o: InventoryOpts): void {
     console.log(`${'IP'.padEnd(17)} ${'ROLE'.padEnd(8)} ${'PEERS'.padStart(5)} ${'CONNS'.padStart(6)} ${'BYTES'.padStart(10)}  ${'FIRST SEEN'.padEnd(16)} NAMES`);
     for (const r of rows.slice(0, limit)) {
       const roleRaw = r.role.padEnd(8);
-      const role = r.role === 'server' ? c('cyan', roleRaw) : r.role === 'unknown' ? c('gray', roleRaw) : roleRaw;
+      let role = roleRaw;
+      if (r.role === 'server') role = c('cyan', roleRaw);
+      else if (r.role === 'unknown') role = c('gray', roleRaw);
       const names = r.names.slice(0, 3).join(', ') + (r.names.length > 3 ? ` (+${r.names.length - 3})` : '');
       console.log(`${r.ip.padEnd(17)} ${role} ${String(r.peers).padStart(5)} ${String(r.conns).padStart(6)} ${formatBytes(r.bytes).padStart(10)}  ${fmtSeen(r.firstSeenMs).padEnd(16)} ${c('gray', names)}`);
     }
@@ -353,6 +384,70 @@ function cmdProfile(o: InventoryOpts): void {
   }
 }
 
+function eventDetail(e: EventRow): string {
+  const parts: string[] = [];
+  if (e.dst_host) parts.push(e.dst_host);
+  if (e.qtype) parts.push(`${e.qtype}${e.rcode ? ` ${e.rcode}` : ''}${e.dns_answers ? ` -> ${e.dns_answers}` : ''}`);
+  if (e.uri) parts.push(`${e.method ? `${e.method} ` : ''}${e.uri}${e.status === null ? '' : ` -> ${e.status}`}`);
+  if (e.user_agent) parts.push(`UA ${e.user_agent}`);
+  return parts.join(' | ');
+}
+
+async function cmdEvents(o: EventsOpts, limitExplicit = false): Promise<void> {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const limit = parseLimit(o.limit, 50);
+    const filters = { label: o.label, src: o.src, dst: o.dst, port: o.port, proto: o.proto, q: o.query, from: o.from, to: o.to };
+    if (o.json) {
+      const r = queryEvents(db, tenant, { ...filters, limit });
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    if (o.csv) {
+      const out = createWriteStream(o.csv);
+      let count = 0;
+      const writeAsync = async (line: string): Promise<void> => {
+        if (!out.write(`${line}\r\n`)) await new Promise<void>((res) => out.once('drain', res));
+      };
+      try {
+        await writeAsync(EVENT_CSV_COLUMNS.join(','));
+        const rows = limitExplicit ? queryEvents(db, tenant, { ...filters, limit }).events : iterateEvents(db, tenant, filters).rows;
+        for (const e of rows) {
+          await writeAsync(eventCsvRow(e));
+          count++;
+        }
+        await new Promise<void>((res, rej) => {
+          out.once('error', rej);
+          out.end(res);
+        });
+      } catch (err) {
+        out.destroy();
+        throw err;
+      }
+      console.log(`wrote ${count} rows (header + ${count} events) to ${o.csv}`);
+      return;
+    }
+    const r = queryEvents(db, tenant, { ...filters, limit });
+    if (!r.events.length) {
+      console.log(`no matching events in dataset '${r.dataset.label}'`);
+      return;
+    }
+    console.log(c('gray', `dataset '${r.dataset.label}': showing ${r.events.length} newest matching of ${r.dataset.row_count.toLocaleString()} rows`));
+    console.log(`${'TIME'.padEnd(19)} ${'SRC'.padEnd(15)} ${'DST'.padEnd(23)} ${'PROTO'.padEnd(6)} ${'SENT'.padStart(8)} ${'RECV'.padStart(8)} DETAIL`);
+    for (const e of r.events) {
+      const time = e.ts == null ? '-' : new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19);
+      const dst = `${e.dst_ip ?? '-'}${e.dst_port === null ? '' : `:${e.dst_port}`}`;
+      const sent = e.bytes_sent == null ? '-' : formatBytes(e.bytes_sent);
+      const recv = e.bytes_recv == null ? '-' : formatBytes(e.bytes_recv);
+      console.log(`${time.padEnd(19)} ${(e.src_ip ?? '-').padEnd(15)} ${dst.padEnd(23)} ${(e.proto ?? '-').padEnd(6)} ${sent.padStart(8)} ${recv.padStart(8)} ${c('gray', eventDetail(e))}`);
+    }
+    if (r.events.length >= limit) console.log(c('gray', `(limit ${limit}; use --limit or --json for more, max 200)`));
+  } finally {
+    db.close();
+  }
+}
+
 function cmdNetmap(o: InventoryOpts): void {
   const tenant = need(o.tenant, '--tenant <name> is required');
   const db = openDb(resolveDbPath(o.db));
@@ -376,17 +471,24 @@ function cmdNetmap(o: InventoryOpts): void {
       console.log(`${e.src_ip.padEnd(17)} ${e.dst_ip.padEnd(17)} ${ports.padEnd(22)} ${String(e.conns).padStart(6)} ${formatBytes(e.bytes).padStart(10)}`);
     }
     console.log('');
-    if (!zones.length) {
-      console.log(c('gray', 'zone flows: none in this dataset - source has no interface data'));
-    } else {
+    if (zones.length) {
       console.log('zone flows:');
       for (const z of zones) {
         console.log(`  ${z.src_zone.padEnd(14)} -> ${z.dst_zone.padEnd(14)} ${String(z.flows).padStart(4)} flows  ${String(z.conns).padStart(6)} conns  ${formatBytes(z.bytes).padStart(10)}`);
       }
+    } else {
+      console.log(c('gray', 'zone flows: none in this dataset - source has no interface data'));
     }
   } finally {
     db.close();
   }
+}
+
+function scoreColor(score: number): string {
+  const text = String(score).padStart(3);
+  if (score >= 70) return c('red', text);
+  if (score >= 40) return c('yellow', text);
+  return c('gray', text);
 }
 
 async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
@@ -402,14 +504,59 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       if (skip) console.log(c('gray', `note: ${skip} ignored for '${name}' - tenant hunts learn across all datasets and cap findings internally`));
     }
     const label = isTenant ? undefined : o.label;
-    const ds = label
-      ? need(getDataset(db, tenant, label), `no dataset '${label}' for tenant '${tenant}' (see: th list -t ${tenant})`)
-      : need(latestDataset(db, tenant, 'events'), `tenant '${tenant}' has no event datasets - import Zeek logs with 'th import-zeek' first`);
-    if (ds.kind !== 'events') throw new Error(`dataset '${ds.label}' is a DNS baseline (kind=dns) - hunts run on event data imported with 'th import-zeek'`);
+    let ds: Dataset;
+    if (label) {
+      ds = need(getDataset(db, tenant, label), `no dataset '${label}' for tenant '${tenant}' (see: th list -t ${tenant})`);
+    } else if (name === 'inventory') {
+      ds = need(
+        latestDataset(db, tenant, 'events') ?? latestDataset(db, tenant, 'zeek-assets') ?? latestDataset(db, tenant),
+        `tenant '${tenant}' has no datasets - import Zeek logs with 'th import-zeek' first`,
+      );
+    } else if (name === 'intel') {
+      ds = need(latestDataset(db, tenant, 'events') ?? latestDataset(db, tenant), `tenant '${tenant}' has no datasets - import traffic first`);
+    } else {
+      ds = need(latestDataset(db, tenant, 'events'), `tenant '${tenant}' has no event datasets - import Zeek logs with 'th import-zeek' first`);
+    }
+    if (name === 'intel' && ds.kind !== 'events' && ds.kind !== 'dns') {
+      throw new Error(`dataset '${ds.label}' is kind=${ds.kind} - intel cross-check supports dns and events datasets`);
+    }
+    if (ds.kind !== 'events' && name !== 'inventory' && name !== 'intel') throw new Error(`dataset '${ds.label}' is a DNS baseline (kind=dns) - hunts run on event data imported with 'th import-zeek'`);
     const limit = parseLimit(o.limit, 25);
     const opts = { limit, json: o.json === true };
-    huntHeader(db, tenant, ds.id, `hunt: ${name}`);
+    const rules = listSuppressions(db, tenant);
+    const feedback = listFeedback(db, tenant);
+    const thresholds = listThresholds(db, tenant);
+    const noteHidden = (hunt: string, suppressed: number, belowThreshold: number, minScore?: number): void => {
+      if (suppressed) console.error(c('gray', `note: ${suppressed} finding(s) suppressed by allow-list (${hunt})`));
+      if (belowThreshold) console.error(c('gray', `note: ${belowThreshold} finding(s) below severity threshold${minScore === undefined ? 's' : ` ${minScore}`} (${hunt})`));
+    };
+    const withHidden = <T extends object>(r: T, suppressed: number, belowThreshold: number): T & { suppressed?: number; belowThreshold?: number } => ({
+      ...r,
+      ...(suppressed ? { suppressed } : {}),
+      ...(belowThreshold ? { belowThreshold } : {}),
+    });
+    const keep = <T>(hunt: string, rows: T[]): T[] => {
+      const r = filterSuppressed(rules, hunt, rows);
+      const scored = applyFeedbackRows(feedback, hunt, r.kept);
+      const t = filterByThreshold(thresholds, hunt, scored);
+      noteHidden(hunt, r.suppressed, t.belowThreshold, t.minScore);
+      return t.kept;
+    };
+    const keepReport = <T extends { findings: unknown[] }>(hunt: string, report: T): { report: T; suppressed: number; belowThreshold: number } => {
+      const fr = filterReportFindings(rules, hunt, report);
+      const scored = applyFeedbackRows(feedback, hunt, fr.report.findings);
+      const tr = filterByThreshold(thresholds, hunt, scored);
+      noteHidden(hunt, fr.suppressed, tr.belowThreshold, tr.minScore);
+      return { report: { ...fr.report, findings: tr.kept } as T, suppressed: fr.suppressed, belowThreshold: tr.belowThreshold };
+    };
+    const headerSize = name === 'intel' && ds.kind === 'dns' ? 'hostnames' : 'events';
+    huntHeader(db, tenant, ds.id, `hunt: ${name}`, headerSize);
     switch (name) {
+      case 'intel': {
+        const scan = scanIntel(db, tenant, ds.id, { limit });
+        renderIntel({ ...scan, hits: keep('intel', scan.hits) }, opts);
+        break;
+      }
       case 'beaconing': {
         const findings = huntBeaconing(db, ds.id, {
           minConns: o.minConns ? parseInt(o.minConns, 10) : undefined,
@@ -417,84 +564,93 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
           minIntervalMs: o.minInterval ? parseDuration(o.minInterval) : undefined,
           limit,
         });
-        renderBeaconing(findings, opts);
+        renderBeaconing(keep('beaconing', findings), opts);
         break;
       }
       case 'fft-beacons':
-        renderFftBeacons(huntFftBeacons(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
+        renderFftBeacons(keep('fft-beacons', huntFftBeacons(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit })), opts);
         break;
-      case 'dns-clusters':
-        renderDnsClusters(huntDnsClusters(db, ds.id, { limit }), opts);
+      case 'dns-clusters': {
+        const r = filterDnsClusterResult(rules, huntDnsClusters(db, ds.id, { limit }));
+        if (r.suppressed) console.error(c('gray', `note: ${r.suppressed} finding(s) suppressed by allow-list (dns-clusters)`));
+        renderDnsClusters(applyFeedbackDnsClusterResult(feedback, r.result), opts);
         break;
+      }
       case 'long-conns': {
         const findings = huntLongConns(db, ds.id, {
           minDurationMs: o.minDuration ? parseDuration(o.minDuration) : undefined,
           limit,
         });
-        renderLongConns(findings, opts);
+        renderLongConns(keep('long-conns', findings), opts);
         break;
       }
       case 'volume': {
         const by = o.by ?? 'src';
         if (by !== 'src' && by !== 'dst') throw new Error("--by must be 'src' or 'dst'");
-        renderVolume(huntVolume(db, ds.id, { by, limit }), opts);
+        renderVolume(keep('volume', huntVolume(db, ds.id, { by, limit })), opts);
         break;
       }
       case 'dnstunnel':
-        renderDnsTunnel(huntDnsTunnel(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
+        renderDnsTunnel(keep('dnstunnel', huntDnsTunnel(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit })), opts);
         break;
       case 'ml-anomaly':
-        renderMl(await scoreHosts(db, ds.id, dbPath, tenant, limit), opts);
+        renderMl(keep('ml-anomaly', await scoreHosts(db, ds.id, dbPath, tenant, limit)), opts);
+        break;
+      case 'ml-lines':
+        renderLogLines(keep('ml-lines', await scoreLogLines(db, ds.id, dbPath, tenant, limit)), opts);
         break;
       case 'iso-forest':
-        renderIsoForest(huntIsoForest(db, ds.id, { limit }), opts);
+        renderIsoForest(keep('iso-forest', huntIsoForest(db, ds.id, { limit })), opts);
         break;
       case 'lateral':
-        renderLateral(huntLateral(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
+        renderLateral(keep('lateral', huntLateral(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit })), opts);
         break;
       case 'scan':
-        renderPortScan(huntPortScan(db, ds.id, { minPairs: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
+        renderPortScan(keep('scan', huntPortScan(db, ds.id, { minPairs: o.minConns ? parseInt(o.minConns, 10) : undefined, limit })), opts);
         break;
       case 'transfer':
-        renderTransfer(huntTransfer(db, ds.id, { limit }), opts);
+        renderTransfer(keep('transfer', huntTransfer(db, ds.id, { limit })), opts);
         break;
       case 'exfil':
-        renderExfil(huntExfil(db, ds.id, { limit }), opts);
+        renderExfil(keep('exfil', huntExfil(db, ds.id, { limit })), opts);
         break;
       case 'web':
-        renderWeb(huntWeb(db, ds.id, { min404: o.minConns ? parseInt(o.minConns, 10) : undefined, limit }), opts);
+        renderWeb(keep('web', huntWeb(db, ds.id, { min404: o.minConns ? parseInt(o.minConns, 10) : undefined, limit })), opts);
         break;
       case 'ddns-c2':
-        renderDdnsC2(huntDdnsC2(db, ds.id, { limit }), opts);
+        renderDdnsC2(keep('ddns-c2', huntDdnsC2(db, ds.id, { limit })), opts);
         break;
       case 'resp-outlier':
-        renderResponseOutlier(huntResponseOutlier(db, ds.id, { limit }), opts);
+        renderResponseOutlier(keep('resp-outlier', huntResponseOutlier(db, ds.id, { limit })), opts);
         break;
       case 'pcr':
-        renderPcr(huntPcr(db, ds.id, { limit }), opts);
+        renderPcr(keep('pcr', huntPcr(db, ds.id, { limit })), opts);
         break;
       case 'ingress':
-        renderIngress(huntIngress(db, ds.id, { limit }), opts);
+        renderIngress(keep('ingress', huntIngress(db, ds.id, { limit })), opts);
         break;
       case 'rare-uri':
-        renderRareUri(huntRareUri(db, ds.id, { limit }), opts);
+        renderRareUri(keep('rare-uri', huntRareUri(db, ds.id, { limit })), opts);
         break;
       case 'dga':
-        renderDga(huntDga(db, ds.id, { limit }), opts);
+        renderDga(keep('dga', huntDga(db, ds.id, { limit })), opts);
         break;
       case 'auth-brute':
-        renderAuthBrute(huntAuthBrute(db, ds.id, { limit }), opts);
+        renderAuthBrute(keep('auth-brute', huntAuthBrute(db, ds.id, { limit })), opts);
         break;
       case 'fast-flux':
-        renderFastFlux(huntFastFlux(db, ds.id, { limit }), opts);
+        renderFastFlux(keep('fast-flux', huntFastFlux(db, ds.id, { limit })), opts);
+        break;
+      case 'misconfig':
+        renderMisconfig(keep('misconfig', huntMisconfig(db, ds.id, { limit })), opts);
         break;
       case 'policy': {
-        const findings = huntPolicy(db, tenant, ds.id, { limit });
+        const findings = keep('policy', huntPolicy(db, tenant, ds.id, { limit }));
         if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, findings }, null, 2));
         console.log(`policy violations vs tenant history (${findings.length}):
 `);
         for (const p of findings) {
-          const sev = p.score >= 70 ? c('red', String(p.score).padStart(3)) : p.score >= 40 ? c('yellow', String(p.score).padStart(3)) : c('gray', String(p.score).padStart(3));
+          const sev = scoreColor(p.score);
           const subj = p.dst_ip === null ? p.src_ip : `${p.src_ip} -> ${p.dst_ip}${p.dst_port ? `:${p.dst_port}` : ''}`;
           console.log(`${sev}  ${p.kind.padEnd(16)} ${subj}`);
           console.log(`    ${c('gray', p.detail)}`);
@@ -508,21 +664,23 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
           console.log(`visibility gaps: tenant '${tenant}' needs at least two events datasets - import another window first`);
           break;
         }
-        if (o.json) return void console.log(JSON.stringify({ from: r.from.label, to: r.to.label, gaps: r.gaps }, null, 2));
-        console.log(`visibility gaps: ${r.from.label} vs ${r.to.label} (${r.gaps.length}):
+        const gaps = keep('gaps', r.gaps);
+        if (o.json) return void console.log(JSON.stringify({ from: r.from.label, to: r.to.label, gaps }, null, 2));
+        console.log(`visibility gaps: ${r.from.label} vs ${r.to.label} (${gaps.length}):
 `);
-        for (const g of r.gaps) {
+        for (const g of gaps) {
           const sev = g.direction === 'vanished' ? c('yellow', 'vanished') : c('gray', 'new     ');
-          const seen = g.firstSeenMs !== null ? new Date(g.lastSeenMs ?? 0).toISOString().replace('T', ' ').slice(0, 16) : '-';
+          const seen = g.firstSeenMs === null ? '-' : new Date(g.lastSeenMs ?? 0).toISOString().replace('T', ' ').slice(0, 16);
           console.log(`  ${sev}  ${g.ip.padEnd(16)} ${String(g.conns).padStart(5)} conns  last seen ${seen}`);
           console.log(`    ${c('gray', g.detail)}`);
         }
-        if (!r.gaps.length) console.log('no visibility gaps - the same hosts are active in both windows');
+        if (!gaps.length) console.log('no visibility gaps - the same hosts are active in both windows');
         break;
       }
       case 'coverage': {
-        const r = tenantRanges(db, tenant);
-        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        const rr = keepReport('coverage', tenantRanges(db, tenant));
+        const r = rr.report;
+        if (o.json) return void console.log(JSON.stringify(withHidden(r, rr.suppressed, rr.belowThreshold), null, 2));
         if (r.note) {
           console.log(c('gray', `coverage: ${r.note}`));
           break;
@@ -533,7 +691,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         }
         if (r.findings.length) console.log('');
         for (const f of r.findings) {
-          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          const sev = scoreColor(f.score);
           console.log(`${sev}  ${f.kind.padEnd(16)} ${f.range}`);
           console.log(`    ${c('gray', f.detail)}`);
         }
@@ -541,8 +699,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       }
       case 'chokepoints': {
-        const r = tenantChokepoints(db, tenant);
-        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        const rr = keepReport('chokepoints', tenantChokepoints(db, tenant));
+        const r = rr.report;
+        if (o.json) return void console.log(JSON.stringify(withHidden(r, rr.suppressed, rr.belowThreshold), null, 2));
         if (r.note) {
           console.log(c('gray', `chokepoints: ${r.note}`));
           break;
@@ -570,8 +729,10 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       }
       case 'inventory': {
-        const r = tenantInventory(db, tenant);
-        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        const rr = keepReport('inventory', tenantInventory(db, tenant));
+        const report = rr.report;
+        const r = { ...report, summary: { ...report.summary, undeclared: report.findings.filter((f) => f.kind === 'undeclared-ip').length } };
+        if (o.json) return void console.log(JSON.stringify(withHidden(r, rr.suppressed, rr.belowThreshold), null, 2));
         if (r.note) {
           console.log(c('gray', `inventory: ${r.note}`));
           break;
@@ -579,16 +740,17 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         const s = r.summary;
         console.log(`inventory reconciliation: ${s.hosts} hosts, ${s.ranges} ranges declared (${s.nameOnly} name-only); ${s.observedIps} internal IPs observed, ${s.undeclared} undeclared:\n`);
         for (const f of r.findings) {
-          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          const sev = scoreColor(f.score);
           console.log(`${sev}  ${f.kind.padEnd(20)} ${f.subject}`);
           console.log(`    ${c('gray', f.detail)}`);
         }
-        if (!r.findings.length) console.log('reconciliation clean - declared assets match observed traffic (import sheets with: th inventory-import <file.xlsx> -t ' + tenant + ')');
+        if (!r.findings.length) console.log(`reconciliation clean - declared assets match observed traffic (import sheets with: th inventory-import <file.xlsx> -t ${tenant})`);
         break;
       }
       case 'drift': {
-        const r = tenantDrift(db, tenant);
-        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        const rr = keepReport('drift', tenantDrift(db, tenant));
+        const r = rr.report;
+        if (o.json) return void console.log(JSON.stringify(withHidden(r, rr.suppressed, rr.belowThreshold), null, 2));
         if (r.note) {
           console.log(c('gray', `drift: ${r.note}`));
           break;
@@ -596,7 +758,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         const s = r.summary;
         console.log(`network drift: subject '${s.subject}' vs ${s.hosts} learned hosts / ${s.pairs} pairs / ${s.names} names (folded: ${s.folded.join(', ')}):\n`);
         for (const f of r.findings) {
-          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          const sev = scoreColor(f.score);
           console.log(`${sev}  ${f.kind.padEnd(14)} ${f.subject}`);
           console.log(`    ${c('gray', f.detail)}`);
         }
@@ -604,8 +766,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       }
       case 'peers': {
-        const r = tenantPeers(db, tenant);
-        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        const rr = keepReport('peers', tenantPeers(db, tenant));
+        const r = rr.report;
+        if (o.json) return void console.log(JSON.stringify(withHidden(r, rr.suppressed, rr.belowThreshold), null, 2));
         if (r.note) {
           console.log(c('gray', `peers: ${r.note}`));
           break;
@@ -614,7 +777,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         console.log(`peer groups: ${s.hostsScored} learned hosts scored across ${s.groups} role/site groups (${s.declared} declared hosts):
 `);
         for (const f of r.findings) {
-          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          const sev = scoreColor(f.score);
           console.log(`${sev}  ${f.kind.padEnd(14)} ${f.subject}`);
           console.log(`    ${c('gray', f.detail)}`);
         }
@@ -622,8 +785,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       }
       case 'epochs': {
-        const r = tenantEpochs(db, tenant);
-        if (o.json) return void console.log(JSON.stringify(r, null, 2));
+        const rr = keepReport('epochs', tenantEpochs(db, tenant));
+        const r = rr.report;
+        if (o.json) return void console.log(JSON.stringify(withHidden(r, rr.suppressed, rr.belowThreshold), null, 2));
         if (r.note) {
           console.log(c('gray', `epochs: ${r.note}`));
           break;
@@ -632,7 +796,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         console.log(`epochs: ${s.weeks.length} weeks learned [${s.weeks.join(', ')}]; ${s.active} active / ${s.new} new / ${s.gone} gone of ${s.hosts} hosts:
 `);
         for (const f of r.findings) {
-          const sev = c(f.score >= 70 ? 'red' : f.score >= 40 ? 'yellow' : 'gray', String(f.score).padStart(3));
+          const sev = scoreColor(f.score);
           console.log(`${sev}  ${f.kind.padEnd(14)} ${f.subject}`);
           console.log(`    ${c('gray', f.detail)}`);
         }
@@ -640,12 +804,16 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       }
       case 'ensemble': {
-        const { rows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
-        if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, rows, notes }, null, 2));
+        const { rows: allRows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
+        const er = filterEnsembleRows(rules, allRows);
+        const tr = filterEnsembleByThresholds(thresholds, applyFeedbackEnsembleRows(feedback, er.kept));
+        const rows = tr.kept;
+        noteHidden('ensemble', er.suppressed, tr.belowThreshold);
+        if (o.json) return void console.log(JSON.stringify(withHidden({ dataset: ds.label, rows, notes }, er.suppressed, tr.belowThreshold), null, 2));
         for (const n of notes) console.log(c('gray', `note: ${n}`));
         console.log(`combined triage queue (all detectors, ranked):\n`);
         for (const r of rows as EnsembleRow[]) {
-          const sev = r.score >= 70 ? c('red', String(r.score).padStart(3)) : r.score >= 40 ? c('yellow', String(r.score).padStart(3)) : c('gray', String(r.score).padStart(3));
+          const sev = scoreColor(r.score);
           console.log(`${sev}  ${r.hunt.padEnd(13)} ${r.subject}`);
           console.log(`    ${c('gray', r.detail)}`);
         }
@@ -679,6 +847,25 @@ async function cmdMlTrain(o: { tenant?: string; label?: string; epochs?: string;
   }
 }
 
+async function cmdMlTrainLines(o: { tenant?: string; label?: string; epochs?: string; db?: string }): Promise<void> {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const ds = o.label
+      ? need(getDataset(db, tenant, o.label), `no dataset '${o.label}' for tenant '${tenant}' (see: th list -t ${tenant})`)
+      : need(latestDataset(db, tenant, 'events'), `tenant '${tenant}' has no event datasets - import SIEM logs with 'th import-siem' first`);
+    const epochs = o.epochs ? parseInt(o.epochs, 10) : 20;
+    huntHeader(db, tenant, ds.id, 'ml: training BPE + Conv1D log-line autoencoder on retained SIEM raw lines');
+    const res = await trainLineAutoencoder(db, ds.id, dbPath, tenant, ds.label, epochs);
+    console.log(`trained on ${res.lines} raw log lines, vocab ${res.vocab}, ${res.epochs} epochs, final loss ${res.finalLoss.toFixed(4)}`);
+    console.log(`model saved: ${res.modelPath}`);
+    console.log(`score lines with: th hunt ml-lines -t ${tenant}`);
+  } finally {
+    db.close();
+  }
+}
+
 function cmdList(o: { tenant?: string; db?: string }): void {
   const db = openDb(resolveDbPath(o.db));
   try {
@@ -700,6 +887,19 @@ function cmdList(o: { tenant?: string; db?: string }): void {
   }
 }
 
+function cmdDeleteDataset(o: { tenant?: string; label?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const label = need(o.label, '--label <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const ds = need(getDataset(db, tenant, label), `no dataset '${label}' for tenant '${tenant}' (see: th list -t ${tenant})`);
+    deleteDataset(db, ds.id);
+    console.log(`deleted dataset '${ds.label}' for tenant '${tenant}' (${ds.row_count.toLocaleString()} rows, kind ${ds.kind})`);
+  } finally {
+    db.close();
+  }
+}
+
 function cmdTenants(o: { db?: string }): void {
   const db = openDb(resolveDbPath(o.db));
   try {
@@ -709,6 +909,327 @@ function cmdTenants(o: { db?: string }): void {
       return;
     }
     for (const t of tenants) console.log(`${t.tenant.padEnd(30)} ${t.datasets} datasets, ${t.hosts.toLocaleString()} hostnames total`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdSuppressions(o: { tenant?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const rules = listSuppressions(db, tenant);
+    if (o.json) {
+      console.log(JSON.stringify(rules, null, 2));
+      return;
+    }
+    if (!rules.length) {
+      console.log(`no allow-list rules for '${tenant}' - add one with: th suppress -t ${tenant} --pattern <glob>`);
+      return;
+    }
+    console.log(`allow-list rules for '${tenant}' (${rules.length}):\n`);
+    for (const r of rules) {
+      console.log(`  #${r.id}  ${r.hunt.padEnd(14)} ${r.pattern}${r.note ? `  - ${r.note}` : ''}  (${r.createdAt})`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdSuppress(o: { tenant?: string; hunt?: string; pattern?: string; note?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const pattern = need(o.pattern, '--pattern <glob> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const rule = addSuppression(db, tenant, { hunt: o.hunt, pattern, note: o.note });
+    console.log(`suppression #${rule.id} added for '${tenant}': hunt ${rule.hunt}, pattern '${rule.pattern}'`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdIntelList(o: { tenant?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const indicators = listIntel(db, tenant);
+    if (o.json) {
+      console.log(JSON.stringify(indicators, null, 2));
+      return;
+    }
+    if (!indicators.length) {
+      console.log(`no intel indicators for '${tenant}' - add one with: th intel-add -t ${tenant} <domain|ip|cidr>`);
+      return;
+    }
+    console.log(`intel indicators for '${tenant}' (${indicators.length}):\n`);
+    for (const ind of indicators) {
+      console.log(`  #${ind.id}  ${ind.kind.padEnd(6)} ${ind.value}${ind.note ? `  - ${ind.note}` : ''}  (${ind.createdAt})`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdIntelAdd(value: string, o: { tenant?: string; kind?: string; note?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const ind = addIntel(db, tenant, { value, kind: o.kind, note: o.note });
+    console.log(`intel indicator #${ind.id} added for '${tenant}': ${ind.kind} ${ind.value}`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdIntelRemove(o: { tenant?: string; id?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const id = Number(o.id);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('invalid --id - expected a positive integer');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    if (!removeIntel(db, tenant, id)) throw new Error(`no intel indicator #${id} for tenant '${tenant}'`);
+    console.log(`intel indicator #${id} removed for '${tenant}'`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdIntelImport(file: string, o: { tenant?: string; note?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+    const res = importIntel(db, tenant, lines, o.note);
+    console.log(`intel import for '${tenant}': ${res.added} added, ${res.skipped} duplicate(s) skipped, ${res.invalid.length} invalid`);
+    for (const bad of res.invalid) console.log(c('gray', `  invalid ${bad}`));
+  } finally {
+    db.close();
+  }
+}
+
+function cmdUnsuppress(o: { tenant?: string; id?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const id = Number(o.id);
+  if (!Number.isInteger(id) || id <= 0) throw new Error("invalid --id - expected a positive integer");
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    if (!removeSuppression(db, tenant, id)) throw new Error(`no suppression #${id} for tenant '${tenant}'`);
+    console.log(`suppression #${id} removed for '${tenant}'`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdThresholds(o: { tenant?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const thresholds = listThresholds(db, tenant);
+    if (o.json) {
+      console.log(JSON.stringify(thresholds, null, 2));
+      return;
+    }
+    if (!thresholds.length) {
+      console.log(`no severity thresholds for '${tenant}' - set one with: th threshold-set -t ${tenant} <hunt> <minScore>`);
+      return;
+    }
+    console.log(`severity thresholds for '${tenant}' (${thresholds.length}):\n`);
+    for (const t of thresholds) console.log(`  ${t.hunt.padEnd(14)} min score ${String(t.minScore).padStart(3)}  (updated ${t.updatedAt})`);
+  } finally {
+    db.close();
+  }
+}
+function cmdThresholdSet(o: { tenant?: string; hunt?: string; minScore?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const hunt = need(o.hunt, 'hunt is required');
+  const minScore = Number(o.minScore);
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const t = setThreshold(db, tenant, hunt, minScore);
+    console.log(`severity threshold set for '${tenant}': hunt ${t.hunt}, min score ${t.minScore}`);
+  } finally {
+    db.close();
+  }
+}
+function cmdThresholdRemove(o: { tenant?: string; hunt?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const hunt = need(o.hunt, 'hunt is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    if (!removeThreshold(db, tenant, hunt)) throw new Error(`no severity threshold for hunt '${hunt}' in tenant '${tenant}'`);
+    console.log(`severity threshold removed for '${tenant}': hunt ${hunt}`);
+  } finally {
+    db.close();
+  }
+}
+function cmdFeedback(o: { tenant?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const rules = listFeedback(db, tenant);
+    if (o.json) {
+      console.log(JSON.stringify(rules, null, 2));
+      return;
+    }
+    if (!rules.length) {
+      console.log(`no feedback rules for '${tenant}' - add one with: th feedback-set -t ${tenant} --verdict confirmed --pattern <glob>`);
+      return;
+    }
+    console.log(`feedback rules for '${tenant}' (${rules.length}):\n`);
+    for (const r of rules) {
+      console.log(`  #${r.id}  ${r.hunt.padEnd(14)} ${r.verdict.padEnd(14)} ${r.pattern}${r.note ? `  - ${r.note}` : ''}  (updated ${r.updatedAt})`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdFeedbackSet(o: { tenant?: string; hunt?: string; pattern?: string; verdict?: string; note?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const pattern = need(o.pattern, '--pattern <glob> is required');
+  const verdict = need(o.verdict, '--verdict is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const rule = setFeedback(db, tenant, { hunt: o.hunt, pattern, verdict, note: o.note });
+    console.log(`feedback #${rule.id} set for '${tenant}': ${rule.hunt} '${rule.pattern}' -> ${rule.verdict}`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdFeedbackRemove(o: { tenant?: string; id?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const id = Number(o.id);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('invalid --id - expected a positive integer');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    if (!removeFeedback(db, tenant, id)) throw new Error(`no feedback #${id} for tenant '${tenant}'`);
+    console.log(`feedback #${id} removed for '${tenant}'`);
+  } finally {
+    db.close();
+  }
+}
+
+function scheduleLine(s: Schedule): string {
+  const last = s.lastRunAt ? `${s.lastRunAt} ${s.lastStatus ?? ''}: ${s.lastMessage ?? ''}` : 'never run';
+  return `  #${s.id}  ${s.hunt.padEnd(14)} ${(s.label || '(latest)').padEnd(16)} every ${String(s.everyMinutes).padStart(4)}m  ${s.enabled ? 'enabled' : 'disabled'}  ${last}`;
+}
+
+function cmdModels(o: { tenant?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const models = listModels(db, dbPath, tenant);
+    if (o.json) {
+      console.log(JSON.stringify(models, null, 2));
+      return;
+    }
+    console.log(`models for '${tenant}':\n`);
+    for (const m of models) console.log(formatModelStatus(m));
+  } finally {
+    db.close();
+  }
+}
+
+function cmdScheduleList(o: { tenant?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const schedules = listSchedules(db, tenant);
+    if (o.json) {
+      console.log(JSON.stringify(schedules, null, 2));
+      return;
+    }
+    if (!schedules.length) {
+      console.log(`no hunt schedules for '${tenant}' - add one with: th schedule-add -t ${tenant} <hunt> --every <minutes>`);
+      return;
+    }
+    console.log(`hunt schedules for '${tenant}' (${schedules.length}):\n`);
+    for (const s of schedules) console.log(scheduleLine(s));
+  } finally {
+    db.close();
+  }
+}
+
+function cmdScheduleAdd(hunt: string, o: { tenant?: string; every?: string; label?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const every = Number(need(o.every, '--every <minutes> is required'));
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const s = saveSchedule(db, tenant, { hunt, label: o.label, everyMinutes: every });
+    console.log(`schedule #${s.id} saved for '${tenant}': hunt ${s.hunt}, label ${s.label || '(latest)'}, every ${s.everyMinutes}m`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdScheduleRemove(o: { tenant?: string; id?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const id = Number(o.id);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('invalid --id - expected a positive integer');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    if (!removeSchedule(db, tenant, id)) throw new Error(`no schedule #${id} for tenant '${tenant}'`);
+    console.log(`schedule #${id} removed for '${tenant}'`);
+  } finally {
+    db.close();
+  }
+}
+
+async function cmdScheduleRun(o: { tenant?: string; id?: string; db?: string }): Promise<void> {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    if (o.id !== undefined) {
+      const id = Number(o.id);
+      if (!Number.isInteger(id) || id <= 0) throw new Error('invalid --id - expected a positive integer');
+      if (!findSchedule(db, tenant, id)) throw new Error(`no schedule #${id} for tenant '${tenant}'`);
+      const run = await runSchedule(db, dbPath, id);
+      console.log(`#${run.schedule.id} ${run.schedule.hunt} ${run.ok ? 'ok' : 'error'}: ${run.schedule.lastMessage ?? run.error ?? ''}`);
+      if (!run.ok) process.exitCode = 1;
+      return;
+    }
+    const runs = await runDueSchedules(db, dbPath, { tenant });
+    if (!runs.length) {
+      console.log(`no schedules due for '${tenant}'`);
+      return;
+    }
+    for (const run of runs) {
+      console.log(`#${run.schedule.id} ${run.schedule.hunt} ${run.ok ? 'ok' : 'error'}: ${run.schedule.lastMessage ?? run.error ?? ''}`);
+      if (!run.ok) process.exitCode = 1;
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdScheduleRuns(o: { tenant?: string; id?: string; limit?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  let scheduleId: number | undefined;
+  if (o.id !== undefined) {
+    scheduleId = Number(o.id);
+    if (!Number.isInteger(scheduleId) || scheduleId <= 0) throw new Error('invalid --id - expected a positive integer');
+  }
+  let limit = 20;
+  if (o.limit !== undefined) {
+    limit = Number(o.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid --limit - expected a whole number between 1 and 100');
+  }
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const runs = listScheduleRuns(db, tenant, scheduleId, limit);
+    if (o.json) {
+      console.log(JSON.stringify(runs, null, 2));
+      return;
+    }
+    if (!runs.length) {
+      console.log(`no schedule run history for '${tenant}'`);
+      return;
+    }
+    console.log(`schedule run history for '${tenant}' (${runs.length}):\n`);
+    for (const r of runs) console.log(`  #${r.scheduleId} ${r.runAt} ${r.status}: ${r.message}${r.dataset ? ` [${r.dataset}]` : ''}`);
   } finally {
     db.close();
   }
@@ -771,8 +1292,8 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, iso-forest, lateral, scan, transfer, exfil, policy, gaps, web, ddns-c2, resp-outlier, pcr, ingress, rare-uri, dga, auth-brute, fast-flux, ensemble, drift, peers, epochs)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'iso-forest', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
+  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, ml-lines, iso-forest, lateral, scan, transfer, exfil, policy, gaps, web, ddns-c2, resp-outlier, pcr, ingress, rare-uri, dga, auth-brute, fast-flux, misconfig, intel, ensemble, drift, peers, epochs)')
+  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'ml-lines', 'iso-forest', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')
@@ -807,6 +1328,24 @@ program
   .action((o: InventoryOpts) => cmdProfile(o));
 
 program
+  .command('events')
+  .description('search raw events from an events dataset (newest first)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--src <ip>', 'exact source IP filter')
+  .option('--dst <ip>', 'exact destination IP filter')
+  .option('--port <n>', 'exact destination port filter (1-65535)')
+  .option('--proto <name>', 'protocol filter (e.g. tcp, udp)')
+  .option('--from <iso>', 'earliest event time, inclusive (ISO 8601 with timezone, e.g. 2026-10-31T10:00:00Z)')
+  .option('--to <iso>', 'latest event time, inclusive (ISO 8601 with timezone)')
+  .option('-q, --query <text>', 'case-insensitive substring across IPs, host, URI, user agent and DNS answers')
+  .option('--limit <n>', 'max rows (1-200, default 50)', '50')
+  .option('--csv <path>', 'write all matching rows to a CSV file (with an explicit --limit, only that many)')
+  .option('--json', 'print rows as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: EventsOpts, cmd: Command) => cmdEvents(o, cmd.getOptionValueSource('limit') === 'cli'));
+
+program
   .command('netmap')
   .description('host-to-host edge list (bytes-ranked) plus zone flows when the source carries firewall interfaces')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
@@ -836,6 +1375,80 @@ program
   .action((o: { tenant?: string; label?: string; epochs?: string; db?: string }) => cmdMlTrain(o));
 
 program
+  .command('ml-train-lines')
+  .description('train the BPE + Conv1D log-line autoencoder on retained SIEM raw log lines (tensorflow.js, unsupervised)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--epochs <n>', 'training epochs', '20')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; label?: string; epochs?: string; db?: string }) => cmdMlTrainLines(o));
+
+program
+  .command('import-prefixes')
+  .description('import first-16-byte protocol prefixes from a Zeek classify_prefix.log or a CSV with prefix,label columns')
+  .argument('<file>', 'classify_prefix.log or CSV (hex prefix column, optional label)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'dataset label (default: file name without extension)')
+  .option('--replace', 'overwrite an existing dataset with the same label', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action(async (file: string, o: { tenant?: string; label?: string; replace?: boolean; db?: string }) => {
+    const tenant = requireTenant(o.tenant);
+    const db = openDb(resolveDbPath(o.db));
+    try {
+      const r = await ingestPrefixDataset(db, { target: file, tenant, label: o.label, replace: o.replace });
+      console.log(`imported ${r.rows} prefix samples as '${r.label}'`);
+      for (const line of r.summary) console.log(c('gray', line));
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('ml-train-proto')
+  .description('train the protocol classifier on a labeled prefix dataset (tensorflow.js dense network)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'prefix dataset label (default: most recent prefix dataset)')
+  .option('--epochs <n>', 'training epochs', '20')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action(async (o: { tenant?: string; label?: string; epochs?: string; db?: string }) => {
+    const tenant = requireTenant(o.tenant);
+    const epochs = o.epochs === undefined ? 20 : Number(o.epochs);
+    const db = openDb(resolveDbPath(o.db));
+    try {
+      const ds = resolvePrefixDataset(db, tenant, o.label);
+      const r = await trainProtoClassifier(db, ds.id, resolveDbPath(o.db), tenant, ds.label, epochs);
+      console.log(`trained protocol classifier on ${r.samples} prefix samples (${r.classes.length} classes: ${r.classes.join(', ')}; ${r.epochs} epochs, final loss ${r.finalLoss.toFixed(4)})`);
+      console.log(c('gray', `model: ${r.modelPath}`));
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('proto-scan')
+  .description('list protocol prefix scans whose predicted protocol confidence is below the threshold')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'prefix dataset label (default: most recent prefix dataset)')
+  .option('--min-confidence <x>', 'flag predictions below this confidence (0-1, default 0.95)', '0.95')
+  .option('--limit <n>', 'max findings to show', '25')
+  .option('--json', 'print findings as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action(async (o: { tenant?: string; label?: string; minConfidence?: string; limit?: string; json?: boolean; db?: string }) => {
+    const tenant = requireTenant(o.tenant);
+    const threshold = Number(o.minConfidence ?? '0.95');
+    const limit = Number(o.limit ?? '25');
+    const db = openDb(resolveDbPath(o.db));
+    try {
+      const ds = resolvePrefixDataset(db, tenant, o.label);
+      const findings = await scanProtoAnomalies(db, ds.id, resolveDbPath(o.db), tenant, threshold, limit);
+      if (!o.json) console.log(c('gray', `prefix dataset '${ds.label}' - ${findings.length} low-confidence scan(s)`));
+      renderProtoScan(findings, { json: o.json });
+    } finally {
+      db.close();
+    }
+  });
+
+program
   .command('inventory-import')
   .description('import an enterprise asset sheet (.xlsx: name/ip/cidr/site/role/owner columns) for reconciliation against observed traffic')
   .argument('<file>', 'asset workbook (.xlsx, first visible sheet is read)')
@@ -857,11 +1470,184 @@ program
   });
 
 program
+  .command('intel-add')
+  .description('add a known-bad domain, IP or CIDR for a tenant (auto-detects kind)')
+  .argument('<value>', 'domain, IP or CIDR (domains match exact and subdomains)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--kind <kind>', 'force kind: domain, ip or cidr (default: auto-detect)')
+  .option('--note <text>', 'note stored with the indicator')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((value: string, o: { tenant?: string; kind?: string; note?: string; db?: string }) => cmdIntelAdd(value, o));
+
+program
+  .command('intel-list')
+  .description('list known-bad intel indicators for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print indicators as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; db?: string; json?: boolean }) => cmdIntelList(o));
+
+program
+  .command('intel-remove')
+  .description('remove a known-bad intel indicator by id (see: th intel-list -t <tenant>)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--id <n>', 'intel indicator id')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; db?: string }) => cmdIntelRemove(o));
+
+program
+  .command('intel-import')
+  .description('bulk-import intel indicators from a text file (one domain, IP or CIDR per line; # comments ignored)')
+  .argument('<file>', 'text file with one indicator per line')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--note <text>', 'note stored with each imported indicator')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: { tenant?: string; note?: string; db?: string }) => cmdIntelImport(file, o));
+
+program
+  .command('suppress')
+  .description('add an allow-list rule that hides matching findings from hunts and the ensemble queue')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--hunt <name>', 'hunt name to suppress, or * for all hunts', '*')
+  .requiredOption('--pattern <glob>', 'glob matched against finding fields (e.g. 10.0.0.5 or *.corp.example)')
+  .option('--note <text>', 'why this is allow-listed')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; hunt?: string; pattern?: string; note?: string; db?: string }) => cmdSuppress(o));
+
+program
+  .command('unsuppress')
+  .description('remove an allow-list rule by id (see: th suppressions -t <tenant>)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--id <n>', 'suppression rule id')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; db?: string }) => cmdUnsuppress(o));
+
+program
+  .command('suppressions')
+  .description('list allow-list suppression rules for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print rules as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; db?: string; json?: boolean }) => cmdSuppressions(o));
+
+program
+  .command('threshold-set')
+  .description('set a per-hunt minimum score threshold (0-100) that hides lower-scoring findings at output time')
+  .argument('<hunt>', 'scored hunt name (e.g. beaconing, ensemble)')
+  .argument('<minScore>', 'minimum score 0-100')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((hunt: string, minScore: string, o: { tenant?: string; db?: string }) => cmdThresholdSet({ ...o, hunt, minScore }));
+
+program
+  .command('threshold-remove')
+  .description('remove a per-hunt severity threshold')
+  .argument('<hunt>', 'hunt name')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((hunt: string, o: { tenant?: string; db?: string }) => cmdThresholdRemove({ ...o, hunt }));
+
+program
+  .command('thresholds')
+  .description('list per-hunt severity thresholds for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print thresholds as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; db?: string; json?: boolean }) => cmdThresholds(o));
+
+program
+  .command('feedback-set')
+  .description('save or update an analyst disposition that adjusts finding scores (confirmed +10, false-positive halves)')
+  .argument('<pattern>', 'glob matched against finding fields')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--verdict <verdict>', 'confirmed or false-positive')
+  .option('--hunt <name>', 'hunt name to apply to, or * for all hunts', '*')
+  .option('--note <text>', 'why this disposition was set')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((pattern: string, o: { tenant?: string; hunt?: string; verdict?: string; note?: string; db?: string }) => cmdFeedbackSet({ ...o, pattern }));
+
+program
+  .command('feedback')
+  .description('list analyst feedback rules for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print feedback rules as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; db?: string; json?: boolean }) => cmdFeedback(o));
+
+program
+  .command('feedback-remove')
+  .description('remove an analyst feedback rule by id')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--id <n>', 'feedback rule id')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; db?: string }) => cmdFeedbackRemove(o));
+
+program
+  .command('models')
+  .description('show saved model status (trained, stale, not trained) for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print model status as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; db?: string; json?: boolean }) => cmdModels(o));
+
+program
+  .command('schedule-list')
+  .description('list scheduled hunt runs for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print schedules as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; db?: string; json?: boolean }) => cmdScheduleList(o));
+
+program
+  .command('schedule-add')
+  .description('create or update a scheduled hunt run (the dashboard timer runs due schedules)')
+  .argument('<hunt>', 'hunt name (e.g. beaconing, ensemble, misconfig)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--every <minutes>', 'run interval in minutes (1-10080)')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((hunt: string, o: { tenant?: string; every?: string; label?: string; db?: string }) => cmdScheduleAdd(hunt, o));
+
+program
+  .command('schedule-remove')
+  .description('remove a scheduled hunt run by id')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--id <n>', 'schedule id')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; db?: string }) => cmdScheduleRemove(o));
+
+program
+  .command('schedule-run')
+  .description('run one schedule now (--id) or every due schedule for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--id <n>', 'schedule id to run immediately (omit to run due schedules)')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; db?: string }) => cmdScheduleRun(o));
+
+program
+  .command('schedule-runs')
+  .description('show recent run history for scheduled hunts')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--id <n>', 'filter to one schedule id')
+  .option('--limit <n>', 'maximum number of runs (1-100, default 20)')
+  .option('--json', 'print run history as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; limit?: string; db?: string; json?: boolean }) => cmdScheduleRuns(o));
+
+program
   .command('list')
   .description('list imported datasets, optionally for one tenant')
   .option('-t, --tenant <name>', 'filter by tenant')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; db?: string }) => cmdList(o));
+
+program
+  .command('delete-dataset')
+  .description('delete an imported dataset and its rows (events, hosts, Zeek assets)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('-l, --label <name>', 'dataset label (see: th list -t <tenant>)')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; label?: string; db?: string }) => cmdDeleteDataset(o));
 
 program
   .command('tenants')

@@ -298,6 +298,58 @@ test('tenantInventory: declared server with no observed inbound service conns ->
   });
 });
 
+function insertZeekHost(db: DatabaseSync, ds: number, ip: string, hostnames: string[], macs = ['AA:BB:CC:DD:EE:FF']): void {
+  db.prepare('INSERT INTO zeek_hosts (dataset_id, ip, hostnames, macs) VALUES (?, ?, ?, ?)').run(ds, ip, JSON.stringify(hostnames), JSON.stringify(macs));
+}
+
+function insertZeekService(db: DatabaseSync, ds: number, ip: string, port: number, proto: string, service: string): void {
+  db.prepare('INSERT INTO zeek_services (dataset_id, ip, port, proto, service) VALUES (?, ?, ?, ?, ?)').run(ds, ip, port, proto, service);
+}
+
+function insertZeekSoftware(db: DatabaseSync, ds: number, ip: string, name: string, version = '1.0', type = 'HTTP::BROWSER'): void {
+  db.prepare('INSERT INTO zeek_software (dataset_id, ip, name, version, software_type) VALUES (?, ?, ?, ?, ?)').run(ds, ip, name, version, type);
+}
+
+test('tenantInventory: asset-only Zeek inventory counts as observed, matches names, and known services clear server-never-serving', () => {
+  withDb((db) => {
+    importInventory(db, 'acme', INVENTORY_ROWS, {});
+    const ds = createDataset(db, 'acme', 'zeek-inv', 'zeek-assets').id;
+    insertZeekHost(db, ds, '10.7.0.5', ['srv01']);
+    insertZeekHost(db, ds, '10.7.0.50', ['LEGACY Mainframe']);
+    insertZeekHost(db, ds, '10.9.9.9', ['rogue']);
+    insertZeekHost(db, ds, '203.0.113.5', ['external.example']);
+    insertZeekService(db, ds, '10.7.0.5', 443, 'tcp', 'ssl');
+    const r = tenantInventory(db, 'acme');
+    assert.equal(r.summary.observedIps, 3); // internal v4 only; external asset excluded
+    assert.deepEqual(r.findings.map((f) => `${f.kind}:${f.subject}`).sort(), ['undeclared-ip:10.9.9.9']);
+    // without known_services evidence the declared server is still flagged as not serving
+    db.prepare('DELETE FROM zeek_services WHERE dataset_id = ?').run(ds);
+    const r2 = tenantInventory(db, 'acme');
+    assert.deepEqual(r2.findings.filter((f) => f.kind === 'server-never-serving').map((f) => f.subject), ['10.7.0.5']);
+  });
+});
+
+test('tenantInventory: event and Zeek observed IPs union without double counting', () => {
+  withDb((db) => {
+    const ev = setupTenant(db);
+    const za = createDataset(db, 'acme', 'zeek-inv', 'zeek-assets').id;
+    insertEvent(db, ev, { ts: 1000, src_ip: '10.7.0.5', dst_ip: '10.9.9.10', dst_port: 443 });
+    insertEvent(db, ev, { ts: 1500, src_ip: '203.0.113.1', dst_ip: '10.7.0.5', dst_port: 443 });
+    insertZeekHost(db, za, '10.7.0.5', ['srv01']);
+    insertZeekHost(db, za, '10.11.11.11', ['host11']);
+    insertZeekService(db, za, '10.11.11.12', 443, 'tcp', 'ssl');
+    insertZeekSoftware(db, za, '10.11.11.13', 'nginx', '1.24.0', 'HTTP::SERVER');
+    const r = tenantInventory(db, 'acme');
+    assert.equal(r.summary.observedIps, 5);
+    assert.deepEqual(
+      r.findings.filter((f) => f.kind === 'undeclared-ip').map((f) => f.subject).sort(),
+      ['10.11.11.11', '10.11.11.12', '10.11.11.13', '10.9.9.10'],
+    );
+    assert.equal(r.findings.filter((f) => f.kind === 'server-never-serving').length, 0);
+    assert.equal(r.findings.filter((f) => f.kind === 'declared-never-seen').length, 1); // legacy mainframe still unseen
+  });
+});
+
 test('tenantInventory: IPv6 hosts reconcile exactly by string, never flagged undeclared', () => {
   withDb((db) => {
     importInventory(db, 'acme', [

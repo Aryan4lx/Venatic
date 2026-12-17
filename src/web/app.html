@@ -25,13 +25,19 @@
     background: var(--panel); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 10px; font: inherit;
   }
+  select:disabled { opacity: 0.55; }
   button { cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button:disabled:hover { border-color: var(--border); }
   button.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+  button.primary:disabled:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
   button.primary:hover { background: var(--accent-deep); border-color: var(--accent); }
   /* single visible focus ring, keyboard only - mouse clicks do not draw outlines */
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   input:focus:not(:focus-visible), select:focus:not(:focus-visible), button:focus:not(:focus-visible) { outline: none; }
   button:hover { border-color: var(--accent); }
+  button.host-link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+  button.host-link:hover { text-decoration: underline; }
   h2 { font-size: 15px; margin: 26px 0 8px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
   .chips { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
   .chip { border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; background: var(--panel); min-width: 110px; }
@@ -44,6 +50,9 @@
   th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .sched-history-row > td { background: var(--panel); padding: 8px 12px; }
+  .sched-history { margin: 0; }
+  .sched-history th { font-size: 10px; }
   .bar { position: relative; display: inline-block; vertical-align: middle; background: #21262d; border-radius: 3px; height: 14px; width: 130px; overflow: hidden; }
   .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
   .bar.hi i { background: var(--red); } .bar.md i { background: var(--yellow); } .bar.lo i { background: #2ea04366; }
@@ -53,6 +62,8 @@
   .empty { color: var(--muted); padding: 14px 0; font-style: italic; }
   .error { color: var(--red); padding: 10px 14px; border: 1px solid var(--red); border-radius: 6px; background: #f8514911; margin: 10px 0; }
   .bad { color: var(--red); padding: 4px 0; }
+  .good { color: var(--green); }
+  .warn { color: var(--yellow); }
   .mono { font-family: var(--mono); font-size: 12px; }
   .purpose { color: var(--muted); font-size: 13px; margin: 2px 0 12px; max-width: 72ch; }
   button[aria-busy="true"] { opacity: 0.6; cursor: progress; pointer-events: none; }
@@ -89,10 +100,15 @@
   .form > label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
   .form > div { display: flex; align-items: center; gap: 8px; }
   .form input[type="text"], .form input[type="number"], .form input:not([type]) { flex: 1; width: auto; }
+  .form select { min-width: 0; max-width: 100%; }
   .form input[type="checkbox"] { flex: none; }
   input[type="text"], input[type="number"], input[type="password"], input:not([type]) {
     background: var(--panel); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 10px; font: inherit; width: 100%;
+  }
+  input[type="datetime-local"] {
+    background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 10px; font: inherit; color-scheme: dark;
   }
   input[type="checkbox"] { accent-color: var(--accent-strong); }
   input[type="file"] { color: var(--muted); font: inherit; }
@@ -107,11 +123,45 @@
   #evPanel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; width: min(880px, 100%); max-height: 80vh; overflow: auto; padding: 16px 20px; }
   #evHead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   #evHead span { font-weight: 600; }
-  .ev-btn, #evClose { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; }
-  .ev-btn:hover, #evClose:hover { border-color: var(--accent); }
+  .ev-btn, #evClose, #evExport { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+  .ev-btn:hover, #evClose:hover, #evExport:hover { border-color: var(--accent); }
   .tabbar { scrollbar-width: thin; }
   .tabbar::-webkit-scrollbar { height: 4px; }
   .tabbar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  .supp-scroll { overflow-x: auto; }
+  #suppListOut td:nth-child(3) code { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+  #suppListOut td:nth-child(5), #suppListOut td:nth-child(6) { white-space: nowrap; }
+  #threshListOut td:nth-child(2), #threshListOut td:nth-child(3) { white-space: nowrap; }
+  #fbListOut td:nth-child(3) code { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+  #fbListOut td:nth-child(2), #fbListOut td:nth-child(4), #fbListOut td:nth-child(6), #fbListOut td:nth-child(7) { white-space: nowrap; }
+  .note-badge.fb-confirmed { color: var(--green); }
+  .note-badge.fb-false-positive { color: var(--red); }
+  .ds-scroll { overflow-x: auto; }
+  #modelStatusOut td:nth-child(2), #modelStatusOut td:nth-child(5) { white-space: nowrap; }
+  #modelStatusOut td:nth-child(3) { max-width: 240px; }
+  #modelStatusOut td:nth-child(4) { min-width: 170px; }
+  .form input[type="datetime-local"] { flex: 1; width: auto; min-width: 0; }
+  #evOut th, #evOut td { white-space: nowrap; }
+  .ev-detail { white-space: normal !important; min-width: 220px; max-width: 340px; overflow-wrap: anywhere; }
+  #dsListOut td:last-child, #dsListOut th:last-child { white-space: nowrap; }
+  #dsListOut .ds-del[data-confirm="1"] { border-color: var(--red); color: var(--red); }
+  textarea { background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; width: 100%; resize: vertical; }
+  .note-btn { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
+  .note-btn:hover { border-color: var(--accent); }
+  .note-badge { display: inline-block; margin-left: 6px; font-size: 11px; color: var(--accent); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; vertical-align: middle; }
+  .note-text { color: var(--fg); margin-top: 4px; font-size: 13px; }
+  .subject-list { margin: 6px 0 0; padding-left: 18px; }
+  .subject-list li { margin: 4px 0; }
+  .note-editor { border: 1px solid var(--border); border-radius: 6px; background: var(--panel); padding: 10px 12px; margin: 10px 0; display: grid; gap: 8px; }
+  .note-editor .note-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .note-editor label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .book-scroll { overflow-x: auto; }
+  #bookOut table { min-width: 680px; }
+  #bookMsg { margin: 6px 0; }
+  #schedOut table { min-width: 800px; }
+  #schedOut td:last-child, #schedOut th:last-child { white-space: nowrap; }
+  #schedOut .sched-del[data-confirm="1"] { border-color: var(--red); color: var(--red); }
+  #schedMsg { margin: 6px 0; }
   @media (max-width: 900px) {
     .form { grid-template-columns: minmax(0, 1fr); }
     .form > label { margin-top: 6px; }
@@ -122,6 +172,13 @@
     .tabbar { overflow-x: auto; padding: 8px 8px 0; }
     .tab { white-space: nowrap; }
     table { display: block; overflow-x: auto; }
+    #suppListOut table { display: table; min-width: 680px; }
+    #fbListOut table { display: table; min-width: 680px; }
+    #bookOut table { display: table; min-width: 680px; }
+    #schedOut table { display: table; min-width: 800px; }
+    #dsListOut table { display: table; min-width: 0; }
+    #dsListOut th, #dsListOut td { padding: 5px 6px; }
+    #modelStatusOut table { display: table; min-width: 640px; }
     .bar { width: 90px; }
     .chip { min-width: 90px; padding: 6px 10px; }
     .scopebar { flex-wrap: wrap; }  }
@@ -139,10 +196,14 @@
 </header>
 <nav class="tabbar" aria-label="dashboard sections" role="tablist">
   <button class="tab active" data-tab="hunts" role="tab" aria-selected="true" aria-controls="tab-hunts" id="tabbtn-hunts">Hunts</button>
-  <button class="tab" data-tab="diff" role="tab" aria-selected="false" aria-controls="tab-diff" id="tabbtn-diff" tabindex="-1">DNS baseline</button>
+  <button class="tab" data-tab="diff" role="tab" aria-selected="false" aria-controls="tab-diff" id="tabbtn-diff" tabindex="-1">Baseline diff</button>
   <button class="tab" data-tab="net" role="tab" aria-selected="false" aria-controls="tab-net" id="tabbtn-net" tabindex="-1">Network</button>
   <button class="tab" data-tab="baseline" role="tab" aria-selected="false" aria-controls="tab-baseline" id="tabbtn-baseline" tabindex="-1">Learning</button>
   <button class="tab" data-tab="coverage" role="tab" aria-selected="false" aria-controls="tab-coverage" id="tabbtn-coverage" tabindex="-1">Coverage</button>
+  <button class="tab" data-tab="intel" role="tab" aria-selected="false" aria-controls="tab-intel" id="tabbtn-intel" tabindex="-1">Intel</button>
+  <button class="tab" data-tab="allow" role="tab" aria-selected="false" aria-controls="tab-allow" id="tabbtn-allow" tabindex="-1">Allow-list</button>
+  <button class="tab" data-tab="book" role="tab" aria-selected="false" aria-controls="tab-book" id="tabbtn-book" tabindex="-1">Hunting book</button>
+  <button class="tab" data-tab="schedules" role="tab" aria-selected="false" aria-controls="tab-schedules" id="tabbtn-schedules" tabindex="-1">Schedules</button>
   <button class="tab" data-tab="data" role="tab" aria-selected="false" aria-controls="tab-data" id="tabbtn-data" tabindex="-1">Data &amp; models</button>
 </nav>
 <main>
@@ -156,7 +217,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, ML outliers, isolation forest host outliers - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, misconfigurations, ML outliers, isolation forest host outliers, known-bad intel hits - and ranks everything into one triage queue.">?</span>
       <button id="brief">Briefing</button>
       <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the configured local LLM for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL on the server - nothing leaves the machine except the findings JSON itself.">?</span>
     </div>
@@ -165,25 +226,27 @@
   </section>
 
   <section id="tab-diff" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-diff" hidden>
-    <p class="purpose">Compare a known-good DNS name set against a newer window - new names are the first look at fresh infrastructure, good or bad.</p>
+    <p class="purpose">Compare a known-good baseline against a newer window - new DNS names or event destinations are the first look at fresh infrastructure, good or bad.</p>
     <div class="toolbar">
       <span class="lbl">baseline</span>
       <select id="diffFrom"></select>
-      <span class="help" tabindex="0" title="The known-good DNS name set - defaults to the oldest dataset.">?</span>
+      <span class="help" tabindex="0" title="The known-good baseline - defaults to the oldest dataset of the same kind.">?</span>
       <span class="lbl">&rarr; incoming</span>
       <select id="diffTo"></select>
-      <span class="help" tabindex="0" title="The dataset to compare against the baseline - defaults to the newest.">?</span>
+      <span class="help" tabindex="0" title="The dataset to compare against the baseline - defaults to the newest of the same kind.">?</span>
       <button id="runDiff" class="primary">Diff</button>
-      <span class="help" tabindex="0" title="Compares DNS name sets and flags new, removed and changed hostnames.">?</span>
+      <button id="diffExport" type="button" disabled>download CSV</button>
+      <span class="help" tabindex="0" title="Compares two DNS baselines by hostname or two event datasets by destination (dst_host when present, else dst_ip), flagging new, removed and changed counts. Download exports the full diff as CSV.">?</span>
     </div>
+    <div id="diffExportOut" aria-live="polite"></div>
     <div id="diffOut"></div>
   </section>
 
   <section id="tab-net" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-net" hidden>
-    <p class="purpose">Who talks to whom in one dataset: host roles, the traffic graph, firewall zone flows. Click a node for its profile.</p>
+    <p class="purpose">Who talks to whom in one dataset: host roles, the traffic graph, firewall zone flows and observed Zeek assets. Click a node or host row for its profile.</p>
     <div class="toolbar">
       <button id="runNet" class="primary">Network map</button>
-      <span class="help" tabindex="0" title="Hosts with roles, a who-talked-to-whom graph and firewall zone flows for the selected events dataset. Click a node for its full profile.">?</span>
+      <span class="help" tabindex="0" title="Hosts with roles, a who-talked-to-whom graph, firewall zone flows and observed Zeek assets (hostnames, services, software). Click a node or host row for its full profile.">?</span>
     </div>
     <div id="netOut"></div>
   </section>
@@ -204,7 +267,7 @@
   </section>
 
   <section id="tab-coverage" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-coverage" hidden>
-    <p class="purpose">Declare the estate, then audit it: which ranges each source can see, where egress concentrates, whether observed traffic matches the inventory.</p>
+    <p class="purpose">Declare the estate, then audit it: which ranges each source can see, where egress concentrates, whether observed traffic and Zeek assets match the inventory.</p>
     <h2>Import asset inventory (.xlsx)</h2>
     <form id="invForm" class="form">
       <label for="invPath">xlsx path</label>
@@ -219,9 +282,136 @@
     <div id="invOut"></div>
     <div class="toolbar">
       <button id="runCoverage" class="primary">Audit coverage</button>
-      <span class="help" tabindex="0" title="Three tenant-wide audits: which ranges each data source can see (and which are blind), where external egress concentrates (proxy/NAT chokepoints), and whether observed traffic matches the declared inventory.">?</span>
+      <span class="help" tabindex="0" title="Three tenant-wide audits: which ranges each data source can see (and which are blind), where external egress concentrates (proxy/NAT chokepoints), and whether observed traffic and Zeek assets match the declared inventory.">?</span>
     </div>
     <div id="coverageOut"></div>
+  </section>
+
+  <section id="tab-intel" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-intel" hidden>
+    <p class="purpose">Known-bad domains, IPs and CIDRs for this tenant - cross-checked against DNS baselines and event traffic (hostnames, destinations, sources and DNS answers).</p>
+    <h2>Add indicator</h2>
+    <form id="intelForm" class="form">
+      <label for="intelValue">indicator</label>
+      <div><input id="intelValue" type="text" required placeholder="evil.example, 198.51.100.7 or 198.51.100.0/24">
+        <span class="help" tabindex="0" title="A domain, IP address or CIDR. Domains match the exact hostname and all subdomains (a leading *. is accepted). One indicator per add; use intel-import on the CLI for bulk files.">?</span></div>
+      <label for="intelKind">kind</label>
+      <div><select id="intelKind">
+        <option value="">auto-detect</option>
+        <option value="domain">domain</option>
+        <option value="ip">ip</option>
+        <option value="cidr">cidr</option>
+      </select>
+        <span class="help" tabindex="0" title="Auto-detect covers domains, IPv4/IPv6 and CIDR. Choose a kind explicitly only when the value is ambiguous - a mismatch is rejected rather than guessed.">?</span></div>
+      <label for="intelNote">note</label>
+      <div><input id="intelNote" type="text" placeholder="source, ticket or why this is known-bad">
+        <span class="help" tabindex="0" title="Optional note stored with the indicator - cite the feed, ticket or incident so the next analyst knows why it is here.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Add indicator</button></div>
+    </form>
+    <div id="intelOut" aria-live="polite"></div>
+    <div class="toolbar">
+      <label class="lbl" for="intelDs">scan dataset</label>
+      <select id="intelDs"></select>
+      <button id="runIntel" class="primary" type="button">Scan indicators</button>
+      <span class="help" tabindex="0" title="Scans the selected dataset: DNS baselines match hostnames; event datasets match dst_host, dst_ip, src_ip and DNS answer records. Subdomains match a domain indicator.">?</span>
+      <button id="refreshIntel" type="button">Refresh indicators</button>
+    </div>
+    <div id="intelScanOut" aria-live="polite"></div>
+    <div id="intelListOut"></div>
+  </section>
+
+  <section id="tab-allow" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-allow" hidden>
+    <p class="purpose">Tenant allow-list, severity thresholds and analyst feedback: hide known-good findings or findings scored below a per-hunt floor from hunts, the coverage audits and the ensemble queue. Feedback rules keep findings visible and adjust their scores. Hidden findings are skipped at output time, never deleted from the database.</p>
+    <h2>Add allow-list rule</h2>
+    <form id="suppForm" class="form">
+      <label for="suppHunt">hunt</label>
+      <div><select id="suppHunt" required></select>
+        <span class="help" tabindex="0" title="Scope the rule to one detector or all hunts. Ensemble queue rows use the same detector names (dns-clusters also covers dns-cluster rows).">?</span></div>
+      <label for="suppPattern">pattern</label>
+      <div><input id="suppPattern" type="text" required placeholder="e.g. 10.0.0.5 or *.corp.example">
+        <span class="help" tabindex="0" title="Case-insensitive glob matched against finding fields (subject, IPs, host, domain, qname, URI, range, kind, and src -> dst:port pairs). * and ? wildcards supported.">?</span></div>
+      <label for="suppNote">note</label>
+      <div><input id="suppNote" type="text" placeholder="why this is allow-listed">
+        <span class="help" tabindex="0" title="Optional note stored with the rule - document the owner or ticket so the next analyst knows why it exists.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Add rule</button></div>
+    </form>
+    <div id="suppOut" aria-live="polite"></div>
+    <div class="toolbar">
+      <button id="refreshSupp" type="button">Refresh rules, thresholds &amp; feedback</button>
+      <span class="help" tabindex="0" title="Reload the tenant's allow-list rules, severity thresholds and analyst feedback from the server.">?</span>
+    </div>
+    <div id="suppListOut"></div>
+    <h2>Severity thresholds</h2>
+    <p class="hint">Hide findings scored below a per-hunt minimum (0-100). Applies to scored hunts and ensemble rows; unscored hunts (long-conns, volume, dns-clusters, gaps) are unaffected.</p>
+    <form id="threshForm" class="form">
+      <label for="threshHunt">hunt</label>
+      <div><select id="threshHunt" required></select>
+        <span class="help" tabindex="0" title="Detector whose scored findings should be filtered. Choose ensemble to set a floor across all ensemble queue rows.">?</span></div>
+      <label for="threshScore">minimum score</label>
+      <div><input id="threshScore" type="number" min="0" max="100" step="1" required placeholder="e.g. 60">
+        <span class="help" tabindex="0" title="Findings with a numeric score below this value are hidden from this hunt and from matching ensemble queue rows.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Set threshold</button></div>
+    </form>
+    <div id="threshOut" aria-live="polite"></div>
+    <div id="threshListOut"></div>
+    <h2>Analyst feedback</h2>
+    <p class="hint">Dispositions adjust scores on the next hunt run: confirmed adds 10 (cap 100) and false-positive halves the score (rounded). Findings stay visible and carry their verdict instead of being hidden.</p>
+    <form id="fbForm" class="form">
+      <label for="fbHunt">hunt</label>
+      <div><select id="fbHunt" required></select>
+        <span class="help" tabindex="0" title="Scope the disposition to one detector or all hunts.">?</span></div>
+      <label for="fbPattern">pattern</label>
+      <div><input id="fbPattern" type="text" required placeholder="e.g. 10.0.0.5 -> 203.0.113.66">
+        <span class="help" tabindex="0" title="Case-insensitive glob matched against finding fields, same syntax as the allow-list.">?</span></div>
+      <label for="fbVerdict">verdict</label>
+      <div><select id="fbVerdict" required>
+          <option value="confirmed">confirmed</option>
+          <option value="false-positive">false positive</option>
+        </select>
+        <span class="help" tabindex="0" title="Confirmed raises the score; false-positive lowers it. The finding remains in the output.">?</span></div>
+      <label for="fbNote">note</label>
+      <div><input id="fbNote" type="text" placeholder="why this disposition applies">
+        <span class="help" tabindex="0" title="Optional note stored with the rule.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Save feedback</button></div>
+    </form>
+    <div id="fbOut" aria-live="polite"></div>
+    <div id="fbListOut"></div>
+  </section>
+
+  <section id="tab-book" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-book" hidden>
+    <p class="purpose">Hunting book: notes attached to findings and saved triage queue views for this tenant, so the next shift can pick up where you left off. Notes are keyed by detector and subject.</p>
+    <div class="toolbar">
+      <button id="refreshBook" type="button">Refresh book</button>
+      <span class="help" tabindex="0" title="Reload this tenant's annotated findings and saved triage views from the server.">?</span>
+    </div>
+    <div id="bookMsg" aria-live="polite"></div>
+    <div id="bookOut"></div>
+  </section>
+
+  <section id="tab-schedules" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-schedules" hidden>
+    <p class="purpose">Scheduled hunts: run a hunt on a recurring cadence. The dashboard timer checks due schedules every minute and records the last result on each row, with recent run history kept per schedule.</p>
+    <form id="schedForm" class="form">
+      <label for="schedHunt">hunt</label>
+      <div><select id="schedHunt" required></select>
+        <span class="help" tabindex="0" title="Which detection hunt to run on schedule.">?</span></div>
+      <label for="schedLabel">dataset</label>
+      <div><select id="schedLabel"><option value="">latest events dataset</option></select>
+        <span class="help" tabindex="0" title="Pin the schedule to a dataset label, or leave it on the latest events dataset.">?</span></div>
+      <label for="schedEvery">every (minutes)</label>
+      <div><input id="schedEvery" type="number" min="1" max="10080" value="60" required>
+        <span class="help" tabindex="0" title="How often the schedule is due (1 minute to 7 days). Saving an existing hunt and dataset updates its interval.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Save schedule</button></div>
+    </form>
+    <div id="schedMsg" aria-live="polite"></div>
+    <div class="toolbar">
+      <button id="refreshSchedules" type="button">Refresh schedules</button>
+      <span class="help" tabindex="0" title="Reload this tenant's scheduled hunts and their last results from the server.">?</span>
+    </div>
+    <div id="schedOut"></div>
   </section>
 
   <section id="tab-data" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-data" hidden>
@@ -237,8 +427,9 @@
         <option value="zeek">Zeek logs (folder of conn.log / dns.log / ...)</option>
         <option value="siem">SIEM export (FortiGate KV or IIS W3C)</option>
         <option value="dns-csv">DNS baseline CSV (hostname,count)</option>
+        <option value="prefixes">Protocol prefixes (classify_prefix.log or CSV prefix,label)</option>
       </select>
-        <span class="help" tabindex="0" title="What you are feeding in: a Zeek log folder, a SIEM/firewall export, or a DNS baseline CSV.">?</span></div>
+        <span class="help" tabindex="0" title="What you are feeding in: a Zeek log folder, a SIEM/firewall export, a DNS baseline CSV, or protocol prefix samples from the sensor script.">?</span></div>
       <label for="ingPath">path</label>
       <div><input id="ingPath" type="text" required placeholder="C:\logs\zeek">
         <span class="help" tabindex="0" title="A folder or file on the machine running venatic serve - the dashboard reads it directly, nothing is uploaded.">?</span></div>
@@ -272,6 +463,10 @@
     <p class="hint">Uploads are staged in a temp folder on this machine, imported into the local database, and the staging copy is deleted. Nothing leaves the machine.</p>
     <div id="uploadOut"></div>
 
+    <h2>Model status</h2>
+    <p class="hint">Models are saved per tenant next to the database. Stale means the dataset a model learned from was deleted or re-imported after training - retrain before trusting its hunts.</p>
+    <div id="modelStatusOut" aria-live="polite"></div>
+
     <h2>Train the ML model</h2>
     <form id="trainForm" class="form">
       <label for="trainDs">events dataset</label>
@@ -286,7 +481,76 @@
     </form>
     <div id="trainOut"></div>
 
+    <h2>Train the log-line model</h2>
+    <form id="linesTrainForm" class="form">
+      <label for="linesTrainDs">events dataset</label>
+      <div><select id="linesTrainDs"></select>
+        <span class="help" tabindex="0" title="Learns the normal structure of each event's retained SIEM raw log line (needs 20+ lines).">?</span></div>
+      <label for="linesTrainEpochs">training passes</label>
+      <div><input id="linesTrainEpochs" type="number" value="20" min="1" max="200">
+        <span class="help" tabindex="0" title="ML training passes over token sequences - 20 is plenty; more is slower.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Train</button>
+        <span class="help" tabindex="0" title="BPE tokenizer plus Conv1D autoencoder on retained SIEM raw log lines. Once trained, the log-line outliers hunt runs for this tenant.">?</span></div>
+    </form>
+    <div id="linesTrainOut"></div>
+
+    <h2>Protocol classifier</h2>
+    <form id="protoTrainForm" class="form">
+      <label for="protoTrainDs">prefix dataset</label>
+      <div><select id="protoTrainDs"></select>
+        <span class="help" tabindex="0" title="A prefix dataset with at least 12 labeled samples across 2+ protocols. Use a CSV with prefix,label columns to train.">?</span></div>
+      <label for="protoTrainEpochs">training passes</label>
+      <div><input id="protoTrainEpochs" type="number" value="20" min="1" max="200">
+        <span class="help" tabindex="0" title="Dense network training passes over the 128-bit prefix features - 20 is plenty.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Train protocol model</button>
+        <span class="help" tabindex="0" title="Trains the first-16-bytes protocol classifier on labeled prefix samples.">?</span></div>
+    </form>
+    <div id="protoTrainOut"></div>
+
+    <h2>Scan protocol prefixes</h2>
+    <form id="protoScanForm" class="form">
+      <label for="protoScanDs">prefix dataset</label>
+      <div><select id="protoScanDs"></select>
+        <span class="help" tabindex="0" title="Sensor prefix log to score against the trained protocol classifier.">?</span></div>
+      <label for="protoScanThreshold">min confidence</label>
+      <div><input id="protoScanThreshold" type="number" value="0.95" min="0" max="1" step="0.01">
+        <span class="help" tabindex="0" title="Flag scans whose highest protocol confidence is below this value (0-1). Default 0.95 from the protocol classifier research.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Scan prefixes</button>
+        <span class="help" tabindex="0" title="Scores up to 20,000 prefix samples and lists the least confident scans.">?</span></div>
+    </form>
+    <div id="protoScanOut" aria-live="polite"></div>
+
+    <h2>Search raw events</h2>
+    <form id="evForm" class="form">
+      <label for="evDs">events dataset</label>
+      <div><select id="evDs"></select>
+        <span class="help" tabindex="0" title="Raw event rows come from events datasets imported from Zeek or SIEM logs.">?</span></div>
+      <label for="evSrc">source IP</label>
+      <div><input id="evSrc" type="text" placeholder="exact match, e.g. 10.0.0.5"></div>
+      <label for="evDst">destination IP</label>
+      <div><input id="evDst" type="text" placeholder="exact match, e.g. 203.0.113.66"></div>
+      <label for="evPort">destination port</label>
+      <div><input id="evPort" type="number" min="1" max="65535" placeholder="e.g. 445"></div>
+      <label for="evProto">protocol</label>
+      <div><input id="evProto" type="text" placeholder="tcp, udp, ..."></div>
+      <label for="evFrom">from (local)</label>
+      <div><input id="evFrom" type="datetime-local" step="1"></div>
+      <label for="evTo">to (local)</label>
+      <div><input id="evTo" type="datetime-local" step="1">
+        <span class="help" tabindex="0" title="Optional inclusive time window entered in your local timezone. Result times are displayed in UTC.">?</span></div>
+      <label for="evQ">text search</label>
+      <div><input id="evQ" type="text" maxlength="200" placeholder="IP, host, URI, user agent, DNS answer or raw log text">
+        <span class="help" tabindex="0" title="Case-insensitive substring across source/destination IP, destination host, URI, user agent, DNS answers and the original SIEM log line when retained. Port numbers are not searched by text - use destination port above; the newest 200 matches are shown.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Search</button></div>
+    </form>
+    <div id="evOut" aria-live="polite"></div>
+
     <h2>Stored datasets</h2>
+    <div id="dsMsg" aria-live="polite"></div>
     <div id="dsListOut"></div>
   </section>
 </main>
@@ -313,6 +577,7 @@ const $ = (id) => document.getElementById(id);
 const state = { tenant: null, datasets: [] };
 // generation token: switching tenant/dataset invalidates in-flight renders from the old scope
 let renderGen = 0;
+let diffPair = null;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -354,7 +619,10 @@ function showTab(name) {
     b.tabIndex = on ? 0 : -1;
   }
   for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
-  $('scopebar').hidden = name === 'diff' || name === 'data' || name === 'baseline' || name === 'coverage';
+  $('scopebar').hidden = name === 'diff' || name === 'data' || name === 'baseline' || name === 'coverage' || name === 'allow' || name === 'book' || name === 'schedules';
+  if (name === 'allow') { loadSuppressions(); loadThresholds(); loadFeedback(); }
+  if (name === 'book') loadBook();
+  if (name === 'schedules') loadSchedules();
 }
 function fmtBytes(n) {
   if (n === null || n === undefined) return '-';
@@ -382,6 +650,11 @@ function scoreBar(v) {
 function dsMeta(d) { return `${esc(d.label)} (${d.row_count.toLocaleString()} rows, imported ${age(d.imported_at)})`; }
 function fillSelect(sel, items, pick) {
   setHtml(sel, '');
+  if (!items.length) {
+    const o = document.createElement('option');
+    o.textContent = 'none available';
+    sel.appendChild(o);
+  }
   for (const d of items) {
     const o = document.createElement('option');
     o.value = d.label;
@@ -410,6 +683,29 @@ async function loadTenants() {
   const last = localStorage.getItem('tenant');
   if (last && tenants.some((t) => t.tenant === last)) sel.value = last;
   if (tenants.length === 0) {
+    state.tenant = null;
+    state.datasets = [];
+    renderDsList([]);
+    fillDiffSelect($('diffFrom'), [], [], '');
+    fillDiffSelect($('diffTo'), [], [], '');
+    fillSelect($('huntDs'), []);
+    fillSelect($('trainDs'), []);
+    fillSelect($('linesTrainDs'), []);
+    fillSelect($('protoTrainDs'), []);
+    fillSelect($('protoScanDs'), []);
+    fillSelect($('intelDs'), []);
+    fillSelect($('evDs'), []);
+    setHtml($('evOut'), '');
+    setHtml($('intelListOut'), '');
+    setHtml($('intelScanOut'), '');
+    setHtml($('intelOut'), '');
+    setHtml($('protoTrainOut'), '');
+    setHtml($('protoScanOut'), '');
+    setHtml($('modelStatusOut'), '');
+    $('trainForm').querySelector('button').disabled = true;
+    $('linesTrainForm').querySelector('button').disabled = true;
+    $('protoTrainForm').querySelector('button').disabled = true;
+    $('protoScanForm').querySelector('button').disabled = true;
     showTab('data');
     $('scopebar').hidden = true;
     setHtml($('ingestOut'), '<div class="empty">no tenants yet - type a tenant name above and import your first dataset</div>');
@@ -427,15 +723,78 @@ async function loadDatasets() {
   state.datasets = datasets;
   const dns = datasets.filter((d) => d.kind === 'dns');
   const events = datasets.filter((d) => d.kind === 'events');
-  // baseline defaults to the oldest, incoming to the newest
-  fillSelect($('diffFrom'), dns, (a) => a[a.length - 1].label);
-  fillSelect($('diffTo'), dns, (a) => a[0].label);
+  const prefixes = datasets.filter((d) => d.kind === 'prefixes');
+  // baseline defaults to the oldest, incoming to the newest (DNS preferred when both kinds exist)
+  const diffDef = dns.length ? dns : events;
+  fillDiffSelect($('diffFrom'), dns, events, diffDef.length ? diffDef[diffDef.length - 1].label : '');
+  fillDiffSelect($('diffTo'), dns, events, diffDef.length ? diffDef[0].label : '');
+  $('diffFrom').onchange = () => syncDiffSelects('from');
+  $('diffTo').onchange = () => syncDiffSelects('to');
+  diffPair = null;
+  $('diffExport').disabled = true;
+  setHtml($('diffExportOut'), '');
   fillSelect($('huntDs'), events, (a) => a[0].label);
   fillSelect($('trainDs'), events, (a) => a[0].label);
+  fillSelect($('linesTrainDs'), events, (a) => a[0].label);
+  fillSelect($('protoTrainDs'), prefixes, (a) => a[0].label);
+  fillSelect($('protoScanDs'), prefixes, (a) => a[0].label);
+  fillSelect($('evDs'), events, (a) => a[0].label);
+  setHtml($('evOut'), '');
+  renderScheduleLabelOptions(events.map((d) => d.label));
   $('trainForm').querySelector('button').disabled = !events.length;
-  if (!dns.length) $('diffOut').innerHTML = '<div class="empty">no DNS datasets for this tenant yet - import a DNS baseline CSV on the Data tab</div>';
-  if (!events.length) $('huntOut').innerHTML = '<div class="empty">no events datasets yet - import Zeek logs or a SIEM export on the Data tab</div>';
+  $('linesTrainForm').querySelector('button').disabled = !events.length;
+  $('protoTrainForm').querySelector('button').disabled = !prefixes.length;
+  $('protoScanForm').querySelector('button').disabled = !prefixes.length;
+  setHtml($('protoTrainOut'), '');
+  setHtml($('protoScanOut'), '');
+  if (!dns.length && !events.length) $('diffOut').innerHTML = '<div class="empty">no datasets for this tenant yet - import a DNS baseline CSV or Zeek logs on the Data tab</div>';
+  queue.rows = [];
+  queue.datasetLabel = '';
+  book.notes.clear();
+  book.views = [];
+  book.editor = null;
+  book.opener = null;
+  feedback.rules = [];
+  setHtml($('huntOut'), events.length
+    ? '<div class="empty">run all hunts to triage the selected dataset</div>'
+    : '<div class="empty">no events datasets yet - import Zeek logs or a SIEM export on the Data tab</div>');
   renderDsList(datasets);
+  fillIntelDatasets();
+  loadSuppressions();
+  loadThresholds();
+  loadFeedback();
+  loadBook();
+  loadIntel();
+  loadSchedules();
+  loadModels();
+}
+
+function modelDetail(s) {
+  if (!s.valid) return s.error || '';
+  if (s.kind === 'host') return `${s.samples ?? '?'} hosts, ${s.epochs ?? '?'} epochs`;
+  if (s.kind === 'logline') return `${s.samples ?? '?'} lines, vocab ${s.vocab ?? '?'}`;
+  return `${(s.classes || []).join(', ')} (${s.samples ?? '?'} samples)`;
+}
+
+async function loadModels() {
+  const out = $('modelStatusOut');
+  if (!state.tenant) { setHtml(out, ''); return; }
+  try {
+    const r = await api('/api/models');
+    const rows = r.models.map((s) => {
+      let status;
+      if (!s.exists) status = '<span class="hint">not trained</span>';
+      else if (!s.valid) status = '<span class="bad">unreadable</span>';
+      else if (s.stale) status = '<span class="warn">stale</span>';
+      else status = '<span class="good">trained</span>';
+      const trainedOn = s.trainedOn
+        ? esc(s.trainedOn) + (s.staleReason ? `<div class="hint">${esc(s.staleReason)}</div>` : '')
+        : '<span class="hint">-</span>';
+      const saved = s.savedAt ? `<span class="hint" title="${esc(s.savedAt)}">${esc(age(s.savedAt))}</span>` : '<span class="hint">-</span>';
+      return `<tr><td><b>${esc(s.label)}</b></td><td>${status}</td><td>${trainedOn}</td><td>${esc(modelDetail(s))}</td><td>${saved}</td></tr>`;
+    }).join('');
+    setHtml(out, `<div class="ds-scroll"><table><tr><th>model</th><th>status</th><th>trained on</th><th>details</th><th>saved</th></tr>${rows}</table></div>`);
+  } catch (err) { showError(out, err); }
 }
 
 function renderDsList(dss) {
@@ -443,20 +802,182 @@ function renderDsList(dss) {
     setHtml($('dsListOut'), '<div class="empty">nothing imported for this tenant yet</div>');
     return;
   }
-  setHtml($('dsListOut'), `<table><tr><th>label</th><th>kind</th><th class="num">rows</th><th>imported</th></tr>
-    ${dss.map((d) => `<tr><td><b>${esc(d.label)}</b></td><td>${esc(d.kind)}</td><td class="num">${d.row_count.toLocaleString()}</td><td class="hint">${age(d.imported_at)}</td></tr>`).join('')}</table>`);
+  setHtml($('dsListOut'), `<div class="ds-scroll"><table><tr><th>label</th><th>kind</th><th class="num">rows</th><th>imported</th><th></th></tr>
+    ${dss.map((d) => `<tr><td><b>${esc(d.label)}</b></td><td>${esc(d.kind)}</td><td class="num">${d.row_count.toLocaleString()}</td><td class="hint">${age(d.imported_at)}</td><td><button type="button" class="ds-del" data-label="${esc(d.label)}" aria-label="remove dataset ${esc(d.label)}">remove</button></td></tr>`).join('')}</table></div>`);
+  for (const b of $('dsListOut').querySelectorAll('.ds-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    const label = b.dataset.label;
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1';
+      b.textContent = 'confirm remove';
+      b.setAttribute('aria-label', `confirm removing dataset ${label}`);
+      return;
+    }
+    setBusy(b, true);
+    try {
+      const r = await apiPost('/api/datasets/delete', { tenant: state.tenant, label });
+      for (const id of ['diffOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'invOut', 'coverageOut', 'trainOut', 'linesTrainOut', 'evOut', 'intelOut', 'intelScanOut']) setHtml($(id), '');
+      await loadTenants();
+      setHtml($('dsMsg'), `<div class="ok">removed dataset '${esc(r.label)}' (${r.rows.toLocaleString()} rows, kind ${esc(r.kind)})</div>`);
+    } catch (err) {
+      setBusy(b, false);
+      showError($('dsMsg'), err);
+    }
+  };
 }
 
+function eventDetailHtml(e) {
+  const parts = [];
+  if (e.dst_host) parts.push(esc(e.dst_host));
+  if (e.qtype) parts.push(esc(`${e.qtype}${e.rcode ? ` ${e.rcode}` : ''}${e.dns_answers ? ` -> ${e.dns_answers}` : ''}`));
+  if (e.uri) parts.push(esc(`${e.method ? `${e.method} ` : ''}${e.uri}${e.status != null ? ` -> ${e.status}` : ''}`));
+  if (e.user_agent) parts.push(esc(`UA ${e.user_agent}`));
+  if (e.raw_line) {
+    const raw = String(e.raw_line);
+    parts.push(`<span class="mono">${esc(raw.length > 200 ? `${raw.slice(0, 197)}...` : raw)}</span>`);
+  }
+  return parts.join(' | ');
+}
+
+function localInputIso(id, label) {
+  const value = $(id).value;
+  if (!value) return undefined;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) throw new Error(`invalid ${label} time`);
+  return d.toISOString();
+}
+
+async function downloadEventsCsv(qs, label) {
+  const btn = $('evExport');
+  const errBox = $('evExportOut');
+  setBusy(btn, true);
+  setHtml(errBox, '');
+  try {
+    const res = await fetch(`/api/events-csv?${qs}`, { headers: tokenHeaders() });
+    if (res.status === 401) {
+      promptToken();
+      throw new Error('dashboard is locked - enter the password to continue');
+    }
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const body = await res.json();
+        if (body.error) msg = body.error;
+      } catch {
+        // non-JSON error body
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const part = String(label).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'dataset';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `venatic-events-${part}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) {
+    showError(errBox, err);
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function runEventSearch(ev) {
+  ev.preventDefault();
+  if (state.tenant == null) return;
+  const out = $('evOut');
+  const label = $('evDs').value;
+  if (!label) { setHtml(out, '<div class="empty">no events dataset available</div>'); return; }
+  const btn = $('evForm').querySelector('button');
+  setBusy(btn, true);
+  try {
+    const filters = {
+      label,
+      src: $('evSrc').value.trim() || undefined,
+      dst: $('evDst').value.trim() || undefined,
+      port: $('evPort').value.trim() || undefined,
+      proto: $('evProto').value.trim() || undefined,
+      from: localInputIso('evFrom', 'from'),
+      to: localInputIso('evTo', 'to'),
+      q: $('evQ').value.trim() || undefined,
+    };
+    const r = await api('/api/events', { ...filters, limit: 200 });
+    if (!r.events.length) {
+      setHtml(out, '<div class="empty">no raw rows match this filter in the selected dataset</div>');
+      return;
+    }
+    const qs = new URLSearchParams({ tenant: state.tenant });
+    for (const [k, v] of Object.entries(filters)) if (v !== undefined) qs.set(k, String(v));
+    setHtml(out, `<p class="hint">showing ${r.events.length} newest matching row${r.events.length === 1 ? '' : 's'} (display max 200; CSV exports all matches) in ${esc(r.dataset.label)} <button id="evExport" type="button">download CSV</button></p><div id="evExportOut" aria-live="polite"></div>
+      <div class="ds-scroll"><table><tr><th>time (UTC)</th><th>src</th><th>dst</th><th>proto</th><th class="num">sent</th><th class="num">recv</th><th>detail</th></tr>
+      ${r.events.map((e) => {
+        const time = e.ts == null ? '-' : new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19);
+        const dst = `${e.dst_ip ?? '-'}${e.dst_port != null ? `:${e.dst_port}` : ''}`;
+        return `<tr><td>${time}</td><td>${esc(e.src_ip ?? '-')}</td><td>${esc(dst)}</td><td>${esc(e.proto ?? '-')}</td><td class="num">${fmtBytes(e.bytes_sent)}</td><td class="num">${fmtBytes(e.bytes_recv)}</td><td class="hint ev-detail">${eventDetailHtml(e) || '-'}</td></tr>`;
+      }).join('')}</table></div>`);
+    $('evExport').onclick = () => downloadEventsCsv(qs.toString(), label);
+  } catch (err) {
+    showError(out, err);
+  } finally {
+    setBusy(btn, false);
+  }
+}
+$('evForm').onsubmit = runEventSearch;
+
 // ---------- diff ----------
+function fillDiffSelect(sel, dns, events, value) {
+  setHtml(sel, '');
+  const addGroup = (label, items) => {
+    if (!items.length) return;
+    const g = document.createElement('optgroup');
+    g.label = label;
+    for (const d of items) {
+      const o = document.createElement('option');
+      o.value = d.label;
+      o.textContent = `${d.label} - ${d.row_count.toLocaleString()} rows, ${age(d.imported_at)}`;
+      g.appendChild(o);
+    }
+    sel.appendChild(g);
+  };
+  addGroup('DNS baselines', dns);
+  addGroup('event data', events);
+  if (!dns.length && !events.length) {
+    const o = document.createElement('option');
+    o.textContent = 'none available';
+    sel.appendChild(o);
+  }
+  sel.disabled = !dns.length && !events.length;
+  if (value) sel.value = value;
+}
+
+function syncDiffSelects(changed) {
+  const from = $('diffFrom'), to = $('diffTo');
+  const kindOf = (label) => (state.datasets.find((d) => d.label === label) || {}).kind;
+  const fromKind = kindOf(from.value), toKind = kindOf(to.value);
+  if (!fromKind || !toKind || fromKind === toKind) return;
+  const targetKind = changed === 'from' ? fromKind : toKind;
+  const same = state.datasets.filter((d) => d.kind === targetKind); // newest first
+  if (!same.length) return;
+  if (changed === 'from') to.value = same[0].label;
+  else from.value = same[same.length - 1].label;
+}
+
 async function runDiff() {
   const out = $('diffOut');
   const from = $('diffFrom').value, to = $('diffTo').value;
   if (!from || !to) return;
   const gen = renderGen;
+  diffPair = null;
+  $('diffExport').disabled = true;
+  setHtml($('diffExportOut'), '');
   setBusy($('runDiff'), true);
   try {
     const d = await api('/api/diff', { from, to });
     const c = d.counts;
+    const kind = d.kind === 'events' ? 'events' : 'dns';
+    const target = kind === 'events' ? 'destinations' : 'hostnames';
+    const countLabel = kind === 'events' ? 'events' : 'queries';
+    const lastLabel = kind === 'events' ? 'last seen events' : 'last seen queries';
     const trunc = (rows, total) => total > rows.length ? `<span class="hint">showing top ${rows.length.toLocaleString()} of ${total.toLocaleString()} (sorted by count)</span>` : '';
     let html = `
       <div class="chips">
@@ -467,25 +988,64 @@ async function runDiff() {
       </div>
       <div class="meta">${esc(dsMeta(d.baseline))} &rarr; ${esc(dsMeta(d.incoming))}</div>`;
     if (c.added) {
-      html += `<h2 style="color:var(--red)">NEW hostnames (${c.added.toLocaleString()})</h2>` + trunc(d.added, c.added) + `
-        <table><tr><th>hostname</th><th style="text-align:right">queries</th></tr>
+      html += `<h2 style="color:var(--red)">NEW ${target} (${c.added.toLocaleString()})</h2>` + trunc(d.added, c.added) + `
+        <table><tr><th>${target}</th><th style="text-align:right">${countLabel}</th></tr>
         ${d.added.map((r) => `<tr><td>${esc(r.hostname)}</td><td class="num">${r.count ?? '-'}</td></tr>`).join('')}</table>`;
     }
     if (c.changed) {
       html += `<h2 style="color:var(--yellow)">CHANGED (${c.changed.toLocaleString()})</h2>` + trunc(d.changed, c.changed) + `
-        <table><tr><th>hostname</th><th style="text-align:right">before</th><th style="text-align:right">after</th><th style="text-align:right">delta</th></tr>
+        <table><tr><th>${target}</th><th style="text-align:right">before</th><th style="text-align:right">after</th><th style="text-align:right">delta</th></tr>
         ${d.changed.map((r) => `<tr><td>${esc(r.hostname)}</td><td class="num">${r.oldCount}</td><td class="num">${r.newCount}</td>
           <td class="num ${r.delta > 0 ? 'up' : 'down'}">${r.delta > 0 ? '+' : ''}${r.delta.toLocaleString()}</td></tr>`).join('')}</table>`;
     }
     if (c.removed) {
-      html += `<details><summary>REMOVED hostnames (${c.removed.toLocaleString()})</summary>` + trunc(d.removed, c.removed) + `
-        <table><tr><th>hostname</th><th style="text-align:right">last seen queries</th></tr>
+      html += `<details><summary>REMOVED ${target} (${c.removed.toLocaleString()})</summary>` + trunc(d.removed, c.removed) + `
+        <table><tr><th>${target}</th><th style="text-align:right">${lastLabel}</th></tr>
         ${d.removed.map((r) => `<tr><td>${esc(r.hostname)}</td><td class="num">${r.count ?? '-'}</td></tr>`).join('')}</table></details>`;
     }
-    if (!c.added && !c.removed && !c.changed) html += '<div class="empty">identical baselines - nothing to hunt here</div>';
-    if (gen === renderGen) setHtml(out, html);
+    if (!c.added && !c.removed && !c.changed) html += '<div class="empty">identical datasets - nothing to hunt here</div>';
+    if (gen === renderGen) {
+      diffPair = { from, to };
+      $('diffExport').disabled = false;
+      setHtml(out, html);
+    }
   } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runDiff'), false); }
+}
+
+async function downloadDiffCsv() {
+  const pair = diffPair;
+  if (!pair) return;
+  const btn = $('diffExport');
+  setBusy(btn, true);
+  setHtml($('diffExportOut'), '');
+  try {
+    const qs = new URLSearchParams({ tenant: state.tenant, from: pair.from, to: pair.to }).toString();
+    const res = await fetch(`/api/diff-csv?${qs}`, { headers: tokenHeaders() });
+    if (res.status === 401) { promptToken(); throw new Error('dashboard is locked - enter the password to continue'); }
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const body = await res.json();
+        if (body.error) msg = body.error;
+      } catch {
+        // non-JSON error body
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const part = (s) => String(s).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'dataset';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `venatic-${part(pair.from)}-vs-${part(pair.to)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) {
+    showError($('diffExportOut'), err);
+  } finally {
+    setBusy(btn, false);
+    if (!diffPair) btn.disabled = true;
+  }
 }
 
 // ---------- hunts ----------
@@ -612,6 +1172,20 @@ function renderMl(rows) {
     <div class="hint">neural net trained on the tenant's own hosts; a bad reconstruction = "doesn't look like the rest of the estate" - where to look, not a verdict</div>`);
 }
 
+function shortToken(t) {
+  return t.length > 28 ? `${t.slice(0, 25)}...` : t;
+}
+
+function renderLogLines(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Log-line outliers - autoencoder (${rows.length})`, `
+    <table><tr><th class="num">loss</th><th>line</th><th>top tokens</th></tr>
+    ${rows.map((r) => `<tr><td class="num">${r.score.toFixed(3)}</td>
+      <td><span class="mono">${esc(r.line.length > 220 ? `${r.line.slice(0, 217)}...` : r.line)}</span></td>
+      <td class="hint">${r.topTokens.map((t) => `<span title="${esc(t.token)}">${esc(shortToken(t.token))}</span>`).join(' ')}</td></tr>`).join('')}</table>
+    <div class="hint">neural net trained on the tenant's retained SIEM raw log lines (timestamps stripped); a bad token reconstruction = "doesn't look like the rest of the log stream" - where to look, not a verdict</div>`);
+}
+
 function renderIsoForest(rows) {
   if (!rows.length) return '';
   return huntSection(`Host outliers - isolation forest (${rows.length})`, `
@@ -624,6 +1198,40 @@ function renderIsoForest(rows) {
 // ---------- ensemble triage workbench ----------
 // the queue keeps its rows so filters/sort/export re-render without re-fetching
 const queue = { rows: [], datasetLabel: '' };
+const book = { notes: new Map(), views: [], editor: null, opener: null };
+const feedback = { rules: [] };
+function globMatch(pattern, value) {
+  if (!/[*?]/.test(pattern)) return pattern.toLowerCase() === String(value).toLowerCase();
+  const re = new RegExp('^' + [...pattern].map((ch) => ch === '*' ? '.*' : ch === '?' ? '.' : /[.+^${}()|[\]\\]/.test(ch) ? '\\' + ch : ch).join('') + '$', 'i');
+  return re.test(String(value));
+}
+function feedbackKeys(subject, detail = '') {
+  const out = [String(subject ?? ''), String(detail ?? '')];
+  for (const raw of `${subject ?? ''} ${detail ?? ''}`.split(/[\s,;()]+/)) {
+    const token = raw.replace(/^[\[\]{}"'`]+|[\[\]{}"'`:.,]+$/g, '');
+    if (!token) continue;
+    out.push(token);
+    const hostPort = /^(.+):(\d+)$/.exec(token);
+    if (hostPort) out.push(hostPort[1], hostPort[2]);
+  }
+  return out;
+}
+function feedbackFor(hunt, subject, detail = '') {
+  const keys = feedbackKeys(subject, detail);
+  const matches = feedback.rules.filter((r) => (r.hunt === hunt || r.hunt === '*') && keys.some((k) => globMatch(r.pattern, k)));
+  return matches.find((r) => r.hunt !== '*') ?? matches[0];
+}
+function feedbackBadge(hunt, subject, detail = '') {
+  const f = feedbackFor(hunt, subject, detail);
+  if (!f) return '';
+  return ` <span class="note-badge fb-${esc(f.verdict)}">${f.verdict === 'confirmed' ? 'confirmed' : 'false positive'}</span>`;
+}
+const noteKey = (hunt, subject) => `${hunt}\u0000${subject}`;
+function getNote(hunt, subject) { return book.notes.get(noteKey(hunt, subject)); }
+function noteButtonHtml(hunt, subject, detail) {
+  const n = getNote(hunt, subject);
+  return `<button type="button" class="note-btn" data-hunt="${esc(hunt)}" data-subject="${esc(subject)}" data-detail="${esc(detail)}" aria-label="${n ? 'edit' : 'add'} note for ${esc(subject)}">${n ? 'edit note' : 'note'}</button>`;
+}
 function sevMatch(score, sev) {
   if (sev === 'high') return score >= 70;
   if (sev === 'medium') return score >= 40 && score < 70;
@@ -662,15 +1270,24 @@ function coalesce(rows, sort) {
 }
 function queueRowHtml(r, grouped) {
   if (grouped && r.count > 1) {
-    const subjects = r.subjects.length > 1
-      ? `<details><summary>show ${r.subjects.length} subjects</summary>${r.subjects.map(esc).join(', ')}</details>`
-      : '';
-    return `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.hunt)} &times;${r.count}</td>
-      <td><b>${r.subjects.length === 1 ? esc(r.subjects[0]) : `${r.subjects.length} subjects`}</b></td>
-      <td class="hint">${esc(r.detail)}${subjects}</td></tr>`;
+    const noted = r.subjects.filter((s) => getNote(r.hunt, s)).length;
+    const subjectCell = r.subjects.length === 1
+      ? `<b>${esc(r.subjects[0])}</b>${feedbackBadge(r.hunt, r.subjects[0], r.detail)}${noted ? ' <span class="note-badge">noted</span>' : ''}`
+      : `<b>${r.subjects.length} subjects</b>${noted ? ` <span class="note-badge">${noted} noted</span>` : ''}`;
+    const bookCell = r.subjects.length === 1 ? noteButtonHtml(r.hunt, r.subjects[0], r.detail) : '';
+    const items = r.subjects.map((s) => {
+      const n = getNote(r.hunt, s);
+      return `<li>${esc(s)}${feedbackBadge(r.hunt, s, r.detail)} ${noteButtonHtml(r.hunt, s, r.detail)}${n ? `<div class="note-text">${esc(n.note)}</div>` : ''}</li>`;
+    }).join('');
+    const detail = r.subjects.length > 1 ? `<details><summary>show ${r.subjects.length} subjects</summary><ul class="subject-list">${items}</ul></details>` : '';
+    const singleNote = r.subjects.length === 1 ? getNote(r.hunt, r.subjects[0]) : null;
+    return `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.hunt)} &times;${r.count}</td><td>${subjectCell}</td>
+      <td class="hint">${esc(r.detail)}${singleNote ? `<div class="note-text">${esc(singleNote.note)}</div>` : ''}${detail}</td><td>${bookCell}</td></tr>`;
   }
-  const subject = r.subject ?? (r.subjects ? r.subjects[0] : '');
-  return `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.hunt)}</td><td><b>${esc(subject)}</b></td><td class="hint">${esc(r.detail)}</td></tr>`;
+  const subject = queueSubject(r);
+  const n = getNote(r.hunt, subject);
+  return `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.hunt)}</td><td><b>${esc(subject)}</b>${feedbackBadge(r.hunt, subject, r.detail)}</td>
+    <td class="hint">${esc(r.detail)}${n ? `<div class="note-text">${esc(n.note)}</div>` : ''}</td><td>${noteButtonHtml(r.hunt, subject, r.detail)}</td></tr>`;
 }
 function renderQueue() {
   const out = $('queueBody');
@@ -681,7 +1298,7 @@ function renderQueue() {
   const capNote = queue.rows.length >= 50 ? ' - detector cap of 50 reached, longer windows may surface more' : '';
   const scope = grouped && view.length !== rows.length ? `groups (from ${rows.length.toLocaleString()} findings)` : `of ${rows.length.toLocaleString()} findings`;
   setHtml(out, `
-    ${view.length ? `<table><tr><th>score</th><th>detector</th><th>subject</th><th>why</th></tr>
+    ${view.length ? `<table><tr><th>score</th><th>detector</th><th>subject</th><th>why</th><th>book</th></tr>
     ${view.map((r) => queueRowHtml(r, grouped)).join('')}</table>`
       : '<div class="empty">no findings match the current filters</div>'}
     <div class="meta">showing ${view.length.toLocaleString()} ${scope} - all returned rows shown${capNote}</div>`);
@@ -702,16 +1319,37 @@ function exportQueue() {
 }
 function mountQueue() {
   if (!$('queueBody')) return;
-  for (const id of ['qSev', 'qDet', 'qSort', 'qSearch', 'qGroup']) $(id).addEventListener('input', renderQueue);
+  for (const id of ['qSev', 'qDet', 'qSort', 'qSearch', 'qGroup']) {
+    $(id).addEventListener('input', () => { const sv = $('qSaved'); if (sv) sv.value = ''; renderQueue(); });
+  }
   $('qExport').onclick = exportQueue;
+  $('qSaved').onchange = () => { if ($('qSaved').value) applySavedView($('qSaved').value); };
+  $('qSaveView').onclick = saveCurrentView;
+  $('qDelView').onclick = deleteCurrentView;
+  $('queueBody').addEventListener('click', (e) => {
+    const btn = e.target.closest('.note-btn');
+    if (!btn) return;
+    openNoteEditor(btn.dataset.hunt, btn.dataset.subject, btn.dataset.detail || '');
+  });
+  renderSavedViews();
   renderQueue();
 }
-function renderEnsemble(res) {
+function renderEnsemble(res, suppressed, belowThreshold) {
   const rows = res.rows ?? [];
-  if (!rows.length) return '';
   queue.rows = rows;
+  const notes = [];
+  if (suppressed) notes.push(`${suppressed} finding(s) hidden by the tenant allow-list`);
+  if (belowThreshold) notes.push(`${belowThreshold} finding(s) hidden below severity thresholds`);
+  const notice = notes.length ? `<div class="meta">${notes.join(' &middot; ')}</div>` : '';
+  if (!rows.length) {
+    let why = '';
+    if (suppressed && belowThreshold) why = 'allow-list or severity threshold';
+    else if (suppressed) why = 'allow-list';
+    else if (belowThreshold) why = 'severity thresholds';
+    return notice ? `<h2>Ensemble triage queue (all detectors, ranked)</h2>${notice}<div class="empty">every finding was hidden by the ${why}</div>` : '';
+  }
   const hunts = [...new Set(rows.map((r) => r.hunt))];
-  return `<h2>Ensemble triage queue (all detectors, ranked)</h2>
+  return `<h2>Ensemble triage queue (all detectors, ranked)</h2>${notice}
     <div class="qbar">
       <label>severity <select id="qSev"><option value="all">all</option><option value="high">high (70+)</option><option value="medium">medium (40-69)</option><option value="low">low (&lt;40)</option></select></label>
       <label>detector <select id="qDet"><option value="all">all</option>${hunts.map((h) => `<option>${esc(h)}</option>`).join('')}</select></label>
@@ -720,8 +1358,371 @@ function renderEnsemble(res) {
       <label class="qchk"><input id="qGroup" type="checkbox" checked> group identical</label>
       <button id="qExport" type="button">export CSV</button>
     </div>
+    <div class="qbar bookbar">
+      <label>saved view <select id="qSaved"><option value="">select a saved view</option></select></label>
+      <label>view name <input id="qViewName" type="text" maxlength="80" placeholder="e.g. high beacons"></label>
+      <button id="qSaveView" type="button">save view</button>
+      <button id="qDelView" type="button">delete view</button>
+      <span id="qBookMsg" class="hint" aria-live="polite"></span>
+    </div>
+    <div id="noteEditor" aria-live="polite"></div>
     <div id="queueBody"></div>`;
 }
+
+function renderSavedViews(selectedId) {
+  const sel = $('qSaved');
+  if (!sel) return;
+  const want = selectedId !== undefined ? String(selectedId) : sel.value;
+  setHtml(sel, '<option value="">select a saved view</option>' + book.views.map((v) => `<option value="${v.id}">${esc(v.name)}</option>`).join(''));
+  sel.value = book.views.some((v) => String(v.id) === want) ? want : '';
+}
+function ensureOption(sel, value) {
+  if ([...sel.options].some((o) => o.value === value)) return;
+  const o = document.createElement('option');
+  o.value = value;
+  o.textContent = value;
+  sel.append(o);
+}
+function applySavedView(id) {
+  const v = book.views.find((x) => x.id === Number(id));
+  if (!v) return;
+  $('qSev').value = v.sev;
+  ensureOption($('qDet'), v.detector);
+  $('qDet').value = v.detector;
+  ensureOption($('qSort'), v.sort);
+  $('qSort').value = v.sort;
+  $('qSearch').value = v.search;
+  $('qGroup').checked = v.grouped;
+  $('qViewName').value = v.name;
+  setHtml($('qBookMsg'), `<span class="ok">applied view: ${esc(v.name)}</span>`);
+  renderQueue();
+  $('qSaved').value = String(v.id);
+}
+async function saveCurrentView() {
+  if (!state.tenant) return;
+  const msg = $('qBookMsg');
+  const name = $('qViewName').value.trim();
+  if (!name) { setHtml(msg, '<span class="bad">enter a view name first</span>'); $('qViewName').focus(); return; }
+  try {
+    const r = await apiPost('/api/book/queries', {
+      tenant: state.tenant, name, sev: $('qSev').value, detector: $('qDet').value,
+      sort: $('qSort').value, search: $('qSearch').value.trim(), grouped: $('qGroup').checked,
+    });
+    const i = book.views.findIndex((v) => v.id === r.query.id);
+    if (i >= 0) book.views[i] = r.query; else book.views.push(r.query);
+    book.views.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id - b.id);
+    renderSavedViews(r.query.id);
+    renderBook();
+    setHtml(msg, `<span class="ok">view saved: ${esc(r.query.name)}</span>`);
+  } catch (err) { setHtml(msg, `<span class="bad">${esc(err.message || err)}</span>`); }
+}
+async function deleteCurrentView() {
+  if (!state.tenant) return;
+  const msg = $('qBookMsg');
+  const id = Number($('qSaved').value);
+  if (!id) { setHtml(msg, '<span class="bad">choose a saved view to delete</span>'); return; }
+  try {
+    await apiPost('/api/book/queries/delete', { tenant: state.tenant, id });
+    book.views = book.views.filter((v) => v.id !== id);
+    renderSavedViews('');
+    renderBook();
+    setHtml(msg, '<span class="ok">view deleted</span>');
+  } catch (err) { setHtml(msg, `<span class="bad">${esc(err.message || err)}</span>`); }
+}
+function focusNoteButton(hunt, subject) {
+  const btn = [...document.querySelectorAll('#queueBody .note-btn')].find((b) => b.dataset.hunt === hunt && b.dataset.subject === subject);
+  if (btn) btn.focus();
+  if (document.activeElement !== btn && $('qSearch')) $('qSearch').focus();
+}
+function closeNoteEditor(restoreFocus) {
+  const opener = book.opener;
+  book.editor = null;
+  book.opener = null;
+  setHtml($('noteEditor'), '');
+  if (restoreFocus && opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
+}
+function renderNoteEditor() {
+  const out = $('noteEditor');
+  if (!out) return;
+  const ed = book.editor;
+  if (!ed) { setHtml(out, ''); return; }
+  const existing = getNote(ed.hunt, ed.subject);
+  const existingFb = feedbackFor(ed.hunt, ed.subject, ed.detail);
+  setHtml(out, `<form id="noteForm" class="note-editor">
+    <div><b>Hunting book note</b> <span class="hint">${esc(ed.hunt)} &middot; ${esc(ed.subject)}</span></div>
+    ${ed.detail ? `<div class="hint">${esc(ed.detail)}</div>` : ''}
+    <label for="noteText">note</label>
+    <textarea id="noteText" rows="2" maxlength="2000" required placeholder="what you found, why it matters, next step">${esc(existing ? existing.note : '')}</textarea>
+    <div class="note-actions">
+      <button class="primary" type="submit">save note</button>
+      ${existing ? '<button type="button" id="noteDelete">delete note</button>' : ''}
+      <button type="button" id="noteCancel">cancel</button>
+      <span id="noteMsg" class="hint" aria-live="polite"></span>
+    </div>
+    <div class="note-actions">
+      <span class="hint">feedback: <span id="noteFbState">${existingFb ? esc(existingFb.verdict) : 'none'}</span></span>
+      <button type="button" id="noteConfirm">mark confirmed</button>
+      <button type="button" id="noteFp">mark false positive</button>
+      <button type="button" id="noteFbClear" ${existingFb ? '' : 'hidden'}>clear feedback</button>
+      <span id="noteFbMsg" class="hint" aria-live="polite"></span>
+    </div>
+  </form>`);
+  $('noteForm').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const note = $('noteText').value.trim();
+    if (!note) { setHtml($('noteMsg'), '<span class="bad">write a note first</span>'); $('noteText').focus(); return; }
+    try {
+      const r = await apiPost('/api/book/notes', { tenant: state.tenant, hunt: ed.hunt, subject: ed.subject, detail: ed.detail, note });
+      book.notes.set(noteKey(ed.hunt, ed.subject), r.note);
+      renderBook();
+      closeNoteEditor(false);
+      if ($('queueBody')) { renderQueue(); focusNoteButton(ed.hunt, ed.subject); }
+      if ($('qBookMsg')) setHtml($('qBookMsg'), `<span class="ok">note saved for ${esc(ed.subject)}</span>`);
+    } catch (err) { setHtml($('noteMsg'), `<span class="bad">${esc(err.message || err)}</span>`); }
+  };
+  $('noteCancel').onclick = () => closeNoteEditor(true);
+  const applyNoteFeedback = async (verdict) => {
+    if (!state.tenant) return;
+    try {
+      const note = $('noteText').value.trim();
+      const r = await apiPost('/api/feedback', { tenant: state.tenant, hunt: ed.hunt, pattern: ed.subject, verdict, note: note || undefined });
+      await loadFeedback();
+      $('noteFbState').textContent = r.rule.verdict;
+      $('noteFbClear').hidden = false;
+      setHtml($('noteFbMsg'), `<span class="ok">${esc(r.rule.verdict)} saved - re-run hunts to apply</span>`);
+    } catch (err) { setHtml($('noteFbMsg'), `<span class="bad">${esc(err.message || err)}</span>`); }
+  };
+  $('noteConfirm').onclick = () => applyNoteFeedback('confirmed');
+  $('noteFp').onclick = () => applyNoteFeedback('false-positive');
+  $('noteFbClear').onclick = async () => {
+    const current = feedbackFor(ed.hunt, ed.subject, ed.detail);
+    if (!current) { $('noteFbClear').hidden = true; return; }
+    try {
+      await apiPost('/api/feedback/delete', { tenant: state.tenant, id: current.id });
+      await loadFeedback();
+      $('noteFbState').textContent = 'none';
+      $('noteFbClear').hidden = true;
+      setHtml($('noteFbMsg'), '<span class="ok">feedback cleared</span>');
+    } catch (err) { setHtml($('noteFbMsg'), `<span class="bad">${esc(err.message || err)}</span>`); }
+  };
+  if ($('noteDelete')) $('noteDelete').onclick = async () => {
+    try {
+      await apiPost('/api/book/notes/delete', { tenant: state.tenant, hunt: ed.hunt, subject: ed.subject });
+      book.notes.delete(noteKey(ed.hunt, ed.subject));
+      renderBook();
+      closeNoteEditor(false);
+      if ($('queueBody')) { renderQueue(); focusNoteButton(ed.hunt, ed.subject); }
+      if ($('qBookMsg')) setHtml($('qBookMsg'), `<span class="ok">note removed for ${esc(ed.subject)}</span>`);
+    } catch (err) { setHtml($('noteMsg'), `<span class="bad">${esc(err.message || err)}</span>`); }
+  };
+  $('noteText').focus();
+}
+function openNoteEditor(hunt, subject, detail) {
+  book.opener = document.activeElement;
+  book.editor = { hunt, subject, detail };
+  renderNoteEditor();
+}
+function viewSummary(v) {
+  const parts = [`sev=${v.sev}`, `detector=${v.detector}`, `sort=${v.sort}`];
+  if (v.search) parts.push(`search="${v.search}"`);
+  if (v.grouped) parts.push('grouped');
+  return parts.join(' - ');
+}
+function renderBook() {
+  const out = $('bookOut');
+  if (!out) return;
+  const notes = [...book.notes.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)) || b.id - a.id);
+  let html = `<h2>Annotated findings (${notes.length})</h2>`;
+  if (!notes.length) html += '<div class="empty">no notes yet - run all hunts and press note on a triage row</div>';
+  else html += `<div class="book-scroll"><table><tr><th>hunt</th><th>subject</th><th>finding</th><th>note</th><th>updated</th><th></th></tr>${notes.map((n) => `<tr><td>${esc(n.hunt)}</td><td><b>${esc(n.subject)}</b></td><td class="hint">${esc(n.detail || '-')}</td><td>${esc(n.note)}</td><td class="hint">${esc(n.updatedAt)}</td><td><button type="button" class="book-note-del" data-hunt="${esc(n.hunt)}" data-subject="${esc(n.subject)}">remove</button></td></tr>`).join('')}</table></div>`;
+  html += `<h2>Saved views (${book.views.length})</h2>`;
+  if (!book.views.length) html += '<div class="empty">no saved views yet - run all hunts and save the current queue filters</div>';
+  else html += `<div class="book-scroll"><table><tr><th>name</th><th>filters</th><th>updated</th><th></th></tr>${book.views.map((v) => `<tr><td><b>${esc(v.name)}</b></td><td class="hint">${esc(viewSummary(v))}</td><td class="hint">${esc(v.updatedAt)}</td><td><button type="button" class="book-view-del" data-id="${v.id}">remove</button></td></tr>`).join('')}</table></div>`;
+  setHtml(out, html);
+  for (const b of out.querySelectorAll('.book-note-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    try {
+      await apiPost('/api/book/notes/delete', { tenant: state.tenant, hunt: b.dataset.hunt, subject: b.dataset.subject });
+      book.notes.delete(noteKey(b.dataset.hunt, b.dataset.subject));
+      if (book.editor && book.editor.hunt === b.dataset.hunt && book.editor.subject === b.dataset.subject) closeNoteEditor(false);
+      renderBook();
+      if ($('queueBody')) { renderSavedViews(); renderQueue(); }
+      setHtml($('bookMsg'), '<div class="ok">note removed</div>');
+    } catch (err) { showError($('bookMsg'), err); }
+  };
+  for (const b of out.querySelectorAll('.book-view-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    try {
+      const id = Number(b.dataset.id);
+      await apiPost('/api/book/queries/delete', { tenant: state.tenant, id });
+      book.views = book.views.filter((v) => v.id !== id);
+      renderBook();
+      if ($('queueBody')) renderSavedViews();
+      setHtml($('bookMsg'), '<div class="ok">saved view removed</div>');
+    } catch (err) { showError($('bookMsg'), err); }
+  };
+}
+async function loadBook() {
+  if (!state.tenant) { book.notes.clear(); book.views = []; renderBook(); return; }
+  const gen = renderGen;
+  try {
+    const r = await api('/api/book');
+    if (gen !== renderGen) return;
+    book.notes = new Map((r.notes ?? []).map((n) => [noteKey(n.hunt, n.subject), n]));
+    book.views = r.queries ?? [];
+    renderBook();
+    if ($('queueBody')) { renderSavedViews(); renderQueue(); }
+  } catch (err) { if (gen === renderGen) showError($('bookMsg'), err); }
+}
+$('refreshBook').onclick = () => loadBook();
+
+// ---------- schedules ----------
+const SCHEDULE_HUNTS = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'];
+const schedules = { rows: [], expanded: new Set(), history: new Map(), tenant: '' };
+function renderScheduleLabelOptions(labels) {
+  const sel = $('schedLabel');
+  if (!sel) return;
+  const cur = sel.value;
+  setHtml(sel, '<option value="">latest events dataset</option>' + labels.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join(''));
+  sel.value = labels.includes(cur) ? cur : '';
+}
+function scheduleHistoryHtml(s) {
+  if (!schedules.expanded.has(s.id)) return '';
+  const h = schedules.history.get(s.id);
+  let body = '<div class="hint">loading history...</div>';
+  if (h && h.error) body = `<div class="bad">${esc(h.error)}</div>`;
+  else if (h && h.runs) {
+    body = !h.runs.length
+      ? '<div class="hint">no runs recorded yet</div>'
+      : `<table class="sched-history"><tr><th>run at</th><th>status</th><th>dataset</th><th class="num">findings</th><th>result</th></tr>
+        ${h.runs.map((r) => `<tr><td class="hint">${esc(r.runAt)}</td><td><span class="${r.status === 'ok' ? 'ok' : 'bad'}">${esc(r.status)}</span></td><td>${esc(r.dataset || '-')}</td><td class="num">${r.total ?? '-'}</td><td class="hint">${esc(r.message)}</td></tr>`).join('')}</table>`;
+  }
+  return `<tr class="sched-history-row" id="sched-hist-${s.id}"><td colspan="5">${body}</td></tr>`;
+}
+function renderSchedules() {
+  const out = $('schedOut');
+  if (!out) return;
+  if (!schedules.rows.length) {
+    setHtml(out, '<div class="empty">no scheduled hunts for this tenant yet - save one above</div>');
+    return;
+  }
+  setHtml(out, `<div class="book-scroll"><table>
+    <tr><th>hunt</th><th>dataset</th><th class="num">every</th><th>last result</th><th></th></tr>
+    ${schedules.rows.map((s) => {
+      const last = s.lastRunAt
+        ? `<span class="${s.lastStatus === 'ok' ? 'ok' : 'bad'}">${esc(s.lastStatus === 'ok' ? 'ok' : 'error')}</span> <span class="hint">${esc(s.lastMessage || '')} &middot; ${esc(s.lastRunAt)}</span>`
+        : '<span class="hint">never run</span>';
+      const open = schedules.expanded.has(s.id);
+      return `<tr><td><b>${esc(s.hunt)}</b></td><td>${esc(s.label || '(latest)')}</td><td class="num">${s.everyMinutes}m</td><td>${last}</td><td><button type="button" class="sched-history-btn" data-id="${s.id}" aria-expanded="${open}" aria-controls="sched-hist-${s.id}">history</button> <button type="button" class="sched-run" data-id="${s.id}" aria-label="run schedule ${s.id} ${esc(s.hunt)} now">run now</button> <button type="button" class="sched-del" data-id="${s.id}" data-hunt="${esc(s.hunt)}" aria-label="remove schedule ${s.id} ${esc(s.hunt)}">remove</button></td></tr>${scheduleHistoryHtml(s)}`;
+    }).join('')}</table></div>`);
+  for (const b of out.querySelectorAll('.sched-history-btn')) b.onclick = async () => {
+    const id = Number(b.dataset.id);
+    if (schedules.expanded.has(id)) {
+      schedules.expanded.delete(id);
+      renderSchedules();
+      const btn = $('schedOut')?.querySelector(`.sched-history-btn[data-id="${id}"]`);
+      if (btn) btn.focus();
+      return;
+    }
+    schedules.expanded.add(id);
+    await loadScheduleHistory(id);
+  };
+  for (const b of out.querySelectorAll('.sched-run')) b.onclick = async () => {
+    if (!state.tenant) return;
+    const id = Number(b.dataset.id);
+    setBusy(b, true);
+    setHtml($('schedMsg'), '<div class="hint">running schedule...</div>');
+    try {
+      const r = await apiPost('/api/schedules/run', { tenant: state.tenant, id });
+      setHtml($('schedMsg'), `<div class="${r.ok ? 'ok' : 'bad'}">#${id} ${esc(r.schedule.hunt)} ${r.ok ? 'ok' : 'error'}: ${esc(r.schedule.lastMessage || r.error || '')}</div>`);
+      schedules.expanded.add(id);
+      schedules.history.delete(id);
+      await loadSchedules();
+      await loadScheduleHistory(id);
+    } catch (err) {
+      setBusy(b, false);
+      showError($('schedMsg'), err);
+    }
+  };
+  for (const b of out.querySelectorAll('.sched-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    const id = Number(b.dataset.id);
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1';
+      b.textContent = 'confirm remove';
+      b.setAttribute('aria-label', `confirm removing schedule ${id} ${b.dataset.hunt || ''}`);
+      return;
+    }
+    setBusy(b, true);
+    try {
+      await apiPost('/api/schedules/delete', { tenant: state.tenant, id });
+      schedules.rows = schedules.rows.filter((s) => s.id !== id);
+      schedules.expanded.delete(id);
+      schedules.history.delete(id);
+      renderSchedules();
+      setHtml($('schedMsg'), `<div class="ok">schedule #${id} removed</div>`);
+    } catch (err) {
+      setBusy(b, false);
+      showError($('schedMsg'), err);
+    }
+  };
+}
+async function loadScheduleHistory(id) {
+  if (!state.tenant) return;
+  const gen = renderGen;
+  schedules.history.set(id, { loading: true });
+  renderSchedules();
+  try {
+    const runs = await api('/api/schedule-runs', { scheduleId: id, limit: 10 });
+    if (gen !== renderGen) return;
+    if (!schedules.expanded.has(id)) return;
+    schedules.history.set(id, { runs });
+  } catch (err) {
+    if (gen !== renderGen) return;
+    schedules.history.set(id, { error: err instanceof Error ? err.message : String(err) });
+  }
+  renderSchedules();
+  const btn = $('schedOut')?.querySelector(`.sched-history-btn[data-id="${id}"]`);
+  if (btn && schedules.expanded.has(id)) btn.focus();
+}
+async function loadSchedules() {
+  const out = $('schedOut');
+  if (!out) return;
+  if (schedules.tenant !== (state.tenant || '')) {
+    schedules.tenant = state.tenant || '';
+    schedules.expanded.clear();
+    schedules.history.clear();
+  }
+  if (!state.tenant) { schedules.rows = []; renderSchedules(); return; }
+  const gen = renderGen;
+  try {
+    const rows = await api('/api/schedules');
+    if (gen !== renderGen) return;
+    schedules.rows = rows;
+    renderSchedules();
+  } catch (err) { if (gen === renderGen) showError($('schedMsg'), err); }
+}
+$('refreshSchedules').onclick = () => loadSchedules();
+$('schedForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  if (!state.tenant) return;
+  const every = Number($('schedEvery').value);
+  if (!Number.isInteger(every) || every < 1 || every > 10080) {
+    setHtml($('schedMsg'), '<div class="bad">interval must be a whole number of minutes between 1 and 10080</div>');
+    $('schedEvery').focus();
+    return;
+  }
+  try {
+    const r = await apiPost('/api/schedules', {
+      tenant: state.tenant,
+      hunt: $('schedHunt').value,
+      label: $('schedLabel').value || undefined,
+      everyMinutes: every,
+    });
+    setHtml($('schedMsg'), `<div class="ok">schedule #${r.schedule.id} saved: ${esc(r.schedule.hunt)} every ${r.schedule.everyMinutes}m</div>`);
+    await loadSchedules();
+  } catch (err) { showError($('schedMsg'), err); }
+};
 
 function renderLateral(rows) {
   if (!rows.length) return '';
@@ -830,24 +1831,33 @@ async function runAll() {
   queue.rows = [];
   queue.datasetLabel = label;
   setBusy($('runAll'), true);
+  book.editor = null;
+  book.opener = null;
   out.innerHTML = '<div class="empty">hunting...</div>';
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'iso-forest', 'ml-anomaly', 'ensemble'];
+  const bookLoad = Promise.all([loadBook(), loadFeedback()]).catch(() => {});
+  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'iso-forest', 'misconfig', 'intel', 'ml-anomaly', 'ml-lines', 'ensemble'];
+  const ML_ANOMALY = names.indexOf('ml-anomaly');
+  const ML_LINES = names.indexOf('ml-lines');
   const ENSEMBLE = names.length - 1;
   try {
-    // allSettled: ml-anomaly legitimately 400s before ml-train has been run
+    // allSettled: ML hunts legitimately 400 before their model has been trained
     const settled = await Promise.allSettled(names.map((n) => api('/api/hunt', { hunt: n, label })));
+    await bookLoad;
     if (gen !== renderGen) { if (out.querySelector('.empty') && out.children.length === 1) out.innerHTML = ''; return; }
     const get = (i) => (settled[i].status === 'fulfilled' ? settled[i].value : null);
     const results = names.map((_, i) => get(i));
     const meta = (results.find((r) => r) ?? { dataset: null }).dataset;
-    const mlError = settled[ENSEMBLE - 1].status === 'rejected' ? settled[ENSEMBLE - 1].reason?.message : null;
-    const errs = [...new Set(settled.map((s, i) => (s.status === 'rejected' && i !== ENSEMBLE - 1) ? (s.reason?.message ?? 'failed') : null).filter(Boolean))];
+    const mlError = settled[ML_ANOMALY].status === 'rejected' ? settled[ML_ANOMALY].reason?.message : null;
+    const mlLinesError = settled[ML_LINES].status === 'rejected' ? settled[ML_LINES].reason?.message : null;
+    const errs = [...new Set(settled.map((s, i) => (s.status === 'rejected' && i !== ML_ANOMALY && i !== ML_LINES) ? (s.reason?.message ?? 'failed') : null).filter(Boolean))];
     const any = (i, fn) => (results[i] ? fn(results[i]) : '');
     const someFindings = results.some((r, i) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
+    const belowThreshold = results.reduce((n, r) => n + (r?.belowThreshold ?? 0), 0);
     setHtml(out, `
       <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
       ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
-      ${results[ENSEMBLE] ? renderEnsemble(results[ENSEMBLE].findings) : ''}
+      ${belowThreshold ? `<div class="meta">${belowThreshold} finding(s) hidden below severity thresholds</div>` : ''}
+      ${results[ENSEMBLE] ? renderEnsemble(results[ENSEMBLE].findings, results[ENSEMBLE].suppressed, results[ENSEMBLE].belowThreshold) : ''}
       ${any(0, (r) => renderBeaconing(r.findings))}
       ${any(1, (r) => renderFftBeacons(r.findings))}
       ${any(2, (r) => renderLongConns(r.findings))}
@@ -870,7 +1880,10 @@ ${any(18, (r) => renderDga(r.findings))}
 ${any(19, (r) => renderAuthBrute(r.findings))}
 ${any(20, (r) => renderFastFlux(r.findings))}
 ${any(21, (r) => renderIsoForest(r.findings))}
-      ${results[ENSEMBLE - 1] ? renderMl(results[ENSEMBLE - 1].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
+      ${any(22, (r) => renderMisconfig(r.findings))}
+      ${any(23, (r) => renderIntelHits(r.findings))}
+      ${results[ML_LINES] ? renderLogLines(results[ML_LINES].findings) : mlLinesError ? `<h2>Log-line outliers - autoencoder</h2><div class="empty">${esc(mlLinesError)}</div>` : ''}
+      ${results[ML_ANOMALY] ? renderMl(results[ML_ANOMALY].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
       ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(results[3]?.findings ?? []);
     mountClusterChart();
@@ -909,14 +1922,38 @@ function renderNetGraph(edges) {
       style="background:var(--panel);border:1px solid var(--border);border-radius:6px;touch-action:none"></svg>`;
 }
 
+function hostButton(ip) {
+  return `<button class="host-link" data-ip="${esc(ip)}" title="show host profile">${esc(ip)}</button>`;
+}
+
 function renderInventory(rows) {
   if (!rows.length) return '';
   const shown = rows.slice(0, 25);
   return `<h2>Host inventory (${rows.length})</h2>${rows.length > shown.length ? `<span class="hint">showing top ${shown.length} of ${rows.length} by bytes</span>` : ''}
     <table><tr><th>ip</th><th>role</th><th class="num">peers</th><th class="num">conns</th><th class="num">bytes</th><th>first seen</th><th>names</th></tr>
-    ${shown.map((r) => `<tr><td>${esc(r.ip)}</td><td style="color:${roleColor(r.role)}">${esc(r.role)}</td>
+    ${shown.map((r) => `<tr><td>${hostButton(r.ip)}</td><td style="color:${roleColor(r.role)}">${esc(r.role)}</td>
       <td class="num">${r.peers}</td><td class="num">${r.conns}</td><td class="num">${fmtBytes(r.bytes)}</td>
       <td>${fmtStamp(r.firstSeenMs)}</td><td class="hint">${esc(r.names.slice(0, 3).join(', '))}</td></tr>`).join('')}</table>`;
+}
+
+function renderZeekAssets(a) {
+  const hosts = a.hosts ?? [], services = a.services ?? [], software = a.software ?? [];
+  if (!hosts.length && !services.length && !software.length) {
+    return `<h2>Observed assets (Zeek)</h2><div class="empty">no Zeek asset logs imported - add known_hosts.log, known_services.log or software.log to a Zeek import (or upload one alone) to populate hostnames, services and software.</div>`;
+  }
+  const hostShown = hosts.slice(0, 25), svcShown = services.slice(0, 25), swShown = software.slice(0, 25);
+  const more = (all, shown) => all > shown ? ` <span class="hint">(showing ${shown} of ${all})</span>` : '';
+  return `<h2>Observed assets (Zeek)</h2>
+    <div class="hint">observed from Zeek known_hosts, known_services and software logs across this tenant's Zeek imports.</div>
+    <p class="hint"><b>Hosts (${hosts.length})</b>${more(hosts.length, hostShown.length)}</p>
+    ${hosts.length ? `<table><tr><th>ip</th><th>hostnames</th><th>macs</th></tr>
+      ${hostShown.map((r) => `<tr><td>${hostButton(r.ip)}</td><td>${esc(r.hostnames.join(', ') || '-')}</td><td class="hint">${esc(r.macs.join(', ') || '-')}</td></tr>`).join('')}</table>` : '<div class="empty">none imported</div>'}
+    <p class="hint"><b>Services (${services.length})</b>${more(services.length, svcShown.length)}</p>
+    ${services.length ? `<table><tr><th>ip</th><th class="num">port</th><th>proto</th><th>service</th></tr>
+      ${svcShown.map((r) => `<tr><td>${hostButton(r.ip)}</td><td class="num">${r.port}</td><td>${esc(r.proto || '-')}</td><td class="hint">${esc(r.service || '-')}</td></tr>`).join('')}</table>` : '<div class="empty">none imported</div>'}
+    <p class="hint"><b>Software (${software.length})</b>${more(software.length, swShown.length)}</p>
+    ${software.length ? `<table><tr><th>ip</th><th>software</th><th>version</th><th>type</th></tr>
+      ${swShown.map((r) => `<tr><td>${hostButton(r.ip)}</td><td>${esc(r.name)}</td><td>${esc(r.version || '-')}</td><td class="hint">${esc(r.softwareType || '-')}</td></tr>`).join('')}</table>` : '<div class="empty">none imported</div>'}`;
 }
 
 function renderZoneFlows(flows) {
@@ -1059,6 +2096,15 @@ function renderPolicy(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(kindLabel[r.kind] ?? r.kind)}</td><td>${esc(r.src_ip)}</td><td>${esc(r.dst_ip ?? '-')}${r.dst_port !== null && r.dst_port !== undefined ? ':' + r.dst_port : ''}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+function renderMisconfig(rows) {
+  if (!rows.length) return '';
+  const kindLabel = { 'dns-bypass': 'DNS bypass', 'cleartext-egress': 'cleartext egress', 'exposed-service': 'exposed service', 'zone-crossing': 'zone crossing', 'ip-visibility-gap': 'IP visibility gap', 'zone-path-outlier': 'zone path outlier' };
+  return huntSection(`Misconfigurations (${rows.length})`, `
+    <p class="hint">configuration smells rather than attacker tradecraft: clients bypassing internal DNS, cleartext protocols leaving the perimeter, risky services reachable from outside, guest zones crossing into internal networks - each finding says what to verify.</p>
+    <table><tr><th>score</th><th>kind</th><th>src</th><th>dst</th><th class="num">peers</th><th class="num">conns</th><th>detail</th></tr>
+    ${rows.map((m) => `<tr><td>${scoreBar(m.score)}</td><td>${esc(kindLabel[m.kind] ?? m.kind)}</td><td>${esc(m.src_ip)}</td><td>${m.zones ? esc(m.zones) : `${esc(m.dst_ip ?? '-')}${m.dst_port !== null && m.dst_port !== undefined ? ':' + m.dst_port : ''}`}</td><td class="num">${m.peers}</td><td class="num">${m.conns}</td><td class="hint">${esc(m.detail)}</td></tr>`).join('')}</table>`);
+}
+
 function renderGaps(payload) {
   const rows = payload.findings ?? [];
   const head = payload.note ? `<h2>Visibility gaps</h2><div class="empty">${esc(payload.note)}</div>`
@@ -1072,16 +2118,22 @@ function renderGaps(payload) {
 
 async function runNet() {
   const out = $('netOut');
+  if (!state.tenant) return;
   const label = $('huntDs').value;
-  if (!label) return;
   const gen = renderGen;
   setBusy($('runNet'), true);
   const ph = 'mapping...';
   out.textContent = ph;
   try {
+    const zeek = await api('/api/zeek-assets');
+    if (!label) {
+      if (gen !== renderGen) { if (out.textContent === ph) out.textContent = ''; return; }
+      setHtml(out, renderZeekAssets(zeek));
+      return;
+    }
     const [inv, net] = await Promise.all([api('/api/inventory', { label }), api('/api/netmap', { label })]);
     if (gen !== renderGen) { if (out.textContent === ph) out.textContent = ''; return; }
-    setHtml(out, renderNetGraph(net.edges) + '<div id="hostCard" hidden></div>' + renderInventory(inv) + renderZoneFlows(net.zoneFlows));
+    setHtml(out, renderNetGraph(net.edges) + '<div id="hostCard" hidden></div>' + renderInventory(inv) + renderZeekAssets(zeek) + renderZoneFlows(net.zoneFlows));
     mountNetGraph(net.edges, inv);
   } catch (err) { if (gen === renderGen) showError(out, err); }
   finally { setBusy($('runNet'), false); }
@@ -1099,7 +2151,10 @@ async function showHostCard(ip) {
       <p class="hint">${h.internal ? 'internal' : 'external'} host, present in ${h.datasetsSeen} of this tenant's event datasets</p>
       <table><tr><th class="num">peers</th><th class="num">external peers</th><th class="num">conns</th><th class="num">bytes</th><th>service surface</th><th>first seen</th><th>last seen</th></tr>
       <tr><td class="num">${h.peers}</td><td class="num">${h.extPeerCount}</td><td class="num">${h.conns}</td><td class="num">${fmtBytes(h.bytes)}</td><td>${h.inboundServiceConns} conns from ${h.inboundServicePeers} peers</td><td>${fmtStamp(h.firstSeenMs)}</td><td>${fmtStamp(h.lastSeenMs)}</td></tr></table>
-      <p class="hint">ports: ${h.ports.length ? h.ports.map((p) => esc(String(p))).join(', ') : 'none recorded'} &middot; peers: ${h.peerIps.length ? h.peerIps.map(esc).join(', ') : 'none'}</p>`);
+      <p class="hint">ports: ${h.ports.length ? h.ports.map((p) => esc(String(p))).join(', ') : 'none recorded'} &middot; peers: ${h.peerIps.length ? h.peerIps.map(esc).join(', ') : 'none'}</p>
+      <p class="hint">hostnames: ${h.hostnames?.length ? h.hostnames.map(esc).join(', ') : 'none from Zeek'}${h.macs?.length ? ` &middot; macs: ${h.macs.map(esc).join(', ')}` : ''}</p>
+      <p class="hint">services: ${h.services?.length ? h.services.map((s) => `${esc(s.ip)}:${s.port}/${esc(s.proto || '?')}${s.service ? ` (${esc(s.service)})` : ''}`).join(', ') : 'none from Zeek'}</p>
+      <p class="hint">software: ${h.software?.length ? h.software.map((w) => `${esc(w.name)}${w.version ? ` ${esc(w.version)}` : ''}${w.softwareType ? ` [${esc(w.softwareType)}]` : ''}`).join(', ') : 'none from Zeek'}</p>`);
   } catch (err) { showError(card, err); }
 }
 
@@ -1131,6 +2186,7 @@ async function runBaseline() {
 }
 
 $('runDiff').onclick = runDiff;
+$('diffExport').onclick = downloadDiffCsv;
 $('runAll').onclick = runAll;
 $('brief').onclick = briefing;
 $('runNet').onclick = runNet;
@@ -1264,6 +2320,12 @@ async function openEvents(src, dst) {
 }
 
 document.addEventListener('click', (e) => {
+  const hostBtn = e.target.closest('.host-link');
+  if (hostBtn) {
+    showHostCard(hostBtn.dataset.ip);
+    $('hostCard')?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
   const btn = e.target.closest('.ev-btn');
   if (btn) openEvents(btn.dataset.src, btn.dataset.dst || null);
 });
@@ -1278,7 +2340,11 @@ $('evModal').addEventListener('keydown', (e) => {
   else if (!e.shiftKey && document.activeElement === last) { first.focus(); e.preventDefault(); }
 });
 $('evModal').addEventListener('click', (e) => { if (e.target === $('evModal')) closeEvents(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('evModal').hidden) closeEvents(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('evModal').hidden) closeEvents();
+  else if (book.editor) closeNoteEditor(true);
+});
 
 // ---------- coverage audit ----------
 const COV_FINDING_LABELS = {
@@ -1330,7 +2396,7 @@ function renderReconciliation(p) {
   if (p.note) return `<h2>Inventory reconciliation</h2><div class="empty">${esc(p.note)}</div>`;
   const s = p.summary;
   return `<h2>Inventory reconciliation</h2>
-    <p class="hint">declared assets (imported .xlsx) vs observed traffic: unknown devices, dead inventory rows, servers that never served.</p>
+    <p class="hint">declared assets (imported .xlsx) vs observed traffic and Zeek assets: unknown devices, dead inventory rows, servers that never served.</p>
     <div class="chips">
       <div class="chip"><b>${s.hosts}</b><small>host assets</small></div>
       <div class="chip"><b>${s.ranges}</b><small>range assets</small></div>
@@ -1365,8 +2431,12 @@ async function runCoverage() {
     const errs = [...new Set(settled.filter((s) => s.status === 'rejected').map((s) => s.reason?.message ?? 'failed'))];
     const assets = await api('/api/assets');
     if (gen !== renderGen) return;
+    const hidden = vals.reduce((n, v) => n + (v && v.suppressed ? v.suppressed : 0), 0);
+    const hiddenBelow = vals.reduce((n, v) => n + (v && v.belowThreshold ? v.belowThreshold : 0), 0);
     setHtml(out, `
       ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
+      ${hidden ? `<div class="meta">${hidden} finding(s) hidden by the tenant allow-list</div>` : ''}
+      ${hiddenBelow ? `<div class="meta">${hiddenBelow} finding(s) hidden below severity thresholds</div>` : ''}
       ${renderCoverageMatrix(vals[0])}
       ${renderChokepoints(vals[1])}
       ${renderReconciliation(vals[2])}
@@ -1414,10 +2484,15 @@ $('ingestForm').onsubmit = async (ev) => {
 // key=value lines, DNS baseline by .csv; .gz is assumed Zeek (.log.gz).
 async function sniffKind(file) {
   const name = file.name.toLowerCase();
-  if (name.endsWith('.csv')) return 'dns-csv';
-  if (name.endsWith('.gz')) return 'zeek';
   const head = await file.slice(0, 4096).text();
   const first = head.split('\n').find((l) => l.trim() !== '') ?? '';
+  if (/classify_prefix/i.test(name) || head.includes('classify_prefix')) return 'prefixes';
+  if (name.endsWith('.csv')) {
+    const header = first.replace(/^\uFEFF/, '').toLowerCase().split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+    if (header.includes('prefix') || header.includes('payload_prefix')) return 'prefixes';
+    return 'dns-csv';
+  }
+  if (name.endsWith('.gz')) return 'zeek';
   if (first.startsWith('#separator')) return 'zeek'; // zeek-specific directive (IIS W3C also uses # lines)
   if (first.startsWith('#')) return 'siem';
   if (/^[A-Za-z_][\w.-]*=/.test(first)) return 'siem';
@@ -1493,7 +2568,7 @@ $('uploadForm').onsubmit = async (ev) => {
       const path = await stageFile(f);
       await doImport('zeek', path, picked.length === 1 ? label || stem(f) : stem(f));
     }
-    for (const kind of ['siem', 'dns-csv']) {
+    for (const kind of ['siem', 'dns-csv', 'prefixes']) {
       for (const f of plan.get(kind) ?? []) {
         const path = await stageFile(f);
         await doImport(kind, path, stem(f));
@@ -1523,6 +2598,50 @@ $('trainForm').onsubmit = async (ev) => {
   try {
     const r = await apiPost('/api/ml-train', { tenant: state.tenant, label, epochs: Number($('trainEpochs').value) });
     setHtml(out, `<div class="ok">trained on ${r.hosts} hosts (${r.epochs} epochs, final loss ${r.finalLoss.toFixed(4)}) - the population-outliers hunt is now armed</div>`);
+    await loadModels();
+  } catch (err) { showError(out, err); }
+};
+
+$('linesTrainForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('linesTrainOut');
+  const label = $('linesTrainDs').value;
+  if (!label || !state.tenant) { showError(out, new Error('import events for this tenant first')); return; }
+  out.textContent = 'training...';
+  try {
+    const r = await apiPost('/api/ml-lines-train', { tenant: state.tenant, label, epochs: Number($('linesTrainEpochs').value) });
+    setHtml(out, `<div class="ok">trained on ${r.lines} raw log lines (vocab ${r.vocab}, ${r.epochs} epochs, final loss ${r.finalLoss.toFixed(4)}) - the log-line outliers hunt is now armed</div>`);
+    await loadModels();
+  } catch (err) { showError(out, err); }
+};
+
+$('protoTrainForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('protoTrainOut');
+  const label = $('protoTrainDs').value;
+  if (!label || !state.tenant) { showError(out, new Error('import a prefix dataset first')); return; }
+  out.textContent = 'training...';
+  try {
+    const r = await apiPost('/api/ml-proto-train', { tenant: state.tenant, label, epochs: Number($('protoTrainEpochs').value) });
+    setHtml(out, `<div class="ok">trained on ${r.samples} labeled prefix samples (${esc(r.classes.join(', '))}; ${r.epochs} epochs, final loss ${r.finalLoss.toFixed(4)}) - protocol scanning is now armed</div>`);
+    await loadModels();
+  } catch (err) { showError(out, err); }
+};
+
+$('protoScanForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('protoScanOut');
+  const label = $('protoScanDs').value;
+  const threshold = Number($('protoScanThreshold').value);
+  if (!label || !state.tenant) { showError(out, new Error('import a prefix dataset first')); return; }
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) { showError(out, new Error('min confidence must be between 0 and 1')); return; }
+  out.textContent = 'scanning...';
+  try {
+    const r = await api('/api/proto-scan', { label, threshold, limit: 50 });
+    if (!r.findings.length) { setHtml(out, `<div class="empty">no prefix scans below confidence ${esc(threshold)}</div>`); return; }
+    setHtml(out, `<div class="meta">${r.findings.length} low-confidence scan(s) from '${esc(r.label)}' below ${esc(threshold)}</div>`
+      + `<div class="ds-scroll"><table><tr><th>confidence</th><th>predicted</th><th>source</th><th>destination</th><th>prefix</th></tr>
+      ${r.findings.map((f) => `<tr><td>${f.confidence.toFixed(3)}</td><td>${esc(f.predicted)}</td><td>${esc(f.src_ip ?? '-')}</td><td>${esc(f.dst_ip ?? '-')}${f.dst_port === null ? '' : `:${esc(f.dst_port)}`}</td><td><span class="mono">${esc(f.prefix)}</span></td></tr>`).join('')}</table></div>`);
   } catch (err) { showError(out, err); }
 };
 
@@ -1572,6 +2691,280 @@ if (window.Chart) {
   Chart.defaults.color = '#8b949e';
   Chart.defaults.borderColor = '#30363d';
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+}
+// ---------- intel ----------
+function intelRowsHtml(hits) {
+  return `<div class="supp-scroll"><table><tr><th>indicator</th><th>kind</th><th>matched</th><th>via</th><th class="num">rows</th><th class="num">first</th><th class="num">last</th><th>clients</th><th>note</th></tr>
+    ${hits.map((h) => `<tr><td><code>${esc(h.indicator)}</code></td><td>${esc(h.kind)}</td><td><b>${esc(h.matched)}</b></td><td>${esc(h.via)}</td><td class="num">${h.count}</td><td class="num">${fmtStamp(h.firstTs)}</td><td class="num">${fmtStamp(h.lastTs)}</td><td class="hint">${esc((h.clients ?? []).join(', ') || '-')}</td><td class="hint">${esc(h.note || '-')}</td></tr>`).join('')}</table></div>`;
+}
+function renderIntelHits(hits) {
+  if (!hits?.length) return '';
+  return huntSection(`Known-bad indicator hits (${hits.length})`, `
+    <p class="hint">traffic and DNS names matching this tenant's intel indicators: hostnames match exact and subdomains, IPs/CIDRs match source, destination and DNS answer records (T1071 / T1583). Verify shared infrastructure before escalating.</p>
+    ${intelRowsHtml(hits)}`);
+}
+function renderIntelList(indicators) {
+  const out = $('intelListOut');
+  if (!indicators.length) {
+    setHtml(out, '<div class="empty">no intel indicators for this tenant yet</div>');
+    return;
+  }
+  setHtml(out, `<h2>Active indicators (${indicators.length})</h2>
+    <div class="supp-scroll"><table><tr><th class="num">#</th><th>kind</th><th>indicator</th><th>note</th><th>created</th><th></th></tr>
+    ${indicators.map((r) => `<tr><td class="num">${r.id}</td><td>${esc(r.kind)}</td><td><code>${esc(r.value)}</code></td><td class="hint">${esc(r.note || '-')}</td><td class="hint">${esc(r.createdAt)}</td><td><button type="button" class="intel-del" data-id="${r.id}" aria-label="remove indicator ${esc(r.value)}">remove</button></td></tr>`).join('')}</table></div>`);
+  for (const b of out.querySelectorAll('.intel-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    try {
+      await apiPost('/api/intel/delete', { tenant: state.tenant, id: Number(b.dataset.id) });
+      await loadIntel();
+    } catch (err) { showError($('intelOut'), err); }
+  };
+}
+function fillIntelDatasets() {
+  const ds = state.datasets.filter((d) => d.kind === 'events' || d.kind === 'dns');
+  const sel = $('intelDs');
+  const keep = sel.value;
+  setHtml(sel, '');
+  for (const d of ds) {
+    const o = document.createElement('option');
+    o.value = d.label;
+    o.textContent = `${d.label} (${d.kind}, ${d.row_count.toLocaleString()} rows)`;
+    sel.appendChild(o);
+  }
+  sel.disabled = ds.length === 0;
+  if (!ds.length) {
+    const o = document.createElement('option');
+    o.textContent = 'none available';
+    sel.appendChild(o);
+  } else if (ds.some((d) => d.label === keep)) sel.value = keep;
+  else sel.value = (ds.find((d) => d.kind === 'events') ?? ds[0]).label;
+}
+async function loadIntel() {
+  if (!state.tenant) return;
+  const gen = renderGen;
+  try {
+    const indicators = await api('/api/intel');
+    if (gen !== renderGen) return;
+    renderIntelList(indicators);
+  } catch (err) { if (gen === renderGen) showError($('intelOut'), err); }
+}
+async function runIntel() {
+  const out = $('intelScanOut');
+  if (!state.tenant) return;
+  const label = $('intelDs').value;
+  if (!label) { showError(out, new Error('no dataset to scan - import a DNS baseline or events dataset first')); return; }
+  const gen = renderGen;
+  setBusy($('runIntel'), true);
+  out.innerHTML = '<div class="empty">scanning...</div>';
+  try {
+    const r = await api('/api/hunt', { hunt: 'intel', label });
+    if (gen !== renderGen) return;
+    const hits = r.findings ?? [];
+    const suppressed = r.suppressed ? `<div class="meta">${r.suppressed} finding(s) hidden by the tenant allow-list</div>` : '';
+    const below = r.belowThreshold ? `<div class="meta">${r.belowThreshold} finding(s) hidden below severity thresholds</div>` : '';
+    if (!r.indicatorCount) setHtml(out, '<div class="empty">no intel indicators for this tenant yet - add one above</div>');
+    else if (!hits.length) setHtml(out, `${suppressed}${below}<div class="empty">no matches across ${r.indicatorCount} indicator(s) in ${esc(label)}</div>`);
+    else setHtml(out, `<div class="meta">${hits.length} hit(s) across ${r.indicatorCount} indicator(s) in ${esc(label)}</div>${suppressed}${below}${intelRowsHtml(hits)}`);
+  } catch (err) { if (gen === renderGen) showError(out, err); }
+  finally { setBusy($('runIntel'), false); }
+}
+$('intelForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('intelOut');
+  if (!state.tenant) return;
+  const value = $('intelValue').value.trim();
+  const kind = $('intelKind').value;
+  const note = $('intelNote').value.trim();
+  try {
+    const body = { tenant: state.tenant, value, note };
+    if (kind) body.kind = kind;
+    const r = await apiPost('/api/intel', body);
+    $('intelValue').value = '';
+    $('intelNote').value = '';
+    setHtml(out, `<div class="ok">indicator #${r.indicator.id} added: ${esc(r.indicator.kind)} ${esc(r.indicator.value)}</div>`);
+    await loadIntel();
+    if ($('intelDs').value) await runIntel();
+  } catch (err) { showError(out, err); }
+};
+$('runIntel').onclick = runIntel;
+$('refreshIntel').onclick = () => { loadIntel(); if ($('intelDs').value) runIntel(); };
+
+// ---------- allow-list ----------
+const SUPPRESSION_HUNTS = ['*', 'beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'];
+const suppHuntSel = $('suppHunt');
+if (suppHuntSel && !suppHuntSel.options.length) {
+  for (const h of SUPPRESSION_HUNTS) {
+    const o = document.createElement('option');
+    o.value = h;
+    o.textContent = h === '*' ? 'all hunts (*)' : h;
+    suppHuntSel.append(o);
+  }
+}
+function renderSuppressionList(rules) {
+  const out = $('suppListOut');
+  if (!rules.length) {
+    setHtml(out, '<div class="empty">no allow-list rules for this tenant yet</div>');
+    return;
+  }
+  setHtml(out, `<h2>Active rules (${rules.length})</h2>
+    <div class="supp-scroll"><table><tr><th class="num">#</th><th>hunt</th><th>pattern</th><th>note</th><th>created</th><th></th></tr>
+    ${rules.map((r) => `<tr><td class="num">${r.id}</td><td>${esc(r.hunt)}</td><td><code>${esc(r.pattern)}</code></td><td class="hint">${esc(r.note || '-')}</td><td class="hint">${esc(r.createdAt)}</td><td><button type="button" class="supp-del" data-id="${r.id}">remove</button></td></tr>`).join('')}</table></div>`);
+  for (const b of out.querySelectorAll('.supp-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    try {
+      await apiPost('/api/suppressions/delete', { tenant: state.tenant, id: Number(b.dataset.id) });
+      await loadSuppressions();
+    } catch (err) { showError($('suppOut'), err); }
+  };
+}
+async function loadSuppressions() {
+  if (!state.tenant) return;
+  const gen = renderGen;
+  try {
+    const rules = await api('/api/suppressions');
+    if (gen !== renderGen) return;
+    renderSuppressionList(rules);
+  } catch (err) { if (gen === renderGen) showError($('suppOut'), err); }
+}
+$('suppForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('suppOut');
+  if (!state.tenant) return;
+  try {
+    const r = await apiPost('/api/suppressions', {
+      tenant: state.tenant,
+      hunt: $('suppHunt').value,
+      pattern: $('suppPattern').value.trim(),
+      note: $('suppNote').value.trim(),
+    });
+    $('suppPattern').value = '';
+    $('suppNote').value = '';
+    setHtml(out, `<div class="ok">rule #${r.rule.id} added: ${esc(r.rule.pattern)} (${esc(r.rule.hunt)}) - re-run hunts to apply it</div>`);
+    await loadSuppressions();
+  } catch (err) { showError(out, err); }
+};
+$('refreshSupp').onclick = () => { loadSuppressions(); loadThresholds(); loadFeedback(); };
+
+// ---------- severity thresholds ----------
+const THRESHOLD_HUNTS = ['beaconing', 'fft-beacons', 'dnstunnel', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'];
+const threshHuntSel = $('threshHunt');
+if (threshHuntSel && !threshHuntSel.options.length) {
+  for (const h of THRESHOLD_HUNTS) {
+    const o = document.createElement('option');
+    o.value = h;
+    o.textContent = h;
+    threshHuntSel.append(o);
+  }
+}
+function renderThresholdList(thresholds) {
+  const out = $('threshListOut');
+  if (!thresholds.length) {
+    setHtml(out, '<div class="empty">no severity thresholds for this tenant yet</div>');
+    return;
+  }
+  setHtml(out, `<h2>Active thresholds (${thresholds.length})</h2>
+    <div class="supp-scroll"><table><tr><th>hunt</th><th class="num">min score</th><th>updated</th><th></th></tr>
+    ${thresholds.map((t) => `<tr><td>${esc(t.hunt)}</td><td class="num">${t.minScore}</td><td class="hint">${esc(t.updatedAt)}</td><td><button type="button" class="thresh-del" data-hunt="${esc(t.hunt)}">remove</button></td></tr>`).join('')}</table></div>`);
+  for (const b of out.querySelectorAll('.thresh-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    try {
+      await apiPost('/api/thresholds/delete', { tenant: state.tenant, hunt: b.dataset.hunt });
+      setHtml($('threshOut'), '<div class="ok">threshold removed</div>');
+      await loadThresholds();
+    } catch (err) { showError($('threshOut'), err); }
+  };
+}
+async function loadThresholds() {
+  if (!state.tenant) return;
+  const gen = renderGen;
+  try {
+    const thresholds = await api('/api/thresholds');
+    if (gen !== renderGen) return;
+    renderThresholdList(thresholds);
+  } catch (err) { if (gen === renderGen) showError($('threshOut'), err); }
+}
+$('threshForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('threshOut');
+  if (!state.tenant) return;
+  try {
+    const r = await apiPost('/api/thresholds', {
+      tenant: state.tenant,
+      hunt: $('threshHunt').value,
+      minScore: Number($('threshScore').value),
+    });
+    $('threshScore').value = '';
+    setHtml(out, `<div class="ok">threshold set: ${esc(r.threshold.hunt)} &ge; ${r.threshold.minScore} - re-run hunts to apply it</div>`);
+    await loadThresholds();
+  } catch (err) { showError(out, err); }
+};
+// ---------- analyst feedback ----------
+const fbHuntSel = $('fbHunt');
+if (fbHuntSel && !fbHuntSel.options.length) {
+  for (const h of SUPPRESSION_HUNTS) {
+    const o = document.createElement('option');
+    o.value = h;
+    o.textContent = h === '*' ? 'all hunts (*)' : h;
+    fbHuntSel.append(o);
+  }
+}
+function renderFeedbackList(rules) {
+  const out = $('fbListOut');
+  if (!out) return;
+  if (!rules.length) {
+    setHtml(out, '<div class="empty">no feedback rules for this tenant yet</div>');
+    return;
+  }
+  setHtml(out, `<h2>Active feedback (${rules.length})</h2>
+    <div class="supp-scroll"><table><tr><th class="num">#</th><th>hunt</th><th>pattern</th><th>verdict</th><th>note</th><th>updated</th><th></th></tr>
+    ${rules.map((r) => `<tr><td class="num">${r.id}</td><td>${esc(r.hunt)}</td><td><code>${esc(r.pattern)}</code></td><td>${r.verdict === 'confirmed' ? 'confirmed' : 'false positive'}</td><td class="hint">${esc(r.note || '-')}</td><td class="hint">${esc(r.updatedAt)}</td><td><button type="button" class="fb-del" data-id="${r.id}">remove</button></td></tr>`).join('')}</table></div>`);
+  for (const b of out.querySelectorAll('.fb-del')) b.onclick = async () => {
+    if (!state.tenant) return;
+    try {
+      await apiPost('/api/feedback/delete', { tenant: state.tenant, id: Number(b.dataset.id) });
+      setHtml($('fbOut'), '<div class="ok">feedback removed</div>');
+      await loadFeedback();
+    } catch (err) { showError($('fbOut'), err); }
+  };
+}
+async function loadFeedback() {
+  if (!state.tenant) {
+    feedback.rules = [];
+    renderFeedbackList([]);
+    return;
+  }
+  const gen = renderGen;
+  try {
+    const rules = await api('/api/feedback');
+    if (gen !== renderGen) return;
+    feedback.rules = rules;
+    renderFeedbackList(rules);
+    if ($('queueBody') && queue.rows.length) renderQueue();
+  } catch (err) { if (gen === renderGen) showError($('fbOut'), err); }
+}
+$('fbForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('fbOut');
+  if (!state.tenant) return;
+  try {
+    const r = await apiPost('/api/feedback', {
+      tenant: state.tenant,
+      hunt: $('fbHunt').value,
+      pattern: $('fbPattern').value.trim(),
+      verdict: $('fbVerdict').value,
+      note: $('fbNote').value.trim(),
+    });
+    $('fbPattern').value = '';
+    $('fbNote').value = '';
+    setHtml(out, `<div class="ok">feedback #${r.rule.id} saved: ${esc(r.rule.pattern)} (${esc(r.rule.hunt)}) -> ${esc(r.rule.verdict)} - re-run hunts to apply it</div>`);
+    await loadFeedback();
+  } catch (err) { showError(out, err); }
+};
+for (const h of SCHEDULE_HUNTS) {
+  const o = document.createElement('option');
+  o.value = h;
+  o.textContent = h;
+  $('schedHunt').appendChild(o);
 }
 loadTenants().catch(bootFail);
 

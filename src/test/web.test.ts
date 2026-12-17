@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync, mkdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openDb, createDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
+import { openDb, createDataset, deleteDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
+import { eventsCsv, type EventRow } from '../events.js';
 import { startServe, sweepStaleStage, callLlm } from '../web/server.js';
 
 // fixture db: one tenant with two dns datasets and one events dataset
@@ -51,7 +52,7 @@ const prof2 = createDataset(db, 'prof-test', 'prof-w2', 'events');
 const p2 = new EventWriter(db, prof2.id);
 p2.add({ ts: 2000, src_ip: '10.5.0.5', dst_ip: '10.5.0.2', dst_port: 445, proto: 'tcp' });
 p2.add({ ts: 2500, src_ip: '10.5.0.5', dst_ip: '10.5.0.2', dst_port: 445, proto: 'tcp' });
-p2.add({ ts: 2600, src_ip: '10.5.0.7', dst_ip: '10.5.0.9', dst_port: 80, proto: 'tcp' });
+p2.add({ ts: 2600, src_ip: '10.5.0.7', dst_ip: '10.5.0.9', dst_port: 80, proto: 'tcp', raw_line: 'type=traffic policyid=77 msg="custom raw token"' });
 p2.flush();
 
 const server = await startServe({ db: dbPath, port: 0, open: false });
@@ -63,9 +64,9 @@ async function getJson(path: string): Promise<{ status: number; body: any }> {
 }
 
 test('server serves the dashboard html and chart.js asset', async () => {
-  const html = await (await fetch(base + '/')).text();
+  const html = await (await fetch(`${base}/`)).text();
   assert.ok(html.includes('venatic'), 'app html served');
-  const js = await fetch(base + '/chart.umd.js');
+  const js = await fetch(`${base}/chart.umd.js`);
   assert.equal(js.status, 200);
   assert.match(js.headers.get('content-type') ?? '', /javascript/);
 });
@@ -85,6 +86,26 @@ test('GET /api/datasets filters by tenant', async () => {
   assert.ok(body.every((d: any) => d.tenant === 'acme'));
   const { body: none } = await getJson('/api/datasets?tenant=nope');
   assert.deepEqual(none, []);
+});
+
+test('POST /api/datasets/delete removes a dataset and validates input', async () => {
+  const extra = createDataset(db, 'del-test', 'doomed');
+  const ew = new HostWriter(db, extra.id);
+  ew.add('x.test', 1);
+  ew.flush();
+  refreshRowCount(db, extra.id);
+  assert.equal((await postJson('/api/datasets/delete', { tenant: 'del-test' })).status, 400);
+  assert.match((await postJson('/api/datasets/delete', { tenant: ' ', label: 'doomed' })).body.error, /tenant is required/);
+  const wrongScope = await postJson('/api/datasets/delete', { tenant: 'acme', label: 'doomed' });
+  assert.equal(wrongScope.status, 400);
+  assert.match(wrongScope.body.error, /no dataset 'doomed' for tenant 'acme'/);
+  const del = await postJson('/api/datasets/delete', { tenant: 'del-test', label: 'doomed' });
+  assert.equal(del.status, 200);
+  assert.deepEqual({ ok: del.body.ok, label: del.body.label, kind: del.body.kind, rows: del.body.rows }, { ok: true, label: 'doomed', kind: 'dns', rows: 1 });
+  assert.deepEqual((await getJson('/api/datasets?tenant=del-test')).body, []);
+  assert.ok(!(await getJson('/api/tenants')).body.some((t: any) => t.tenant === 'del-test'));
+  const again = await postJson('/api/datasets/delete', { tenant: 'del-test', label: 'doomed' });
+  assert.equal(again.status, 400);
 });
 
 test('GET /api/diff returns counts and sorted sections', async () => {
@@ -107,6 +128,52 @@ test('GET /api/diff errors are clean 400s', async () => {
   const r2 = await getJson('/api/diff');
   assert.equal(r2.status, 400);
   assert.match(r2.body.error, /tenant is required/);
+});
+
+test('GET /api/diff-csv streams the full diff as spreadsheet-safe CSV', async () => {
+  const res = await fetch(`${base}/api/diff-csv?tenant=acme&from=week1&to=week2`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /text\/csv/);
+  assert.match(res.headers.get('content-disposition') ?? '', /attachment; filename="venatic-week1-vs-week2\.csv"/);
+  const raw = Buffer.from(await res.arrayBuffer());
+  assert.deepEqual([...raw.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  const text = raw.toString('utf8').replace(/^\uFEFF/, '');
+  assert.ok(text.startsWith('type,hostname,count_baseline,count_incoming\r\n'));
+  const lines = text.trimEnd().split('\r\n');
+  assert.deepEqual(lines.slice(1).sort(), [
+    'changed,alpha.com,10,30',
+    'new,new-c2.evil.net,,99',
+    'removed,beta.com,5,',
+  ].sort());
+  const mixed = await fetch(`${base}/api/diff-csv?tenant=acme&from=week1&to=zeek-test`);
+  assert.equal(mixed.status, 400);
+  assert.match((await mixed.json()).error, /cannot diff/);
+});
+
+test('GET /api/diff supports events datasets by destination', async () => {
+  const { status, body } = await getJson('/api/diff?tenant=prof-test&from=prof-w1&to=prof-w2');
+  assert.equal(status, 200);
+  assert.equal(body.kind, 'events');
+  assert.deepEqual(body.counts, { added: 1, removed: 0, changed: 0, unchanged: 1 });
+  assert.equal(body.added[0].hostname, '10.5.0.9');
+  assert.equal(body.added[0].count, 1);
+  const dflt = await getJson('/api/diff?tenant=prof-test&from=prof-w1');
+  assert.equal(dflt.status, 200);
+  assert.equal(dflt.body.incoming.label, 'prof-w2');
+});
+
+test('GET /api/diff rejects mixed DNS/events kinds and non-diffable datasets', async () => {
+  const mixed = await getJson('/api/diff?tenant=acme&from=week1&to=zeek-test');
+  assert.equal(mixed.status, 400);
+  assert.match(mixed.body.error, /cannot diff 'week1' \(dns\) against 'zeek-test' \(events\)/);
+  const za = createDataset(db, 'za-test', 'zeek-assets', 'zeek-assets');
+  try {
+    const bad = await getJson('/api/diff?tenant=za-test&from=zeek-assets');
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /only dns baselines and events datasets can be diffed/);
+  } finally {
+    deleteDataset(db, za.id);
+  }
 });
 
 test('GET /api/hunt runs each hunt and resolves latest events dataset', async () => {
@@ -134,6 +201,168 @@ test('GET /api/hunt runs each hunt and resolves latest events dataset', async ()
   const bad = await getJson('/api/hunt?tenant=acme&hunt=nonsense');
   assert.equal(bad.status, 400);
   assert.match(bad.body.error, /unknown hunt/);
+});
+
+test('allow-list suppressions hide matching findings and are managed over the API', async () => {
+  const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+  assert.equal(before.status, 200);
+  assert.ok(before.body.findings.length >= 1, 'planted beacon present before suppression');
+  assert.deepEqual((await getJson('/api/suppressions?tenant=acme')).body, []);
+
+  const added = await postJson('/api/suppressions', { tenant: 'acme', hunt: 'beaconing', pattern: '203.0.113.66', note: 'known test fixture' });
+  assert.equal(added.status, 200);
+  assert.equal(added.body.rule.hunt, 'beaconing');
+  assert.equal(added.body.rule.pattern, '203.0.113.66');
+  const id = added.body.rule.id;
+  try {
+    const dup = await postJson('/api/suppressions', { tenant: 'acme', hunt: 'beaconing', pattern: '203.0.113.66' });
+    assert.equal(dup.status, 400);
+    assert.match(dup.body.error, /already covers/);
+    const blank = await postJson('/api/suppressions', { tenant: 'acme', pattern: '   ' });
+    assert.equal(blank.status, 400);
+
+    const after = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    assert.equal(after.status, 200);
+    assert.deepEqual(after.body.findings, []);
+    assert.equal(after.body.suppressed, 1);
+
+    const ens = await getJson('/api/hunt?tenant=acme&hunt=ensemble');
+    assert.equal(ens.status, 200);
+    assert.ok(ens.body.suppressed >= 1);
+    assert.ok(!ens.body.findings.rows.some((r: any) => r.hunt === 'beaconing' && String(r.subject).includes('203.0.113.66')));
+
+    const list = await getJson('/api/suppressions?tenant=acme');
+    assert.equal(list.body.length, 1);
+    assert.equal(list.body[0].pattern, '203.0.113.66');
+    assert.deepEqual((await getJson('/api/suppressions?tenant=ml-gui')).body, []);
+
+    const del = await postJson('/api/suppressions/delete', { tenant: 'acme', id });
+    assert.equal(del.status, 200);
+    const restored = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    assert.ok(restored.body.findings.length >= 1);
+    assert.equal(restored.body.suppressed, undefined);
+  } finally {
+    await postJson('/api/suppressions/delete', { tenant: 'acme', id }).catch(() => {});
+  }
+});
+
+test('feedback adjusts finding scores and is managed over the API', async () => {
+  const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+  assert.equal(before.status, 200);
+  const base = before.body.findings[0];
+  assert.equal(base.feedback, undefined);
+  assert.deepEqual((await getJson('/api/feedback?tenant=acme')).body, []);
+
+  const bad = await postJson('/api/feedback', { tenant: 'acme', pattern: '203.0.113.66', verdict: 'maybe' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /invalid verdict/);
+
+  const added = await postJson('/api/feedback', { tenant: 'acme', hunt: 'beaconing', pattern: '203.0.113.66', verdict: 'confirmed', note: 'known C2 lab fixture' });
+  assert.equal(added.status, 200);
+  const id = added.body.rule.id;
+  try {
+    assert.equal(added.body.rule.hunt, 'beaconing');
+    assert.equal(added.body.rule.verdict, 'confirmed');
+
+    const list = await getJson('/api/feedback?tenant=acme');
+    assert.equal(list.body.length, 1);
+    assert.equal(list.body[0].note, 'known C2 lab fixture');
+    assert.deepEqual((await getJson('/api/feedback?tenant=ml-gui')).body, []);
+
+    const confirmed = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    const boosted = confirmed.body.findings[0];
+    assert.ok(boosted.score >= base.score);
+    assert.ok(boosted.score <= 100);
+    assert.equal(boosted.baseScore, base.score);
+    assert.equal(boosted.feedback, 'confirmed');
+    assert.equal(boosted.feedbackPattern, '203.0.113.66');
+
+    const ens = await getJson('/api/hunt?tenant=acme&hunt=ensemble');
+    const ensRow = ens.body.findings.rows.find((r: any) => r.hunt === 'beaconing' && String(r.subject).includes('203.0.113.66'));
+    assert.ok(ensRow, 'ensemble includes beacon row');
+    assert.equal(ensRow.feedback, 'confirmed');
+    assert.ok(ensRow.score >= ensRow.baseScore);
+
+    const updated = await postJson('/api/feedback', { tenant: 'acme', hunt: 'beaconing', pattern: '203.0.113.66', verdict: 'false-positive' });
+    assert.equal(updated.body.rule.id, id);
+    assert.equal(updated.body.rule.note, 'known C2 lab fixture');
+    const demoted = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    const low = demoted.body.findings[0];
+    assert.equal(low.baseScore, base.score);
+    assert.equal(low.score, Math.max(0, Math.round(base.score * 0.5)));
+    assert.equal(low.feedback, 'false-positive');
+    assert.equal((await getJson('/api/feedback?tenant=acme')).body.length, 1);
+
+    const del = await postJson('/api/feedback/delete', { tenant: 'acme', id });
+    assert.equal(del.status, 200);
+    const restored = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    assert.equal(restored.body.findings[0].score, base.score);
+    assert.equal(restored.body.findings[0].feedback, undefined);
+  } finally {
+    await postJson('/api/feedback/delete', { tenant: 'acme', id }).catch(() => {});
+  }
+});
+
+test('severity thresholds hide low-scoring findings and are managed over the API', async () => {
+  const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+  const beacon = before.body.findings[0];
+  assert.ok(beacon.score >= 70);
+  assert.deepEqual((await getJson('/api/thresholds?tenant=acme')).body, []);
+
+  const set = await postJson('/api/thresholds', { tenant: 'acme', hunt: 'Beaconing', minScore: 100 });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.threshold.hunt, 'beaconing');
+  assert.equal(set.body.threshold.minScore, 100);
+  try {
+    const after = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    assert.equal(after.status, 200);
+    assert.deepEqual(after.body.findings, []);
+    assert.ok(after.body.belowThreshold >= 1);
+
+    const ens = await getJson('/api/hunt?tenant=acme&hunt=ensemble');
+    assert.equal(ens.status, 200);
+    assert.ok(ens.body.belowThreshold >= 1);
+    assert.ok(!ens.body.findings.rows.some((r: any) => r.hunt === 'beaconing'));
+
+    const otherHunt = await getJson('/api/hunt?tenant=acme&hunt=long-conns');
+    assert.equal(otherHunt.body.findings.length, 1);
+    assert.equal(otherHunt.body.belowThreshold, undefined);
+
+    const invBefore = await getJson('/api/hunt?tenant=acme&hunt=inventory');
+    const invCount = invBefore.body.findings.length;
+    assert.ok(invCount >= 1);
+    const invSet = await postJson('/api/thresholds', { tenant: 'acme', hunt: 'inventory', minScore: 100 });
+    assert.equal(invSet.status, 200);
+    const invAfter = await getJson('/api/hunt?tenant=acme&hunt=inventory');
+    assert.deepEqual(invAfter.body.findings, []);
+    assert.equal(invAfter.body.belowThreshold, invCount);
+    assert.equal(invAfter.body.summary.undeclared, 0);
+    await postJson('/api/thresholds/delete', { tenant: 'acme', hunt: 'inventory' });
+
+    const blank = await postJson('/api/thresholds', { tenant: 'acme', hunt: 'beaconing', minScore: 101 });
+    assert.equal(blank.status, 400);
+    assert.match(blank.body.error, /between 0 and 100/);
+    const unscored = await postJson('/api/thresholds', { tenant: 'acme', hunt: 'volume', minScore: 50 });
+    assert.equal(unscored.status, 400);
+    assert.match(unscored.body.error, /no numeric score/);
+    const missing = await postJson('/api/thresholds/delete', { tenant: 'acme', hunt: 'web' });
+    assert.equal(missing.status, 400);
+    assert.match(missing.body.error, /no threshold/);
+
+    const list = await getJson('/api/thresholds?tenant=acme');
+    assert.equal(list.body.length, 1);
+    assert.equal(list.body[0].hunt, 'beaconing');
+    assert.deepEqual((await getJson('/api/thresholds?tenant=ml-gui')).body, []);
+
+    const del = await postJson('/api/thresholds/delete', { tenant: 'acme', hunt: 'beaconing' });
+    assert.equal(del.status, 200);
+    const restored = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
+    assert.ok(restored.body.findings.length >= 1);
+    assert.equal(restored.body.belowThreshold, undefined);
+  } finally {
+    await postJson('/api/thresholds/delete', { tenant: 'acme', hunt: 'beaconing' }).catch(() => {});
+    await postJson('/api/thresholds/delete', { tenant: 'acme', hunt: 'inventory' }).catch(() => {});
+  }
 });
 
 test('GET /api/inventory returns host rollup for latest events dataset', async () => {
@@ -351,18 +580,150 @@ test('GET /api/events drills down into raw rows', async () => {
   assert.match(miss.body.error, /kind=dns/); // dns baselines are not drill-down targets
 });
 
+test('GET /api/events searches across raw row text and filters by protocol safely', async () => {
+  const byText = await getJson('/api/events?tenant=prof-test&label=prof-w2&q=10.5.0.7');
+  assert.equal(byText.status, 200);
+  assert.equal(byText.body.events.length, 1);
+  assert.equal(byText.body.events[0].src_ip, '10.5.0.7');
+  const byRaw = await getJson('/api/events?tenant=prof-test&label=prof-w2&q=policyid%3D77');
+  assert.equal(byRaw.status, 200);
+  assert.equal(byRaw.body.events.length, 1);
+  assert.equal(byRaw.body.events[0].ts, 2600);
+  assert.equal(byRaw.body.events[0].raw_line, 'type=traffic policyid=77 msg="custom raw token"');
+  const byPortless = await getJson('/api/events?tenant=prof-test&label=prof-w2&q=445');
+  assert.equal(byPortless.body.events.length, 0); // ports are not part of free-text search
+  const literalWildcard = await getJson('/api/events?tenant=prof-test&label=prof-w2&q=%25');
+  assert.equal(literalWildcard.body.events.length, 0); // % is escaped, not a wildcard
+  const protoUpper = await getJson('/api/events?tenant=prof-test&label=prof-w2&proto=TCP');
+  assert.equal(protoUpper.status, 200);
+  assert.equal(protoUpper.body.events.length, 3);
+  const protoNone = await getJson('/api/events?tenant=prof-test&label=prof-w2&proto=udp');
+  assert.equal(protoNone.body.events.length, 0);
+  const combined = await getJson('/api/events?tenant=prof-test&label=prof-w2&proto=tcp&src=10.5.0.5&q=10.5.0.2');
+  assert.equal(combined.status, 200);
+  assert.equal(combined.body.events.length, 2);
+  const capped = await getJson('/api/events?tenant=acme&label=zeek-test&q=203.0.113.66&limit=3');
+  assert.equal(capped.status, 200);
+  assert.equal(capped.body.events.length, 3);
+  assert.ok(capped.body.events.every((e: any) => e.dst_ip === '203.0.113.66'));
+  const badProto = await getJson('/api/events?tenant=prof-test&label=prof-w2&proto=../../etc');
+  assert.equal(badProto.status, 400);
+  const longQuery = await getJson(`/api/events?tenant=prof-test&label=prof-w2&q=${'a'.repeat(201)}`);
+  assert.equal(longQuery.status, 400);
+});
+
+test('GET /api/events filters by destination port and inclusive UTC time window', async () => {
+  const port = await getJson('/api/events?tenant=prof-test&label=prof-w2&port=445');
+  assert.equal(port.status, 200);
+  assert.equal(port.body.events.length, 2);
+  assert.deepEqual(port.body.events.map((e: any) => e.ts), [2500, 2000]);
+  assert.ok(port.body.events.every((e: any) => e.dst_port === 445));
+  const combined = await getJson('/api/events?tenant=prof-test&label=prof-w2&port=445&src=10.5.0.5&proto=TCP');
+  assert.equal(combined.status, 200);
+  assert.equal(combined.body.events.length, 2);
+  const mismatch = await getJson('/api/events?tenant=prof-test&label=prof-w2&port=80&q=445');
+  assert.equal(mismatch.body.events.length, 0); // filters are ANDed
+  const window = await getJson('/api/events?tenant=prof-test&label=prof-w2&from=1970-01-01T00:00:02.500Z&to=1970-01-01T00:00:02.600Z');
+  assert.equal(window.status, 200);
+  assert.deepEqual(window.body.events.map((e: any) => e.ts), [2600, 2500]); // inclusive on both ends
+  const fromOnly = await getJson('/api/events?tenant=prof-test&label=prof-w2&from=1970-01-01T00:00:02.600Z');
+  assert.deepEqual(fromOnly.body.events.map((e: any) => e.ts), [2600]);
+  const toOnly = await getJson('/api/events?tenant=prof-test&label=prof-w2&to=1970-01-01T00:00:02.000Z');
+  assert.deepEqual(toOnly.body.events.map((e: any) => e.ts), [2000]);
+  const offset = await getJson('/api/events?tenant=prof-test&label=prof-w2&from=1970-01-01T00:00:02.500%2B00:00');
+  assert.equal(offset.status, 200);
+  assert.deepEqual(offset.body.events.map((e: any) => e.ts), [2600, 2500]); // offset timestamps accepted
+  const dateOnly = await getJson('/api/events?tenant=prof-test&label=prof-w2&from=1970-01-01');
+  assert.equal(dateOnly.body.events.length, 3);
+  for (const bad of ['port=0', 'port=70000', 'port=abc', 'port=445.5']) {
+    const res = await getJson(`/api/events?tenant=prof-test&label=prof-w2&${bad}`);
+    assert.equal(res.status, 400, bad);
+    assert.match(res.body.error, /invalid port/);
+  }
+  for (const bad of ['from=not-a-date', 'to=2026-10-31T10:00:00', 'from=2026-02-30T00:00:00Z']) {
+    const res = await getJson(`/api/events?tenant=prof-test&label=prof-w2&${bad}`);
+    assert.equal(res.status, 400, bad);
+    assert.match(res.body.error, /invalid (from|to) timestamp/);
+  }
+  const reversed = await getJson('/api/events?tenant=prof-test&label=prof-w2&from=1970-01-01T00:00:02.600Z&to=1970-01-01T00:00:02.000Z');
+  assert.equal(reversed.status, 400);
+  assert.match(reversed.body.error, /from must not be after to/);
+});
+
+test('eventsCsv exports UTC timestamps, quotes separators and neutralises formulas', () => {
+  const rows = [{
+    id: 1, dataset_id: 1, ts: Date.parse('2026-10-31T10:00:00Z'), src_ip: '10.0.0.5', src_port: 51515,
+    dst_ip: '203.0.113.66', dst_port: 443, dst_host: 'c2.example', proto: 'tcp', duration_ms: 12,
+    bytes_sent: 500, bytes_recv: 5000, rcode: null, qtype: null, dns_answers: null,
+    method: 'GET', uri: '/a,"b"', status: 200, user_agent: '=HYPERLINK("http://x")', src_zone: null, dst_zone: null,
+    raw_line: 'type=traffic policyid=77',
+  }] as unknown as EventRow[];
+  const csv = eventsCsv(rows);
+  const [header, line] = csv.trimEnd().split('\r\n');
+  assert.equal(header, 'time_utc,src_ip,src_port,dst_ip,dst_port,dst_host,proto,duration_ms,bytes_sent,bytes_recv,rcode,qtype,dns_answers,method,uri,status,user_agent,src_zone,dst_zone,raw_line');
+  assert.match(line, /^2026-10-31T10:00:00\.000Z,10\.0\.0\.5,51515,203\.0\.113\.66,443,c2\.example,tcp,12,500,5000,,,/);
+  assert.ok(line.includes('/a,""b""'));
+  assert.ok(line.includes(`'=HYPERLINK`)); // leading apostrophe stops spreadsheet evaluation
+  assert.ok(line.endsWith(',type=traffic policyid=77'));
+  assert.equal(eventsCsv([]), `${header}\r\n`);
+});
+
+test('GET /api/events-csv streams all matching rows with BOM and filename', async () => {
+  const many = createDataset(db, 'csv-export-test', 'many', 'events');
+  const writer = new EventWriter(db, many.id);
+  for (let i = 0; i < 250; i++) {
+    writer.add({
+      ts: 1000 + i,
+      src_ip: `10.8.0.${(i % 5) + 1}`,
+      dst_ip: '10.8.9.9',
+      dst_port: 443,
+      proto: 'tcp',
+      raw_line: i === 0 ? '=1+1' : `line ${i}`,
+    });
+  }
+  writer.flush();
+  refreshRowCount(db, many.id);
+  try {
+    const preview = await getJson('/api/events?tenant=csv-export-test&label=many');
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.events.length, 50);
+    const filtered = await fetch(`${base}/api/events-csv?tenant=csv-export-test&label=many&src=10.8.0.1`);
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.headers.get('content-type'), 'text/csv; charset=utf-8');
+    assert.equal(filtered.headers.get('content-disposition'), 'attachment; filename="venatic-events-many.csv"');
+    const buf = new Uint8Array(await filtered.arrayBuffer());
+    assert.deepEqual([...buf.slice(0, 3)], [0xEF, 0xBB, 0xBF]);
+    const lines = new TextDecoder().decode(buf.slice(3)).trimEnd().split('\r\n');
+    assert.equal(lines[0], 'time_utc,src_ip,src_port,dst_ip,dst_port,dst_host,proto,duration_ms,bytes_sent,bytes_recv,rcode,qtype,dns_answers,method,uri,status,user_agent,src_zone,dst_zone,raw_line');
+    assert.equal(lines.length, 51);
+    assert.ok(lines.slice(1).every((l) => l.includes(',10.8.0.1,')));
+    assert.ok(lines.some((l) => l.endsWith(",'=1+1"))); // formula neutralised in streamed export too
+    const all = await fetch(`${base}/api/events-csv?tenant=csv-export-test&label=many`);
+    const allLines = new TextDecoder().decode(new Uint8Array(await all.arrayBuffer()).slice(3)).trimEnd().split('\r\n');
+    assert.equal(allLines.length, 251); // header + all 250 rows beyond the 200-row display cap
+    const noTenant = await getJson('/api/events-csv');
+    assert.equal(noTenant.status, 400);
+    assert.match(noTenant.body.error, /tenant is required/);
+    const badPort = await getJson('/api/events-csv?tenant=csv-export-test&label=many&port=99999');
+    assert.equal(badPort.status, 400);
+    assert.match(badPort.body.error, /invalid port/);
+  } finally {
+    deleteDataset(db, many.id);
+  }
+});
+
 test('password auth guards the API when configured', async () => {
   const locked = await startServe({ db: dbPath, port: 0, open: false, password: 's3cret' });
   const lb = `http://127.0.0.1:${locked.port}`;
-  const shell = await fetch(lb + '/');
+  const shell = await fetch(`${lb}/`);
   assert.equal(shell.status, 200); // the app shell loads, then the UI prompts
-  const noTok = await fetch(lb + '/api/tenants');
+  const noTok = await fetch(`${lb}/api/tenants`);
   assert.equal(noTok.status, 401);
-  const noTokEvents = await fetch(lb + '/api/events');
+  const noTokEvents = await fetch(`${lb}/api/events`);
   assert.equal(noTokEvents.status, 401); // the drill-down route sits behind the same gate
-  const bad = await fetch(lb + '/api/tenants', { headers: { 'x-venatic-token': 'wrong' } });
+  const bad = await fetch(`${lb}/api/tenants`, { headers: { 'x-venatic-token': 'wrong' } });
   assert.equal(bad.status, 401);
-  const ok = await fetch(lb + '/api/tenants', { headers: { 'x-venatic-token': 's3cret' } });
+  const ok = await fetch(`${lb}/api/tenants`, { headers: { 'x-venatic-token': 's3cret' } });
   assert.equal(ok.status, 200);
   locked.close();
 });
@@ -372,8 +733,8 @@ test('VENATIC_PASSWORD env enables the same guard', async () => {
   try {
     const srv = await startServe({ db: dbPath, port: 0, open: false });
     const b = `http://127.0.0.1:${srv.port}`;
-    assert.equal((await fetch(b + '/api/tenants')).status, 401);
-    assert.equal((await fetch(b + '/api/tenants', { headers: { 'x-venatic-token': 'envpass' } })).status, 200);
+    assert.equal((await fetch(`${b}/api/tenants`)).status, 401);
+    assert.equal((await fetch(`${b}/api/tenants`, { headers: { 'x-venatic-token': 'envpass' } })).status, 200);
     srv.close();
   } finally {
     delete process.env.VENATIC_PASSWORD;
@@ -479,6 +840,36 @@ test('coverage endpoints: assets list, xlsx import, coverage hunts', async () =>
   assert.match(bad.body.error, /unknown hunt/);
 });
 
+test('GET /api/hunt inventory works for an asset-only tenant with no events dataset', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'th-web-inv-'));
+  const p = join(d, 'inv.db');
+  const seed = openDb(p);
+  const za = createDataset(seed, 'inv-only', 'inventory', 'zeek-assets');
+  seed.prepare('INSERT INTO zeek_hosts (dataset_id, ip, hostnames, macs) VALUES (?, ?, ?, ?)').run(
+    za.id, '10.7.0.5', JSON.stringify(['srv01']), JSON.stringify(['AA:BB:CC:DD:EE:FF']),
+  );
+  seed.prepare('INSERT INTO zeek_hosts (dataset_id, ip, hostnames, macs) VALUES (?, ?, ?, ?)').run(
+    za.id, '10.9.9.9', JSON.stringify(['rogue']), JSON.stringify(['AA:BB:CC:DD:EE:00']),
+  );
+  seed.prepare('INSERT INTO zeek_services (dataset_id, ip, port, proto, service) VALUES (?, ?, ?, ?, ?)').run(za.id, '10.7.0.5', 443, 'tcp', 'ssl');
+  seed.prepare('INSERT INTO assets (tenant, kind, name, cidr, ip, ip_start, ip_end, site, role, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+    'inv-only', 'host', 'srv01', null, '10.7.0.5', null, null, null, 'server', null,
+  );
+  seed.close();
+  const srv = await startServe({ db: p, port: 0, open: false });
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.port}/api/hunt?tenant=inv-only&hunt=inventory`);
+    assert.equal(res.status, 200);
+    const body: any = await res.json();
+    assert.equal(body.dataset.label, 'inventory');
+    assert.equal(body.summary.observedIps, 2);
+    assert.deepEqual(body.findings.map((f: any) => `${f.kind}:${f.subject}`).sort(), ['undeclared-ip:10.9.9.9']);
+  } finally {
+    srv.close();
+    rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
+
 test('GET /api/hunt drift: learned baseline findings + honest single-dataset note', async () => {
   const prof = await getJson('/api/hunt?tenant=prof-test&hunt=drift');
   assert.equal(prof.status, 200);
@@ -528,6 +919,119 @@ test('GET /api/hunt iso-forest: honest empty below the population gate', async (
   assert.equal(r.status, 200);
   assert.equal(r.body.dataset.label, 'zeek-test');
   assert.deepEqual(r.body.findings, []);
+});
+
+test('intel API: manage indicators and cross-check dns + events datasets', async () => {
+  const html = await (await fetch(`${base}/`)).text();
+  assert.ok(html.includes('id="tab-intel"'), 'dashboard exposes the intel tab');
+
+  const dnsDs = createDataset(db, 'intel-ui', 'dns-intel');
+  const hw = new HostWriter(db, dnsDs.id);
+  hw.add('login.evil-ui.test', 7);
+  hw.add('safe.test', 10);
+  hw.flush();
+  refreshRowCount(db, dnsDs.id);
+
+  assert.equal((await getJson('/api/intel?tenant=intel-ui')).body.length, 0);
+  assert.equal((await getJson('/api/intel')).status, 400);
+  assert.equal((await postJson('/api/intel', { tenant: 'intel-ui', value: '' })).status, 400);
+  const badKind = await postJson('/api/intel', { tenant: 'intel-ui', value: 'evil-ui.test', kind: 'url' });
+  assert.equal(badKind.status, 400);
+  assert.match(badKind.body.error, /invalid kind/);
+
+  const add = await postJson('/api/intel', { tenant: 'intel-ui', value: '*.Evil-UI.test', note: 'fixture feed' });
+  assert.equal(add.status, 200);
+  assert.equal(add.body.indicator.kind, 'domain');
+  assert.equal(add.body.indicator.value, 'evil-ui.test');
+  const ipAdd = await postJson('/api/intel', { tenant: 'intel-ui', value: '198.51.100.7' });
+  assert.equal(ipAdd.body.indicator.kind, 'ip');
+  const dup = await postJson('/api/intel', { tenant: 'intel-ui', value: 'evil-ui.test' });
+  assert.equal(dup.status, 400);
+  assert.match(dup.body.error, /already exists/);
+  assert.equal((await getJson('/api/intel?tenant=intel-ui')).body.length, 2);
+
+  const dnsHunt = await getJson('/api/hunt?tenant=intel-ui&hunt=intel&label=dns-intel');
+  assert.equal(dnsHunt.status, 200);
+  assert.equal(dnsHunt.body.indicatorCount, 2);
+  assert.equal(dnsHunt.body.findings.length, 1);
+  assert.equal(dnsHunt.body.findings[0].matched, 'login.evil-ui.test');
+  assert.equal(dnsHunt.body.findings[0].count, 7);
+
+  const evDs = createDataset(db, 'intel-ui', 'ev-intel', 'events');
+  const ew = new EventWriter(db, evDs.id);
+  ew.add({ ts: 1000, src_ip: '10.9.0.5', dst_ip: '198.51.100.7', dst_port: 443 });
+  ew.add({ ts: 2000, src_ip: '10.9.0.5', dst_ip: '198.51.100.7', dst_port: 443 });
+  ew.flush();
+  refreshRowCount(db, evDs.id);
+  const evHunt = await getJson('/api/hunt?tenant=intel-ui&hunt=intel&label=ev-intel');
+  assert.equal(evHunt.status, 200);
+  assert.equal(evHunt.body.findings.length, 1);
+  assert.equal(evHunt.body.findings[0].via, 'dst_ip');
+  assert.equal(evHunt.body.findings[0].count, 2);
+  assert.deepEqual(evHunt.body.findings[0].clients, ['10.9.0.5']);
+  const missing = await getJson('/api/hunt?tenant=intel-ui&hunt=intel&label=missing');
+  assert.equal(missing.status, 400);
+  const ens = await getJson('/api/hunt?tenant=intel-ui&hunt=ensemble&label=ev-intel');
+  assert.equal(ens.status, 200);
+  const intelRow = ens.body.findings.rows.find((r: any) => r.hunt === 'intel');
+  assert.ok(intelRow, 'ensemble includes intel hits');
+  assert.equal(intelRow.score, 100);
+  assert.match(intelRow.detail, /known-bad ip 198\.51\.100\.7/);
+  const supp = await postJson('/api/suppressions', { tenant: 'intel-ui', hunt: 'intel', pattern: '198.51.100.7' });
+  assert.equal(supp.status, 200);
+  const suppressedHunt = await getJson('/api/hunt?tenant=intel-ui&hunt=intel&label=ev-intel');
+  assert.deepEqual(suppressedHunt.body.findings, []);
+  assert.equal(suppressedHunt.body.suppressed, 1);
+
+  const wrongDelete = await postJson('/api/intel/delete', { tenant: 'other', id: ipAdd.body.indicator.id });
+  assert.equal(wrongDelete.status, 400);
+  const del = await postJson('/api/intel/delete', { tenant: 'intel-ui', id: ipAdd.body.indicator.id });
+  assert.equal(del.status, 200);
+  assert.equal((await getJson('/api/intel?tenant=intel-ui')).body.length, 1);
+});
+
+// ---------- hunting book (/api/book) ----------
+
+test('book API stores tenant notes and saved views with validation and deletes', async () => {
+  assert.equal((await getJson('/api/book')).status, 400);
+  assert.deepEqual((await getJson('/api/book?tenant=book-ui')).body, { notes: [], queries: [] });
+
+  const badNote = await postJson('/api/book/notes', { tenant: 'book-ui', hunt: 'beaconing', subject: '10.0.0.5', note: '   ' });
+  assert.equal(badNote.status, 400);
+  assert.match(badNote.body.error, /note is required/);
+  const first = await postJson('/api/book/notes', { tenant: 'book-ui', hunt: 'beaconing', subject: '10.0.0.5', detail: 'beacon reason', note: 'first note' });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.note.note, 'first note');
+  assert.equal(first.body.note.hunt, 'beaconing');
+  const second = await postJson('/api/book/notes', { tenant: 'book-ui', hunt: 'beaconing', subject: '10.0.0.5', detail: 'updated reason', note: 'updated note' });
+  assert.equal(second.body.note.id, first.body.note.id);
+  assert.equal(second.body.note.note, 'updated note');
+  const other = await postJson('/api/book/notes', { tenant: 'book-ui', hunt: 'scan', subject: '10.0.0.9', note: 'scan note' });
+  assert.equal(other.status, 200);
+  assert.equal((await getJson('/api/book?tenant=book-ui')).body.notes.length, 2);
+  assert.deepEqual((await getJson('/api/book?tenant=other-book')).body.notes, []);
+
+  const badQuery = await postJson('/api/book/queries', { tenant: 'book-ui', name: 'bad', sev: 'urgent' });
+  assert.equal(badQuery.status, 400);
+  assert.match(badQuery.body.error, /invalid severity/);
+  const query = await postJson('/api/book/queries', { tenant: 'book-ui', name: 'High beacons', sev: 'high', detector: 'beaconing', sort: 'score', search: '203.0.113', grouped: false });
+  assert.equal(query.status, 200);
+  assert.equal(query.body.query.grouped, false);
+  const updated = await postJson('/api/book/queries', { tenant: 'book-ui', name: 'high beacons', sev: 'medium', detector: 'all', sort: 'subject', search: '', grouped: true });
+  assert.equal(updated.body.query.id, query.body.query.id);
+  assert.equal(updated.body.query.sev, 'medium');
+  assert.equal((await getJson('/api/book?tenant=book-ui')).body.queries.length, 1);
+
+  const wrongNoteDel = await postJson('/api/book/notes/delete', { tenant: 'other-book', hunt: 'beaconing', subject: '10.0.0.5' });
+  assert.equal(wrongNoteDel.status, 400);
+  const noteDel = await postJson('/api/book/notes/delete', { tenant: 'book-ui', hunt: 'beaconing', subject: '10.0.0.5' });
+  assert.equal(noteDel.status, 200);
+  assert.equal((await getJson('/api/book?tenant=book-ui')).body.notes.length, 1);
+  const wrongQueryDel = await postJson('/api/book/queries/delete', { tenant: 'other-book', id: query.body.query.id });
+  assert.equal(wrongQueryDel.status, 400);
+  const queryDel = await postJson('/api/book/queries/delete', { tenant: 'book-ui', id: query.body.query.id });
+  assert.equal(queryDel.status, 200);
+  assert.deepEqual((await getJson('/api/book?tenant=book-ui')).body.queries, []);
 });
 
 // ---------- staged uploads (/api/stage + import cleanup) ----------
@@ -818,6 +1322,24 @@ test('POST /api/brief caps the prompt at 100 rows with a note', async () => {
       llm.server.close();
     }
   });
+});
+
+test('ml-lines training and hunt routes work over HTTP', async () => {
+  const ds = createDataset(db, 'lines-gui', 'lines-events', 'events');
+  const ins = db.prepare('INSERT INTO events (dataset_id, raw_line) VALUES (?, ?)');
+  for (let i = 0; i < 20; i++) ins.run(ds.id, 'type="traffic" action="accept" srcip=10.0.0.1 dstip=198.51.100.1 policyid=1 msg="session started ok"');
+  ins.run(ds.id, 'type="traffic" action="deny" srcip=172.20.21.40 dstip=198.51.100.9 policyid=0 msg="unknown operand kernel rejection audit failure"');
+  const bad = await postJson('/api/ml-lines-train', { label: 'lines-events' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /tenant is required/);
+  const trained = await postJson('/api/ml-lines-train', { tenant: 'lines-gui', label: 'lines-events', epochs: 2 });
+  assert.equal(trained.status, 200, trained.body.error);
+  assert.equal(trained.body.lines, 21);
+  assert.ok(trained.body.vocab > 2);
+  const hunt = await getJson('/api/hunt?tenant=lines-gui&hunt=ml-lines&limit=3');
+  assert.equal(hunt.status, 200, hunt.body.error);
+  assert.equal(hunt.body.findings.length, 3);
+  assert.ok(hunt.body.findings.every((f: any) => typeof f.score === 'number' && f.line.length > 0));
 });
 
 test('server closes cleanly', () => {

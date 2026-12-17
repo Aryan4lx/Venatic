@@ -31,6 +31,7 @@ export interface EventRow {
   user_agent?: string | null; // http
   src_zone?: string | null; // firewall interface name - log-carried, never invented
   dst_zone?: string | null;
+  raw_line?: string | null; // original SIEM log line when imported from a wrapper CSV
 }
 
 export interface HostCounts {
@@ -49,6 +50,13 @@ export interface DiffCounts {
   removed: number;
   changed: number;
   unchanged: number;
+}
+
+export type DiffKind = 'dns' | 'events';
+
+export function diffKindOf(ds: Dataset): DiffKind {
+  if (ds.kind === 'dns' || ds.kind === 'events') return ds.kind;
+  throw new Error(`dataset '${ds.label}' is kind=${ds.kind} - only dns baselines and events datasets can be diffed`);
 }
 
 export function openDb(path: string): DatabaseSync {
@@ -118,11 +126,43 @@ export function openDb(path: string): DatabaseSync {
       status INTEGER,
       user_agent TEXT,
       src_zone TEXT,
-      dst_zone TEXT
+      dst_zone TEXT,
+      raw_line TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_events_pair ON events(dataset_id, src_ip, dst_ip);
     CREATE INDEX IF NOT EXISTS idx_events_host ON events(dataset_id, dst_host);
     CREATE INDEX IF NOT EXISTS idx_events_ts ON events(dataset_id, ts);
+    CREATE TABLE IF NOT EXISTS prefix_samples (
+      id INTEGER PRIMARY KEY,
+      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+      ts INTEGER,
+      src_ip TEXT,
+      src_port INTEGER,
+      dst_ip TEXT,
+      dst_port INTEGER,
+      proto TEXT,
+      prefix TEXT NOT NULL,
+      label TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_prefix_samples_dataset ON prefix_samples(dataset_id);
+    CREATE TABLE IF NOT EXISTS zeek_hosts (
+      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+      ip TEXT NOT NULL, hostnames TEXT NOT NULL, macs TEXT NOT NULL,
+      PRIMARY KEY (dataset_id, ip)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS zeek_services (
+      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+      ip TEXT NOT NULL, port INTEGER NOT NULL, proto TEXT NOT NULL, service TEXT NOT NULL,
+      PRIMARY KEY (dataset_id, ip, port, proto, service)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS zeek_software (
+      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+      ip TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, software_type TEXT NOT NULL,
+      PRIMARY KEY (dataset_id, ip, name, version, software_type)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_zeek_hosts_ip ON zeek_hosts(ip);
+    CREATE INDEX IF NOT EXISTS idx_zeek_services_ip ON zeek_services(ip);
+    CREATE INDEX IF NOT EXISTS idx_zeek_software_ip ON zeek_software(ip);
   `);
   // migration for pre-Phase2 databases: datasets.kind
   const cols = db.prepare('PRAGMA table_info(datasets)').all() as Row[];
@@ -134,6 +174,7 @@ export function openDb(path: string): DatabaseSync {
   if (!ecols.some((col) => col.name === 'src_zone')) db.exec('ALTER TABLE events ADD COLUMN src_zone TEXT');
   if (!ecols.some((col) => col.name === 'dst_zone')) db.exec('ALTER TABLE events ADD COLUMN dst_zone TEXT');
   if (!ecols.some((col) => col.name === 'dns_answers')) db.exec('ALTER TABLE events ADD COLUMN dns_answers TEXT');
+  if (!ecols.some((col) => col.name === 'raw_line')) db.exec('ALTER TABLE events ADD COLUMN raw_line TEXT');
   return db;
 }
 
@@ -180,6 +221,7 @@ export function deleteDataset(db: DatabaseSync, id: number): void {
   const gone = db.prepare('SELECT tenant, kind FROM datasets WHERE id = ?').get(id) as { tenant: string; kind: string } | undefined;
   db.prepare('DELETE FROM hosts WHERE dataset_id = ?').run(id);
   db.prepare('DELETE FROM events WHERE dataset_id = ?').run(id);
+  db.prepare('DELETE FROM prefix_samples WHERE dataset_id = ?').run(id);
   db.prepare('DELETE FROM datasets WHERE id = ?').run(id);
   if (gone && gone.kind === 'events') {
     // dropped events data invalidates learned stats: rebuild from remaining datasets,
@@ -268,8 +310,8 @@ export class EventWriter {
 
   constructor(private db: DatabaseSync, private datasetId: number) {
     this.stmt = db.prepare(
-      `INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dns_answers, method, uri, status, user_agent, src_zone, dst_zone)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dns_answers, method, uri, status, user_agent, src_zone, dst_zone, raw_line)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -290,7 +332,7 @@ export class EventWriter {
           this.datasetId, r.ts ?? null, r.src_ip ?? null, r.src_port ?? null, r.dst_ip ?? null, r.dst_port ?? null,
           r.dst_host ?? null, r.proto ?? null, r.duration_ms ?? null, r.bytes_sent ?? null, r.bytes_recv ?? null,
           r.rcode ?? null, r.qtype ?? null, r.dns_answers ? JSON.stringify(r.dns_answers) : null, r.method ?? null, r.uri ?? null, r.status ?? null, r.user_agent ?? null,
-          r.src_zone ?? null, r.dst_zone ?? null,
+          r.src_zone ?? null, r.dst_zone ?? null, r.raw_line ?? null,
         );
       }
       this.db.exec('COMMIT');
@@ -307,6 +349,12 @@ export class EventWriter {
 
 const NOT_IN_OTHER = 'SELECT hostname, count FROM hosts a WHERE a.dataset_id = ? AND NOT EXISTS (SELECT 1 FROM hosts b WHERE b.dataset_id = ? AND b.hostname = a.hostname)';
 
+// destination = hostname when the event carries one, else the destination IP
+const EVENT_DEST = "COALESCE(NULLIF(TRIM(dst_host), ''), NULLIF(TRIM(dst_ip), ''))";
+const EVENT_DIFF_CTES =
+  `WITH base AS (SELECT ${EVENT_DEST} AS dest, COUNT(*) AS count FROM events WHERE dataset_id = ? AND ${EVENT_DEST} IS NOT NULL GROUP BY ${EVENT_DEST}), ` +
+  `inc AS (SELECT ${EVENT_DEST} AS dest, COUNT(*) AS count FROM events WHERE dataset_id = ? AND ${EVENT_DEST} IS NOT NULL GROUP BY ${EVENT_DEST}) `;
+
 const COUNT_QUERIES = {
   added: 'SELECT COUNT(*) AS n FROM hosts a WHERE a.dataset_id = ? AND NOT EXISTS (SELECT 1 FROM hosts b WHERE b.dataset_id = ? AND b.hostname = a.hostname)',
   changed:
@@ -314,7 +362,24 @@ const COUNT_QUERIES = {
     'WHERE a.dataset_id = ? AND a.count IS NOT NULL AND b.count IS NOT NULL AND a.count <> b.count',
 } as const;
 
-export function diffCounts(db: DatabaseSync, baselineId: number, incomingId: number): DiffCounts {
+export function diffCounts(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns'): DiffCounts {
+  if (kind === 'events') {
+    const row = db
+      .prepare(
+        EVENT_DIFF_CTES +
+          'SELECT ' +
+          '(SELECT COUNT(*) FROM inc i WHERE NOT EXISTS (SELECT 1 FROM base b WHERE b.dest = i.dest)) AS added, ' +
+          '(SELECT COUNT(*) FROM base b WHERE NOT EXISTS (SELECT 1 FROM inc i WHERE i.dest = b.dest)) AS removed, ' +
+          '(SELECT COUNT(*) FROM inc i JOIN base b ON b.dest = i.dest WHERE b.count <> i.count) AS changed, ' +
+          '(SELECT COUNT(*) FROM inc) AS incomingTotal',
+      )
+      .get(baselineId, incomingId) as Row | undefined;
+    const added = num(row, 'added');
+    const removed = num(row, 'removed');
+    const changed = num(row, 'changed');
+    const incomingTotal = num(row, 'incomingTotal');
+    return { added, removed, changed, unchanged: incomingTotal - added - changed };
+  }
   const added = num(db.prepare(COUNT_QUERIES.added).get(incomingId, baselineId) as Row | undefined, 'n');
   const removed = num(db.prepare(COUNT_QUERIES.added).get(baselineId, incomingId) as Row | undefined, 'n');
   const changed = num(db.prepare(COUNT_QUERIES.changed).get(baselineId, incomingId) as Row | undefined, 'n');
@@ -323,17 +388,32 @@ export function diffCounts(db: DatabaseSync, baselineId: number, incomingId: num
 }
 
 /** Hostnames in the incoming set but not in the baseline. */
-export function iterAdded(db: DatabaseSync, baselineId: number, incomingId: number): IterableIterator<HostCounts> {
+export function iterAdded(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns'): IterableIterator<HostCounts> {
+  if (kind === 'events') {
+    return db
+      .prepare(`${EVENT_DIFF_CTES}SELECT i.dest AS hostname, i.count AS count FROM inc i WHERE NOT EXISTS (SELECT 1 FROM base b WHERE b.dest = i.dest)`)
+      .iterate(baselineId, incomingId) as IterableIterator<HostCounts>;
+  }
   return db.prepare(NOT_IN_OTHER).iterate(incomingId, baselineId) as IterableIterator<HostCounts>;
 }
 
 /** Hostnames in the baseline but not in the incoming set. */
-export function iterRemoved(db: DatabaseSync, baselineId: number, incomingId: number): IterableIterator<HostCounts> {
+export function iterRemoved(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns'): IterableIterator<HostCounts> {
+  if (kind === 'events') {
+    return db
+      .prepare(`${EVENT_DIFF_CTES}SELECT b.dest AS hostname, b.count AS count FROM base b WHERE NOT EXISTS (SELECT 1 FROM inc i WHERE i.dest = b.dest)`)
+      .iterate(baselineId, incomingId) as IterableIterator<HostCounts>;
+  }
   return db.prepare(NOT_IN_OTHER).iterate(baselineId, incomingId) as IterableIterator<HostCounts>;
 }
 
 /** Hostnames present in both sets whose counts differ. */
-export function iterChanged(db: DatabaseSync, baselineId: number, incomingId: number): IterableIterator<CountChange> {
+export function iterChanged(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns'): IterableIterator<CountChange> {
+  if (kind === 'events') {
+    return db
+      .prepare(`${EVENT_DIFF_CTES}SELECT i.dest AS hostname, b.count AS oldCount, i.count AS newCount FROM inc i JOIN base b ON b.dest = i.dest WHERE b.count <> i.count`)
+      .iterate(baselineId, incomingId) as IterableIterator<CountChange>;
+  }
   return db
     .prepare(
       'SELECT a.hostname AS hostname, b.count AS oldCount, a.count AS newCount ' +

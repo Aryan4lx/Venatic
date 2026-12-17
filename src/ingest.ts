@@ -8,7 +8,8 @@ import {
   EventWriter, HostWriter, type Dataset,
 } from './store.js';
 import { readHosts, type CsvParseOptions } from './csv.js';
-import { readZeek } from './zeek.js';
+import { readZeek, type ZeekAsset } from './zeek.js';
+import { upsertZeekAssets } from './zeekassets.js';
 import { readSiem } from './siem.js';
 
 export interface IngestOpts {
@@ -38,7 +39,7 @@ async function ingestEvents(
   db: DatabaseSync,
   o: IngestOpts,
   defaultLabel: string,
-  read: (writer: EventWriter) => Promise<string>,
+  read: (writer: EventWriter, datasetId: number) => Promise<string>,
 ): Promise<IngestResult> {
   const { tenant } = o;
   let dataset: Dataset | undefined;
@@ -50,7 +51,7 @@ async function ingestEvents(
     }
     dataset = createDataset(db, tenant, `__import_tmp_${process.pid}_${Date.now()}`, 'events');
     const writer = new EventWriter(db, dataset.id);
-    const summary = await read(writer);
+    const summary = await read(writer, dataset.id);
     writer.flush(); // otherwise the final buffered batch never reaches the table
     const total = db.prepare('SELECT COUNT(*) AS n FROM events WHERE dataset_id = ?').get(dataset.id) as { n: number | bigint };
     dataset.row_count = Number(total.n);
@@ -80,25 +81,85 @@ async function ingestEvents(
   }
 }
 
+const ZEEK_EVENT_KINDS = ['conn', 'dns', 'http'];
+const ZEEK_ASSET_KINDS = ['known_hosts', 'known_services', 'software'];
+
+function ingestZeekAssetOnly(db: DatabaseSync, o: IngestOpts, label: string, assets: ZeekAsset[]): IngestResult {
+  let dataset: Dataset | undefined;
+  try {
+    const existing = getDataset(db, o.tenant, label);
+    if (existing && !o.replace) {
+      throw new Error(`dataset '${label}' already exists for tenant '${o.tenant}' (imported ${existing.imported_at}). Use --replace to overwrite.`);
+    }
+    dataset = createDataset(db, o.tenant, `__import_tmp_${process.pid}_${Date.now()}`, 'zeek-assets');
+    const counts = upsertZeekAssets(db, dataset.id, assets);
+    if (counts.total === 0) throw new Error(`no usable events or Zeek asset rows found in ${o.target}`);
+    dataset.row_count = counts.total;
+    db.prepare('UPDATE datasets SET row_count = ? WHERE id = ?').run(dataset.row_count, dataset.id);
+    db.exec('BEGIN');
+    try {
+      if (existing) deleteDataset(db, existing.id);
+      db.prepare('UPDATE datasets SET label = ? WHERE id = ?').run(label, dataset.id);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    dataset.label = label;
+    return {
+      label,
+      rows: counts.total,
+      summary: [
+        `imported ${counts.total} Zeek asset rows from ${o.target}`,
+        `tenant '${o.tenant}', dataset '${label}' | hosts: ${counts.hosts}, services: ${counts.services}, software: ${counts.software}`,
+      ],
+    };
+  } catch (err) {
+    if (dataset) deleteDataset(db, dataset.id);
+    throw err;
+  }
+}
+
 export async function ingestZeekDataset(db: DatabaseSync, o: IngestOpts): Promise<IngestResult> {
   const defaultLabel = basename(o.target).replace(/\.(log|csv)(\.gz)?$/i, '');
-  return ingestEvents(db, o, defaultLabel, async (writer) => {
-    const results = await readZeek(o.target, (e) => writer.add(e));
-    if (results.length === 0) throw new Error(`no Zeek log files (*.log, *.log.gz) found in ${o.target}`);
-    const byKind = new Map<string, number>();
-    for (const r of results) byKind.set(r.kind, (byKind.get(r.kind) ?? 0) + r.rows);
-    const parts = [...byKind.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join(', ');
-    const unsupported = [...new Set(results.filter((r) => !['conn', 'dns', 'http'].includes(r.kind)).map((r) => r.kind))];
-    return `events by log type - ${parts || 'none'}${unsupported.length ? `; skipped unsupported: ${unsupported.join(', ')}` : ''}`;
-  });
+  const assets: ZeekAsset[] = [];
+  let assetCounts: { hosts: number; services: number; software: number } | null = null;
+  try {
+    const res = await ingestEvents(db, o, defaultLabel, async (writer, datasetId) => {
+      const results = await readZeek(o.target, (e) => writer.add(e), (a) => assets.push(a));
+      if (results.length === 0) throw new Error(`no Zeek log files (*.log, *.log.gz) found in ${o.target}`);
+      const byKind = new Map<string, number>();
+      for (const r of results) byKind.set(r.kind, (byKind.get(r.kind) ?? 0) + r.rows);
+      const parts = [...byKind.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join(', ');
+      const supported = [...ZEEK_EVENT_KINDS, ...ZEEK_ASSET_KINDS];
+      const unsupported = [...new Set(results.filter((r) => !supported.includes(r.kind)).map((r) => r.kind))];
+      if (assets.length) {
+        const c = upsertZeekAssets(db, datasetId, assets);
+        assetCounts = { hosts: c.hosts, services: c.services, software: c.software };
+      }
+      return `events by log type - ${parts || 'none'}${unsupported.length ? `; skipped unsupported: ${unsupported.join(', ')}` : ''}`;
+    });
+    if (assetCounts) {
+      const a = assetCounts as { hosts: number; services: number; software: number };
+      res.summary.push(`Zeek assets observed: ${a.hosts} host(s), ${a.services} service(s), ${a.software} software item(s)`);
+    }
+    return res;
+  } catch (err) {
+    if (assets.length > 0 && err instanceof Error && err.message.startsWith('no usable events found')) {
+      return ingestZeekAssetOnly(db, o, o.label ?? defaultLabel, assets);
+    }
+    throw err;
+  }
 }
 
 export async function ingestSiemDataset(db: DatabaseSync, o: IngestOpts): Promise<IngestResult> {
   const defaultLabel = basename(o.target).replace(/\.csv$/i, '');
   return ingestEvents(db, o, defaultLabel, async (writer) => {
     const res = await readSiem(o.target, (e) => writer.add(e));
-    const skipped = res.skipped > 0 ? `; skipped ${res.skipped} rows (empty or unsupported raw log types)` : '';
-    return `fortinet: ${res.fortinet}, iis: ${res.iis}${skipped}`;
+    const parts = [`fortinet: ${res.fortinet}`, `iis: ${res.iis}`];
+    if (res.unparsed > 0) parts.push(`unparsed retained: ${res.unparsed}`);
+    if (res.skipped > 0) parts.push(`skipped ${res.skipped} empty rows`);
+    return parts.join(', ');
   });
 }
 

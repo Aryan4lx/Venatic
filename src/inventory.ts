@@ -175,6 +175,9 @@ const OBSERVED_IPS_SQL = `SELECT DISTINCT src_ip AS ip FROM events WHERE src_ip 
   SELECT DISTINCT dst_ip AS ip FROM events WHERE dst_ip IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
 const OBSERVED_NAMES_SQL = `SELECT DISTINCT lower(dst_host) AS name FROM events WHERE dst_host IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
 const SERVER_SEEN_SQL = `SELECT DISTINCT dst_ip AS ip, dst_port AS port FROM events WHERE dst_ip IS NOT NULL AND dst_port IS NOT NULL AND ${TENANT_SCOPE_SQL}`;
+const ZEEK_HOSTS_SQL = `SELECT h.ip AS ip, h.hostnames AS hostnames FROM zeek_hosts h JOIN datasets d ON d.id = h.dataset_id WHERE d.tenant = ?`;
+const ZEEK_SERVICES_SQL = `SELECT DISTINCT s.ip AS ip, s.port AS port FROM zeek_services s JOIN datasets d ON d.id = s.dataset_id WHERE d.tenant = ?`;
+const ZEEK_SOFTWARE_IPS_SQL = `SELECT DISTINCT w.ip AS ip FROM zeek_software w JOIN datasets d ON d.id = w.dataset_id WHERE d.tenant = ?`;
 
 const SERVER_ROLE_RE = /serv|db|sql|app|web|file|dc|domain|nas|printer/i;
 
@@ -206,6 +209,54 @@ function inRanges(merged: DisjointRange[], ip: number): boolean {
 
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
+function parseHostnameList(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String).map((v) => v.trim()).filter((v) => v !== '') : [];
+  } catch {
+    return [];
+  }
+}
+
+interface ObservedInventory {
+  ips: string[];
+  names: Set<string>;
+  servingIps: Set<string>;
+  hasEvents: boolean;
+  hasZeek: boolean;
+}
+
+function observeInventory(db: DatabaseSync, tenant: string): ObservedInventory {
+  const zeekHosts = db.prepare(ZEEK_HOSTS_SQL).all(tenant) as { ip: string; hostnames: string }[];
+  const zeekServices = db.prepare(ZEEK_SERVICES_SQL).all(tenant) as { ip: string; port: number }[];
+  const zeekSoftwareIps = db.prepare(ZEEK_SOFTWARE_IPS_SQL).all(tenant) as { ip: string }[];
+  const eventIps = db.prepare(OBSERVED_IPS_SQL).all(tenant, tenant) as { ip: string }[];
+  const ips = [
+    ...eventIps.map((r) => r.ip),
+    ...zeekHosts.map((r) => r.ip),
+    ...zeekServices.map((r) => r.ip),
+    ...zeekSoftwareIps.map((r) => r.ip),
+  ];
+  const names = new Set((db.prepare(OBSERVED_NAMES_SQL).all(tenant) as { name: string }[]).map((r) => r.name));
+  for (const h of zeekHosts) {
+    for (const name of parseHostnameList(h.hostnames)) names.add(name.toLowerCase());
+  }
+  const servingIps = new Set<string>();
+  for (const r of db.prepare(SERVER_SEEN_SQL).all(tenant) as { ip: string | null; port: number | null }[]) {
+    if (r.ip !== null && r.port !== null && SERVICE_PORTS.has(Number(r.port))) servingIps.add(r.ip);
+  }
+  for (const r of zeekServices) {
+    if (SERVICE_PORTS.has(Number(r.port))) servingIps.add(r.ip);
+  }
+  return {
+    ips,
+    names,
+    servingIps,
+    hasEvents: db.prepare(`SELECT 1 FROM datasets WHERE tenant = ? AND kind = 'events' LIMIT 1`).get(tenant) !== undefined,
+    hasZeek: zeekHosts.length > 0 || zeekServices.length > 0 || zeekSoftwareIps.length > 0,
+  };
+}
+
 export function tenantInventory(db: DatabaseSync, tenant: string): InventoryReport {
   const assets = db.prepare('SELECT kind, name, cidr, ip, ip_start, ip_end, role FROM assets WHERE tenant = ?').all(tenant) as {
     kind: string; name: string | null; cidr: string | null; ip: string | null;
@@ -215,17 +266,11 @@ export function tenantInventory(db: DatabaseSync, tenant: string): InventoryRepo
   const ranges = assets.filter((a) => a.kind === 'range' && a.ip_start !== null && a.ip_end !== null);
   const merged = mergeRanges(ranges.map((a) => ({ start: a.ip_start!, end: a.ip_end! })));
 
-  const observed = db.prepare(OBSERVED_IPS_SQL).all(tenant, tenant).map((r) => (r as { ip: string }).ip);
-  const observedV4 = new Set(observed.filter((ip) => IPV4_RE.test(ip) && isPrivateV4(ip)));
-  const observedAll = new Set(observed);
-  const observedNames = new Set(
-    (db.prepare(OBSERVED_NAMES_SQL).all(tenant) as { name: string }[]).map((r) => r.name)
-  );
-  const serverSeen = new Set(
-    (db.prepare(SERVER_SEEN_SQL).all(tenant) as { ip: string | null; port: number | null }[])
-      .filter((r) => r.ip !== null && r.port !== null && SERVICE_PORTS.has(Number(r.port)))
-      .map((r) => r.ip as string),
-  );
+  const obs = observeInventory(db, tenant);
+  const observedV4 = new Set(obs.ips.filter((ip) => IPV4_RE.test(ip) && isPrivateV4(ip)));
+  const observedAll = new Set(obs.ips);
+  const observedNames = obs.names;
+  const serverSeen = obs.servingIps;
 
   const summary = {
     hosts: hosts.length,
@@ -235,9 +280,9 @@ export function tenantInventory(db: DatabaseSync, tenant: string): InventoryRepo
     undeclared: 0,
   };
 
-  if (!db.prepare(`SELECT 1 FROM datasets WHERE tenant = ? AND kind = 'events' LIMIT 1`).get(tenant)) {
+  if (!obs.hasEvents && !obs.hasZeek) {
     return {
-      note: `tenant '${tenant}' has no events datasets - import traffic first, then reconciliation compares the declared inventory against what was observed`,
+      note: `tenant '${tenant}' has no events datasets or Zeek assets - import traffic or Zeek inventory first, then reconciliation compares the declared inventory against what was observed`,
       summary: { hosts: summary.hosts, ranges: summary.ranges, nameOnly: summary.nameOnly, observedIps: 0, undeclared: 0 },
       findings: [],
     };
@@ -253,7 +298,7 @@ export function tenantInventory(db: DatabaseSync, tenant: string): InventoryRepo
         kind: 'undeclared-ip',
         subject: ip,
         score: 80,
-        detail: 'internal host with observed traffic is not covered by the declared inventory - unknown asset or stale sheet',
+        detail: 'internal host observed in traffic or Zeek asset logs is not covered by the declared inventory - unknown asset or stale sheet',
       });
     }
   }
@@ -266,14 +311,14 @@ export function tenantInventory(db: DatabaseSync, tenant: string): InventoryRepo
         kind: 'server-never-serving',
         subject: a.ip,
         score: 35,
-        detail: `declared as '${a.role}' but no observed inbound service-port traffic reaches this IP - asset offline, moved, or NAT in front`,
+        detail: `declared as '${a.role}' but no observed inbound service-port traffic or Zeek known_services entry reaches this IP - asset offline, moved, or NAT in front`,
       });
     } else if (!seen) {
       findings.push({
         kind: 'declared-never-seen',
         subject: a.ip ?? a.name ?? '(unnamed)',
         score: 40,
-        detail: `declared asset never observed in traffic: ${a.name ?? '(no name)'}${a.ip !== null ? ` (${a.ip})` : ' (no IP declared)'}`,
+        detail: `declared asset never observed in traffic or Zeek asset logs: ${a.name ?? '(no name)'}${a.ip !== null ? ` (${a.ip})` : ' (no IP declared)'}`,
       });
     }
   }

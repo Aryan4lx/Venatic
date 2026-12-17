@@ -92,7 +92,7 @@ function modelPath(dbPath: string, tenant: string): string {
 }
 
 /** tf-backend-cpu prints a node.js banner via console.warn on first use; filter just that. */
-async function loadTf(): Promise<typeof import('@tensorflow/tfjs')> {
+export async function loadTf(): Promise<typeof import('@tensorflow/tfjs')> {
   const warn = console.warn.bind(console);
   console.warn = (...a: unknown[]) => {
     if (a.some((x) => typeof x === 'string' && x.includes('looks like you are running TensorFlow.js'))) return;
@@ -101,11 +101,11 @@ async function loadTf(): Promise<typeof import('@tensorflow/tfjs')> {
   return import('@tensorflow/tfjs');
 }
 
-function b64(buf: ArrayBuffer): string {
+export function b64(buf: ArrayBuffer): string {
   return Buffer.from(buf).toString('base64');
 }
 
-function unb64(s: string): ArrayBuffer {
+export function unb64(s: string): ArrayBuffer {
   const b = Buffer.from(s, 'base64');
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 }

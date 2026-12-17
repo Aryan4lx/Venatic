@@ -11,26 +11,32 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  openDb, listTenants, listDatasets, getDataset, latestDataset, diffCounts,
+  openDb, listTenants, listDatasets, getDataset, latestDataset, deleteDataset, diffCounts, diffKindOf,
   iterAdded, iterRemoved, iterChanged,
   type Dataset,
+  type DiffKind,
 } from '../store.js';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux, huntIsoForest } from '../hunts.js';
-import { huntPolicy, inferProxies } from '../policy.js';
-import { huntGaps } from '../gaps.js';
+import { inferProxies } from '../policy.js';
 import { isInternalIp, tenantProfile, type HostProfile } from '../profile.js';
-import { scoreHosts, trainAutoencoder } from '../nn.js';
-import { runEnsemble } from '../ensemble.js';
+import { trainAutoencoder } from '../nn.js';
+import { trainLineAutoencoder } from '../loglines.js';
 import { hostInventory, hostRoles, netEdges, zoneFlows, type Role } from '../netmap.js';
-import { tenantRanges } from '../ranges.js';
-import { tenantChokepoints } from '../chokepoints.js';
-import { tenantInventory, importInventory } from '../inventory.js';
-import { tenantDrift } from '../drift.js';
-import { tenantPeers } from '../peers.js';
-import { tenantEpochs } from '../epochs.js';
+import { importInventory } from '../inventory.js';
 import { readXlsx } from '../xlsx.js';
 import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset } from '../ingest.js';
 import { resolveDbPath } from '../config.js';
+import { listModels } from '../models.js';
+import { hostZeekAssets, listZeekAssets } from '../zeekassets.js';
+import { listSuppressions, addSuppression, removeSuppression } from '../suppressions.js';
+import { listThresholds, setThreshold, removeThreshold } from '../thresholds.js';
+import { listFeedback, setFeedback, removeFeedback } from '../feedback.js';
+import { listIntel, addIntel, removeIntel } from '../intel.js';
+import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
+import { huntPayload, resolveEventsDataset } from '../huntpayload.js';
+import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
+import { csvRow } from '../csvout.js';
+import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanProtoAnomalies } from '../prefixes.js';
+import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns } from '../schedules.js';
 
 export interface ServeOpts {
   db?: string;
@@ -40,6 +46,8 @@ export interface ServeOpts {
   password?: string;
   /** per-file cap for staged uploads (/api/stage), megabytes */
   stageCapMb?: number;
+  /** background schedule check interval in ms; 0 disables the timer */
+  schedulerMs?: number;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -176,7 +184,8 @@ async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true
       if (b.kind === 'zeek') return ingestZeekDataset(db, opts);
       if (b.kind === 'siem') return ingestSiemDataset(db, opts);
       if (b.kind === 'dns-csv') return ingestCsvDataset(db, opts);
-      throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv)`);
+      if (b.kind === 'prefixes') return ingestPrefixDataset(db, opts);
+      throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv, prefixes)`);
     } catch (err) {
       // a failed staged import has nowhere else to go - drop its staging copy too
       if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
@@ -196,6 +205,24 @@ async function handleMlTrain(db: DatabaseSync, dbOpt: string | undefined, b: Tra
   const epochs = b.epochs === undefined ? 60 : b.epochs;
   if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 500) throw new Error('epochs must be an integer between 1 and 500');
   return trainAutoencoder(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
+}
+
+interface LinesTrainBody { tenant?: string; label?: string; epochs?: number }
+async function handleMlLinesTrain(db: DatabaseSync, dbOpt: string | undefined, b: LinesTrainBody): Promise<unknown> {
+  if (!b.tenant) throw new Error('tenant is required');
+  const ds = resolveEventsDataset(db, b.tenant, b.label ?? null);
+  const epochs = b.epochs === undefined ? 20 : b.epochs;
+  if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 200) throw new Error('epochs must be an integer between 1 and 200');
+  return trainLineAutoencoder(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
+}
+
+interface ProtoTrainBody { tenant?: string; label?: string; epochs?: number }
+async function handleProtoTrain(db: DatabaseSync, dbOpt: string | undefined, b: ProtoTrainBody): Promise<unknown> {
+  if (!b.tenant) throw new Error('tenant is required');
+  const ds = resolvePrefixDataset(db, b.tenant, b.label ?? null);
+  const epochs = b.epochs === undefined ? 20 : b.epochs;
+  if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 200) throw new Error('epochs must be an integer between 1 and 200');
+  return trainProtoClassifier(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
 }
 
 interface BriefBody { tenant?: string; datasetLabel?: string; rows?: unknown[] }
@@ -262,6 +289,7 @@ function sendFile(res: ServerResponse, path: string, type: string): void {
 const SECTION_CAP = 5000;
 
 interface DiffPayload {
+  kind: DiffKind;
   baseline: { label: string; imported_at: string; row_count: number };
   incoming: { label: string; imported_at: string; row_count: number };
   counts: { added: number; removed: number; changed: number; unchanged: number };
@@ -270,19 +298,96 @@ interface DiffPayload {
   changed: { hostname: string; oldCount: number; newCount: number; delta: number }[];
 }
 
+function diffKindPair(baseline: Dataset, incoming: Dataset): DiffKind {
+  const kind = diffKindOf(baseline);
+  const incomingKind = diffKindOf(incoming);
+  if (kind !== incomingKind) {
+    throw new Error(`cannot diff '${baseline.label}' (${baseline.kind}) against '${incoming.label}' (${incoming.kind}) - pick two datasets of the same kind`);
+  }
+  return kind;
+}
+
+function resolveDiffPair(db: DatabaseSync, url: URL): { from: Dataset; to: Dataset } {
+  const tenant = url.searchParams.get('tenant');
+  if (!tenant) throw new Error('tenant is required');
+  const fromLabel = url.searchParams.get('from');
+  if (!fromLabel) throw new Error('from is required');
+  const from = getDataset(db, tenant, fromLabel);
+  if (!from) throw new Error(`no dataset '${fromLabel}' for tenant '${tenant}'`);
+  const kind = diffKindOf(from);
+  const toLabel = url.searchParams.get('to');
+  const to = toLabel ? getDataset(db, tenant, toLabel) : latestDataset(db, tenant, kind);
+  if (!to) throw new Error(toLabel ? `no dataset '${toLabel}' for tenant '${tenant}'` : 'no incoming dataset');
+  return { from, to };
+}
+
+function csvFileSlug(s: string): string {
+  return s.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'dataset';
+}
+
+async function writeCsvLine(res: ServerResponse, line: string): Promise<void> {
+  if (res.write(`${line}\r\n`)) return;
+  await new Promise<void>((resolveWait) => {
+    const done = (): void => {
+      res.off('drain', done);
+      res.off('close', done);
+      resolveWait();
+    };
+    res.once('drain', done);
+    res.once('close', done);
+  });
+}
+
+async function streamDiffCsv(res: ServerResponse, db: DatabaseSync, from: Dataset, to: Dataset, kind: DiffKind): Promise<void> {
+  res.writeHead(200, {
+    'content-type': 'text/csv; charset=utf-8',
+    'content-disposition': `attachment; filename="venatic-${csvFileSlug(from.label)}-vs-${csvFileSlug(to.label)}.csv"`,
+  });
+  await writeCsvLine(res, `\uFEFF${csvRow(['type', kind === 'events' ? 'destination' : 'hostname', 'count_baseline', 'count_incoming'])}`);
+  for (const r of iterAdded(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(['new', r.hostname, null, r.count ?? null]));
+  for (const r of iterRemoved(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(['removed', r.hostname, r.count ?? null, null]));
+  for (const r of iterChanged(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(['changed', r.hostname, r.oldCount, r.newCount]));
+  res.end();
+}
+
+async function streamEventsCsv(res: ServerResponse, db: DatabaseSync, tenant: string, params: URLSearchParams): Promise<void> {
+  const { dataset, rows } = iterateEvents(db, tenant, {
+    label: params.get('label'),
+    src: params.get('src'),
+    dst: params.get('dst'),
+    port: params.get('port'),
+    proto: params.get('proto'),
+    q: params.get('q'),
+    from: params.get('from'),
+    to: params.get('to'),
+  });
+  res.writeHead(200, {
+    'content-type': 'text/csv; charset=utf-8',
+    'content-disposition': `attachment; filename="venatic-events-${csvFileSlug(dataset.label)}.csv"`,
+  });
+  try {
+    await writeCsvLine(res, `\uFEFF${EVENT_CSV_COLUMNS.join(',')}`);
+    for (const e of rows) await writeCsvLine(res, eventCsvRow(e));
+  } finally {
+    res.end();
+  }
+}
+
 function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, incoming: Dataset): DiffPayload {
-  const counts = diffCounts(db, baseline.id, incoming.id);
+  const kind = diffKindPair(baseline, incoming);
+  const counts = diffCounts(db, baseline.id, incoming.id, kind);
   const take = <T>(iter: IterableIterator<T>, score: (x: T) => number): T[] =>
     Array.from(iter).sort((a, b) => score(b) - score(a)).slice(0, SECTION_CAP);
-  const added = take(iterAdded(db, baseline.id, incoming.id), (x) => x.count ?? 0);
-  const removed = take(iterRemoved(db, baseline.id, incoming.id), (x) => x.count ?? 0);
-  const changed = take(iterChanged(db, baseline.id, incoming.id), (x) => Math.abs(x.newCount - x.oldCount)).map((x) => ({
+  const added = take(iterAdded(db, baseline.id, incoming.id, kind), (x) => x.count ?? 0);
+  const removed = take(iterRemoved(db, baseline.id, incoming.id, kind), (x) => x.count ?? 0);
+  const changed = take(iterChanged(db, baseline.id, incoming.id, kind), (x) => Math.abs(x.newCount - x.oldCount)).map((x) => ({
     hostname: x.hostname,
     oldCount: x.oldCount,
     newCount: x.newCount,
     delta: x.newCount - x.oldCount,
   }));
   return {
+    kind,
     baseline: { label: baseline.label, imported_at: baseline.imported_at, row_count: baseline.row_count },
     incoming: { label: incoming.label, imported_at: incoming.imported_at, row_count: incoming.row_count },
     counts,
@@ -290,130 +395,6 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
     removed,
     changed,
   };
-}
-
-const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'iso-forest', 'ensemble'] as const;
-
-function resolveEventsDataset(db: Parameters<typeof listTenants>[0], tenant: string, label: string | null): Dataset {
-  const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');
-  if (!ds) throw new Error(label ? `no dataset '${label}' for tenant '${tenant}'` : `no events dataset for tenant '${tenant}'`);
-  if (ds.kind !== 'events') throw new Error(`dataset '${ds.label}' is a DNS baseline (kind=dns) - this endpoint runs on event data`);
-  return ds;
-}
-
-async function huntPayload(db: Parameters<typeof listTenants>[0], tenant: string, q: URLSearchParams): Promise<unknown> {
-  const name = q.get('hunt') ?? '';
-  if (!(HUNT_NAMES as readonly string[]).includes(name)) {
-    throw new Error(`unknown hunt '${name}' (one of: ${HUNT_NAMES.join(', ')})`);
-  }
-  const label = q.get('label');
-  const ds = resolveEventsDataset(db, tenant, label);
-  const num = (k: string): number | undefined => {
-    const v = q.get(k);
-    if (v === null || v === '') return undefined;
-    const n = Number(v);
-    if (!Number.isFinite(n) || n < 0) throw new Error(`invalid ${k}: '${v}'`);
-    return n;
-  };
-  let findings: unknown;
-  switch (name) {
-    case 'beaconing':
-      findings = huntBeaconing(db, ds.id, { minConns: num('min-conns'), maxCv: num('max-cv'), minIntervalMs: num('min-interval'), limit: num('limit') });
-      break;
-    case 'fft-beacons':
-      findings = huntFftBeacons(db, ds.id, { minConns: num('min-conns'), limit: num('limit') });
-      break;
-    case 'long-conns':
-      findings = huntLongConns(db, ds.id, { minDurationMs: num('min-duration'), limit: num('limit') });
-      break;
-    case 'volume':
-      findings = huntVolume(db, ds.id, { by: q.get('by') === 'dst' ? 'dst' : 'src', limit: num('limit') }).map((x) => ({
-        ...x,
-        // JSON has no Infinity; null = "any traffic at all" (median was 0)
-        medianRatio: Number.isFinite(x.medianRatio) ? x.medianRatio : null,
-      }));
-      break;
-    case 'dns-clusters':
-      findings = huntDnsClusters(db, ds.id, { limit: num('limit') });
-      break;
-    case 'lateral':
-      findings = huntLateral(db, ds.id, { minConns: num('min-conns'), limit: num('limit') });
-      break;
-    case 'scan':
-      findings = huntPortScan(db, ds.id, { minPairs: num('min-pairs'), limit: num('limit') });
-      break;
-    case 'transfer':
-      findings = huntTransfer(db, ds.id, { limit: num('limit') });
-      break;
-    case 'exfil':
-      findings = huntExfil(db, ds.id, { limit: num('limit') });
-      break;
-    case 'web':
-      findings = huntWeb(db, ds.id, { min404: num('min-404'), limit: num('limit') });
-      break;
-    case 'ddns-c2':
-      findings = huntDdnsC2(db, ds.id, { limit: num('limit') });
-      break;
-    case 'resp-outlier':
-      findings = huntResponseOutlier(db, ds.id, { limit: num('limit') });
-      break;
-    case 'pcr':
-      findings = huntPcr(db, ds.id, { limit: num('limit') });
-      break;
-    case 'ingress':
-      findings = huntIngress(db, ds.id, { limit: num('limit') });
-      break;
-    case 'rare-uri':
-      findings = huntRareUri(db, ds.id, { limit: num('limit') });
-      break;
-    case 'dga':
-      findings = huntDga(db, ds.id, { limit: num('limit') });
-      break;
-    case 'auth-brute':
-      findings = huntAuthBrute(db, ds.id, { limit: num('limit') });
-      break;
-    case 'fast-flux':
-      findings = huntFastFlux(db, ds.id, { limit: num('limit') });
-      break;
-    case 'policy':
-      findings = huntPolicy(db, tenant, ds.id, { limit: num('limit') });
-      break;
-    // tenant-scoped coverage hunts: full result spread alongside the dataset meta
-    case 'coverage':
-      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantRanges(db, tenant) };
-    case 'chokepoints':
-      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantChokepoints(db, tenant) };
-    case 'inventory':
-      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantInventory(db, tenant) };
-    case 'drift':
-      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantDrift(db, tenant) };
-    case 'peers':
-      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantPeers(db, tenant) };
-    case 'epochs':
-      return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, ...tenantEpochs(db, tenant) };
-    case 'gaps': {
-      const g = huntGaps(db, tenant, { fromLabel: q.get('from') ?? undefined, toLabel: q.get('to') ?? undefined, limit: num('limit') });
-      const meta = (d: Pick<Dataset, 'label' | 'imported_at' | 'row_count'>) => ({ label: d.label, imported_at: d.imported_at, row_count: d.row_count });
-      if (!g) {
-        return { dataset: meta(ds), note: `visibility gaps need at least two events datasets - tenant '${tenant}' has fewer`, findings: [] };
-      }
-      const toDs = getDataset(db, tenant, g.to.label);
-      if (!toDs) throw new Error(`no dataset '${g.to.label}' for tenant '${tenant}'`);
-      return { dataset: meta(toDs), from: g.from.label, to: g.to.label, findings: g.gaps };
-    }
-    case 'dnstunnel':
-      findings = huntDnsTunnel(db, ds.id, { minConns: num('min-conns'), limit: num('limit') });
-      break;
-    case 'ml-anomaly':
-      findings = await scoreHosts(db, ds.id, resolveDbPath(q.get('db') ?? undefined), tenant, num('limit') ?? 25);
-      break;
-    case 'iso-forest':
-      findings = huntIsoForest(db, ds.id, { limit: num('limit') });
-      break;
-    default: // 'ensemble' - name was validated above
-      findings = await runEnsemble(db, ds.id, resolveDbPath(q.get('db') ?? undefined), tenant, num('limit') ?? 50);
-  }
-  return { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, findings };
 }
 
 interface ProfileSummary {
@@ -454,7 +435,8 @@ function profileSummary(db: DatabaseSync, tenant: string): ProfileSummary {
 }
 
 export async function startServe(o: ServeOpts = {}): Promise<{ port: number; close(): void; url: string }> {
-  const db = openDb(resolveDbPath(o.db));
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
   sweepStaleStage(STAGE_ROOT, 24 * 3600 * 1000); // reclaim staged uploads left by servers that died mid-upload
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -487,6 +469,19 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           return sendJson(res, 200, await handleImport(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportBody));
         case req.method === 'POST' && url.pathname === '/api/ml-train':
           return sendJson(res, 200, await handleMlTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody));
+        case req.method === 'POST' && url.pathname === '/api/ml-lines-train':
+          return sendJson(res, 200, await handleMlLinesTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as LinesTrainBody));
+        case req.method === 'POST' && url.pathname === '/api/ml-proto-train':
+          return sendJson(res, 200, await handleProtoTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ProtoTrainBody));
+        case url.pathname === '/api/proto-scan': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const ds = resolvePrefixDataset(db, tenant, url.searchParams.get('label'));
+          const threshold = Number(url.searchParams.get('threshold') ?? '0.95');
+          const limit = Number(url.searchParams.get('limit') ?? '25');
+          const findings = await scanProtoAnomalies(db, ds.id, resolveDbPath(o.db), tenant, threshold, limit);
+          return sendJson(res, 200, { label: ds.label, findings });
+        }
         case req.method === 'POST' && url.pathname === '/api/brief':
           return sendJson(res, 200, await handleBrief((JSON.parse((await readBody(req)) || '{}') ?? {}) as BriefBody));
         case url.pathname === '/':
@@ -497,22 +492,213 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           return sendJson(res, 200, listTenants(db));
         case url.pathname === '/api/datasets':
           return sendJson(res, 200, listDatasets(db, url.searchParams.get('tenant') ?? undefined));
-        case url.pathname === '/api/diff': {
+        case url.pathname === '/api/models': {
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
-          const fromLabel = url.searchParams.get('from');
-          if (!fromLabel) throw new Error('from is required');
-          const from = getDataset(db, tenant, fromLabel);
-          if (!from) throw new Error(`no dataset '${fromLabel}' for tenant '${tenant}'`);
-          const toLabel = url.searchParams.get('to');
-          const to = toLabel ? getDataset(db, tenant, toLabel) : latestDataset(db, tenant, from.kind);
-          if (!to) throw new Error(toLabel ? `no dataset '${toLabel}' for tenant '${tenant}'` : 'no incoming dataset');
+          return sendJson(res, 200, { tenant, models: listModels(db, dbPath, tenant) });
+        }
+        case req.method === 'POST' && url.pathname === '/api/datasets/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; label?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.label !== 'string' || b.label.trim() === '') throw new Error('label is required');
+          const tenant = b.tenant.trim();
+          const label = b.label.trim();
+          const ds = getDataset(db, tenant, label);
+          if (!ds) throw new Error(`no dataset '${label}' for tenant '${tenant}'`);
+          deleteDataset(db, ds.id);
+          return sendJson(res, 200, { ok: true, tenant, label: ds.label, kind: ds.kind, rows: ds.row_count });
+        }
+        case url.pathname === '/api/diff': {
+          const { from, to } = resolveDiffPair(db, url);
           return sendJson(res, 200, diffPayload(db, from, to));
+        }
+        case url.pathname === '/api/diff-csv': {
+          const { from, to } = resolveDiffPair(db, url);
+          const kind = diffKindPair(from, to);
+          return await streamDiffCsv(res, db, from, to, kind);
+        }
+        case req.method === 'GET' && url.pathname === '/api/suppressions': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, listSuppressions(db, tenant));
+        }
+        case req.method === 'POST' && url.pathname === '/api/suppressions': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown; pattern?: unknown; note?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.pattern !== 'string') throw new Error('pattern is required');
+          const rule = addSuppression(db, b.tenant.trim(), {
+            hunt: typeof b.hunt === 'string' ? b.hunt : undefined,
+            pattern: b.pattern,
+            note: typeof b.note === 'string' ? b.note : undefined,
+          });
+          return sendJson(res, 200, { ok: true, rule });
+        }
+        case req.method === 'POST' && url.pathname === '/api/suppressions/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!removeSuppression(db, b.tenant.trim(), id)) throw new Error(`no suppression #${id}`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/feedback': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, listFeedback(db, tenant));
+        }
+        case req.method === 'POST' && url.pathname === '/api/feedback': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown; pattern?: unknown; verdict?: unknown; note?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.pattern !== 'string') throw new Error('pattern is required');
+          if (typeof b.verdict !== 'string') throw new Error('verdict is required');
+          const rule = setFeedback(db, b.tenant.trim(), {
+            hunt: typeof b.hunt === 'string' ? b.hunt : undefined,
+            pattern: b.pattern,
+            verdict: b.verdict,
+            note: typeof b.note === 'string' ? b.note : undefined,
+          });
+          return sendJson(res, 200, { ok: true, rule });
+        }
+        case req.method === 'POST' && url.pathname === '/api/feedback/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!removeFeedback(db, b.tenant.trim(), id)) throw new Error(`no feedback #${id}`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/thresholds': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, listThresholds(db, tenant));
+        }
+        case req.method === 'POST' && url.pathname === '/api/thresholds': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown; minScore?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.hunt !== 'string') throw new Error('hunt is required');
+          const minScore = typeof b.minScore === 'number' ? b.minScore : Number(b.minScore);
+          const threshold = setThreshold(db, b.tenant.trim(), b.hunt, minScore);
+          return sendJson(res, 200, { ok: true, threshold });
+        }
+        case req.method === 'POST' && url.pathname === '/api/thresholds/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.hunt !== 'string') throw new Error('hunt is required');
+          if (!removeThreshold(db, b.tenant.trim(), b.hunt)) throw new Error(`no threshold for hunt '${b.hunt}'`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/book': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, getBook(db, tenant));
+        }
+        case req.method === 'POST' && url.pathname === '/api/book/notes': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown; subject?: unknown; detail?: unknown; note?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const note = saveNote(db, b.tenant.trim(), {
+            hunt: String(b.hunt ?? ''),
+            subject: String(b.subject ?? ''),
+            detail: typeof b.detail === 'string' ? b.detail : undefined,
+            note: String(b.note ?? ''),
+          });
+          return sendJson(res, 200, { ok: true, note });
+        }
+        case req.method === 'POST' && url.pathname === '/api/book/notes/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown; subject?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (!removeNote(db, b.tenant.trim(), String(b.hunt ?? ''), String(b.subject ?? ''))) throw new Error(`no note for '${String(b.subject ?? '')}'`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'POST' && url.pathname === '/api/book/queries': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; name?: unknown; sev?: unknown; detector?: unknown; sort?: unknown; search?: unknown; grouped?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const query = saveSavedQuery(db, b.tenant.trim(), {
+            name: String(b.name ?? ''),
+            sev: typeof b.sev === 'string' ? b.sev : undefined,
+            detector: typeof b.detector === 'string' ? b.detector : undefined,
+            sort: typeof b.sort === 'string' ? b.sort : undefined,
+            search: typeof b.search === 'string' ? b.search : undefined,
+            grouped: typeof b.grouped === 'boolean' ? b.grouped : undefined,
+          });
+          return sendJson(res, 200, { ok: true, query });
+        }
+        case req.method === 'POST' && url.pathname === '/api/book/queries/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!removeSavedQuery(db, b.tenant.trim(), id)) throw new Error(`no saved view #${id}`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/intel': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, listIntel(db, tenant));
+        }
+        case req.method === 'POST' && url.pathname === '/api/intel': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; value?: unknown; kind?: unknown; note?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.value !== 'string') throw new Error('indicator value is required');
+          const indicator = addIntel(db, b.tenant.trim(), {
+            value: b.value,
+            kind: typeof b.kind === 'string' ? b.kind : undefined,
+            note: typeof b.note === 'string' ? b.note : undefined,
+          });
+          return sendJson(res, 200, { ok: true, indicator });
+        }
+        case req.method === 'POST' && url.pathname === '/api/intel/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!removeIntel(db, b.tenant.trim(), id)) throw new Error(`no intel indicator #${id}`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/schedules': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, listSchedules(db, tenant));
+        }
+        case req.method === 'GET' && url.pathname === '/api/schedule-runs': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const rawId = url.searchParams.get('scheduleId');
+          let scheduleId: number | undefined;
+          if (rawId !== null && rawId !== '') {
+            scheduleId = Number(rawId);
+            if (!Number.isInteger(scheduleId) || scheduleId <= 0) throw new Error('scheduleId must be a positive integer');
+          }
+          const rawLimit = url.searchParams.get('limit');
+          const limit = rawLimit == null || rawLimit === '' ? 20 : Number(rawLimit);
+          if (!Number.isFinite(limit)) throw new Error('limit must be a number');
+          return sendJson(res, 200, listScheduleRuns(db, tenant, scheduleId, limit));
+        }
+        case req.method === 'POST' && url.pathname === '/api/schedules': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown; label?: unknown; everyMinutes?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          if (typeof b.hunt !== 'string') throw new Error('hunt is required');
+          const everyMinutes = typeof b.everyMinutes === 'number' ? b.everyMinutes : Number(b.everyMinutes);
+          const schedule = saveSchedule(db, b.tenant.trim(), {
+            hunt: b.hunt,
+            label: typeof b.label === 'string' ? b.label : undefined,
+            everyMinutes,
+          });
+          return sendJson(res, 200, { ok: true, schedule });
+        }
+        case req.method === 'POST' && url.pathname === '/api/schedules/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!removeSchedule(db, b.tenant.trim(), id)) throw new Error(`no schedule #${id}`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'POST' && url.pathname === '/api/schedules/run': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!findSchedule(db, b.tenant.trim(), id)) throw new Error(`no schedule #${id}`);
+          return sendJson(res, 200, await runSchedule(db, dbPath, id));
         }
         case url.pathname === '/api/hunt': {
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
-          return sendJson(res, 200, await huntPayload(db, tenant, url.searchParams));
+          return sendJson(res, 200, await huntPayload(db, dbPath, tenant, url.searchParams));
         }
         case url.pathname === '/api/inventory': {
           const tenant = url.searchParams.get('tenant');
@@ -532,6 +718,11 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           if (typeof b.path !== 'string' || b.path.trim() === '') throw new Error('path is required');
           const rows = readXlsx(readFileSync(b.path));
           return sendJson(res, 200, { ok: true, ...importInventory(db, b.tenant.trim(), rows, { replace: b.replace === true }) });
+        }
+        case url.pathname === '/api/zeek-assets': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, listZeekAssets(db, tenant));
         }
         case url.pathname === '/api/assets': {
           const tenant = url.searchParams.get('tenant');
@@ -556,47 +747,51 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const ip = url.searchParams.get('ip');
           if (!tenant || !ip) throw new Error('tenant and ip are required');
           const hp = tenantProfile(db, tenant).get(ip);
-          if (!hp) return sendJson(res, 404, { error: `unknown host '${ip}' for tenant '${tenant}'` });
+          const za = hostZeekAssets(db, tenant, ip);
+          if (!hp && !za.hostnames.length && !za.macs.length && !za.services.length && !za.software.length) {
+            return sendJson(res, 404, { error: `unknown host '${ip}' for tenant '${tenant}'` });
+          }
           return sendJson(res, 200, {
-            ip: hp.ip,
-            peers: hp.peers,
-            peerIps: [...hp.peerIps].sort((a, b) => a.localeCompare(b)),
-            ports: [...hp.ports].sort((a, b) => a - b),
-            extPeerCount: hp.extPeerCount,
-            conns: hp.conns,
-            bytes: hp.bytes,
-            inboundServiceConns: hp.inboundServiceConns,
-            inboundServicePeers: hp.inboundServicePeers,
-            firstSeenMs: hp.firstSeenMs,
-            lastSeenMs: hp.lastSeenMs,
-            datasetsSeen: hp.datasetsSeen,
+            ip,
+            peers: hp?.peers ?? 0,
+            peerIps: hp ? [...hp.peerIps].sort((a, b) => a.localeCompare(b)) : [],
+            ports: hp ? [...hp.ports].sort((a, b) => a - b) : [],
+            extPeerCount: hp?.extPeerCount ?? 0,
+            conns: hp?.conns ?? 0,
+            bytes: hp?.bytes ?? 0,
+            inboundServiceConns: hp?.inboundServiceConns ?? 0,
+            inboundServicePeers: hp?.inboundServicePeers ?? 0,
+            firstSeenMs: hp?.firstSeenMs ?? null,
+            lastSeenMs: hp?.lastSeenMs ?? null,
+            datasetsSeen: hp?.datasetsSeen ?? 0,
             internal: isInternalIp(ip),
+            hostnames: za.hostnames,
+            macs: za.macs,
+            services: za.services,
+            software: za.software,
           });
+        }
+        case url.pathname === '/api/events-csv': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return await streamEventsCsv(res, db, tenant, url.searchParams);
         }
         case url.pathname === '/api/events': {
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
-          const ds = resolveEventsDataset(db, tenant, url.searchParams.get('label'));
           const rawLimit = url.searchParams.get('limit');
-          let limit = 50;
-          if (rawLimit !== null) {
-            limit = Number(rawLimit);
-            if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer between 1 and 200');
-          }
-          const src = url.searchParams.get('src');
-          const dst = url.searchParams.get('dst');
-          // filters are boolean-selected constant fragments; values bind via ? placeholders
-          const sql =
-            'SELECT * FROM events WHERE dataset_id = ?' +
-            (src === null ? '' : ' AND src_ip = ?') +
-            (dst === null ? '' : ' AND dst_ip = ?') +
-            ' ORDER BY ts DESC LIMIT ?';
-          const params: (string | number)[] = [ds.id];
-          if (src !== null) params.push(src);
-          if (dst !== null) params.push(dst);
-          params.push(limit);
-          const events = db.prepare(sql).all(...params);
-          return sendJson(res, 200, { dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count }, events });
+          const limit = rawLimit === null ? 50 : Number(rawLimit);
+          return sendJson(res, 200, queryEvents(db, tenant, {
+            label: url.searchParams.get('label'),
+            src: url.searchParams.get('src'),
+            dst: url.searchParams.get('dst'),
+            port: url.searchParams.get('port'),
+            proto: url.searchParams.get('proto'),
+            q: url.searchParams.get('q'),
+            from: url.searchParams.get('from'),
+            to: url.searchParams.get('to'),
+            limit,
+          }));
         }
         default:
           return sendJson(res, 404, { error: 'not found' });
@@ -613,7 +808,18 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
   });
   const port = (server.address() as AddressInfo).port; // port 0 -> actual ephemeral port
   const url = `http://127.0.0.1:${port}`;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  if (o.schedulerMs !== 0) {
+    let busy = false;
+    timer = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      void runDueSchedules(db, dbPath).catch(() => {}).finally(() => { busy = false; });
+    }, o.schedulerMs ?? 60_000);
+    timer.unref?.();
+  }
   const close = (): void => {
+    if (timer) clearInterval(timer);
     server.close();
     db.close();
   };

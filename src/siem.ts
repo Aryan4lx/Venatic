@@ -29,12 +29,7 @@ function fortiosTs(kv: Record<string, string>): number | null {
   return et !== null && et > 1e15 ? Math.round(et / 1e6) : null; // eventtime is nanoseconds
 }
 
-/**
- * Parse one FortiOS key=value raw log line (traffic or utm/dns subtypes).
- * Survives broken quoting like user=" dstuser=" - the malformed pair is
- * swallowed and parsing continues.
- */
-export function parseFortiKv(raw: string): EventRow | null {
+function fortiKv(raw: string): Record<string, string> {
   const kv: Record<string, string> = {};
   const re = /([a-zA-Z0-9_]+)=("(?:[^"]*)"|\S*)/g;
   for (let m = re.exec(raw); m; m = re.exec(raw)) {
@@ -42,7 +37,39 @@ export function parseFortiKv(raw: string): EventRow | null {
     if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
     kv[m[1]] = v;
   }
+  return kv;
+}
+
+/**
+ * Parse one FortiOS key=value raw log line (traffic, utm/dns, webfilter).
+ * Survives broken quoting like user=" dstuser=" - the malformed pair is
+ * swallowed and parsing continues.
+ */
+export function parseFortiKv(raw: string): EventRow | null {
+  const kv = fortiKv(raw);
   const type = kv['type'];
+  if ((type === 'utm' && kv['subtype'] === 'webfilter') || type === 'webfilter') {
+    const host = kv['hostname'] ? normalizeHost(kv['hostname']) : '';
+    const uri = kv['url'] ?? '';
+    if (!host && !uri) return null;
+    return {
+      ts: fortiosTs(kv),
+      src_ip: kv['srcip'] ?? null,
+      src_port: num(kv['srcport']),
+      dst_ip: kv['dstip'] ?? null,
+      dst_port: num(kv['dstport']),
+      proto: protoName(kv['proto']),
+      dst_host: host || null,
+      method: kv['httpmethod'] ?? kv['method'] ?? null,
+      uri: uri || null,
+      user_agent: kv['http_user_agent'] ?? kv['user_agent'] ?? null,
+      bytes_sent: num(kv['sentbyte']),
+      bytes_recv: num(kv['rcvdbyte']),
+      src_zone: kv['srcintf'] ?? null,
+      dst_zone: kv['dstintf'] ?? null,
+      raw_line: raw,
+    };
+  }
   if (type === 'utm' && kv['subtype'] === 'dns') {
     const qname = kv['qname'] ? normalizeHost(kv['qname']) : '';
     if (!qname) return null;
@@ -58,6 +85,7 @@ export function parseFortiKv(raw: string): EventRow | null {
       qtype: kv['qtype'] ?? null,
       src_zone: kv['srcintf'] ?? null,
       dst_zone: kv['dstintf'] ?? null,
+      raw_line: raw,
     };
   }
   if (type === 'traffic') {
@@ -70,14 +98,15 @@ export function parseFortiKv(raw: string): EventRow | null {
       dst_ip: kv['dstip'],
       dst_port: num(kv['dstport']),
       proto: protoName(kv['proto']),
-      duration_ms: dur !== null ? dur * 1000 : null,
+      duration_ms: dur === null ? null : dur * 1000,
       bytes_sent: num(kv['sentbyte']),
       bytes_recv: num(kv['rcvdbyte']),
       src_zone: kv['srcintf'] ?? null,
       dst_zone: kv['dstintf'] ?? null,
+      raw_line: raw,
     };
   }
-  return null; // utm/webfilter, utm/virus, event, ... - unsupported for now
+  return null; // utm/virus, event, ... - unsupported for now
 }
 
 /**
@@ -112,15 +141,23 @@ export function parseIisRaw(raw: string): EventRow | null {
     user_agent: val(12),
     bytes_recv: num(fields[19]), // sc-bytes: server sent to client
     bytes_sent: num(fields[20]), // cs-bytes: client sent to server
-    duration_ms: taken !== null ? Math.round(taken * 1000) : null,
+    duration_ms: taken === null ? null : Math.round(taken * 1000),
+    raw_line: raw,
   };
 }
 
+function rawOnlyRow(raw: string, isIis: boolean): EventRow {
+  const kv = isIis ? {} : fortiKv(raw);
+  const ts = kv['date'] || kv['time'] || kv['eventtime'] ? fortiosTs(kv) : null;
+  return { ts, raw_line: raw };
+}
+
 export interface SiemResult {
-  rows: number; // mapped events
+  rows: number; // mapped + raw-only retained events
   fortinet: number;
   iis: number;
-  skipped: number; // rows with unsupported/empty raw logs
+  unparsed: number; // unsupported/non-mapping raw lines retained as raw-only events
+  skipped: number; // rows with an empty raw log column
 }
 
 /**
@@ -137,7 +174,7 @@ export async function readSiem(file: string, onEvent: (e: EventRow) => void): Pr
     streamError = err;
     parser.destroy(err);
   });
-  const res: SiemResult = { rows: 0, fortinet: 0, iis: 0, skipped: 0 };
+  const res: SiemResult = { rows: 0, fortinet: 0, iis: 0, unparsed: 0, skipped: 0 };
   try {
     for await (const rec of parser) {
       const get = (canon: string): string | undefined =>
@@ -155,11 +192,19 @@ export async function readSiem(file: string, onEvent: (e: EventRow) => void): Pr
         if (isIis) res.iis++;
         else res.fortinet++;
       } else {
-        res.skipped++;
+        // Keep the raw line for search, CSV export and the log-line model; only the
+        // timestamp is extracted when the wrapper shape exposes one.
+        onEvent(rawOnlyRow(raw, isIis));
+        res.rows++;
+        res.unparsed++;
       }
     }
   } catch (err) {
-    throw new Error(`failed to parse ${file}: ${streamError instanceof Error ? streamError.message : err instanceof Error ? err.message : String(err)}`);
+    let reason: string;
+    if (streamError instanceof Error) reason = streamError.message;
+    else if (err instanceof Error) reason = err.message;
+    else reason = String(err);
+    throw new Error(`failed to parse ${file}: ${reason}`);
   }
   return res;
 }

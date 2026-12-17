@@ -66,11 +66,11 @@ interface HuntOpts {
   json?: boolean;
 }
 
-export function huntHeader(db: DatabaseSync, tenant: string, datasetId: number, title: string): void {
+export function huntHeader(db: DatabaseSync, tenant: string, datasetId: number, title: string, noun = 'events'): void {
   const ds = db.prepare('SELECT label, imported_at, row_count FROM datasets WHERE id = ?').get(datasetId) as Row;
   console.log('');
   console.log(`tenant:   ${tenant}`);
-  console.log(`dataset:  ${String(ds.label)}  (imported ${String(ds.imported_at)}, ${Number(ds.row_count)} events)`);
+  console.log(`dataset:  ${String(ds.label)}  (imported ${String(ds.imported_at)}, ${Number(ds.row_count)} ${noun})`);
   console.log(c('cyan', `${title}`));
   console.log('');
 }
