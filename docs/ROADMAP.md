@@ -1,7 +1,8 @@
 # venatic - next roadmap
 
-Status: planning snapshot, 2026-12-17. This document defines the goal, current
-audit, and prioritized next work. `docs/PLAN.md` remains the shipped-phase
+Status: planning snapshot, 2026-12-17. P0 stabilization is complete except the
+CI run on the remote, which needs a push. This document defines the goal,
+current audit, and prioritized next work. `docs/PLAN.md` remains the shipped-phase
 history.
 
 ## 1. Goal and boundaries
@@ -82,26 +83,26 @@ M = a few sessions, L = multi-session.
 
 ### P0 - Stabilize and make the product truthful
 
-- [ ] **P0.1 Commit the current worktree in coherent slices.** Group by feature
+- [x] **P0.1 Commit the current worktree in coherent slices.** Group by feature
   (hunts/imports, triage rules, book/schedules, models, exports, briefing,
   docs) and commit each after a check. Acceptance: clean `git status` except
   intentional scratch; every commit passes tests/tsc.
-- [ ] **P0.2 Fix briefing boundary and copy.** Decide whether briefing is
+- [x] **P0.2 Fix briefing boundary and copy.** Decide whether briefing is
   local-only (default allow only loopback URL, explicit flag for remote
   endpoints) and replace "nothing leaves the machine except findings JSON"
   with an accurate statement. Document `THREATHUNT_LLM_URL`/`MODEL` in README.
   Acceptance: privacy test rejects non-loopback endpoints unless explicitly
   opted in; UI help and README match behavior.
-- [ ] **P0.3 Make run-all readiness-driven.** Ask the server which hunts are
+- [x] **P0.3 Make run-all readiness-driven.** Ask the server which hunts are
   ready (model trained, dataset kind compatible), render "training needed" /
   "skipped: needs model" without HTTP 400 noise, and show per-hunt progress.
   Acceptance: zero console/network 4xx during a normal run-all on the seeded
   fixture; skipped reasons visible.
-- [ ] **P0.4 Add one verification command and CI.** `npm run check` runs
+- [ ] **P0.4 Add one verification command and CI.** (check script and workflow added; local `npm run check` green; CI run pending push) `npm run check` runs
   `tsc --noEmit`, tests, and build/web-assets verification. Add CI workflow on
   the public repo with synthetic fixtures only. Acceptance: fresh checkout
   passes one command; CI green.
-- [ ] **P0.5 Repair plan/docs drift.** Keep `docs/PLAN.md` shipped history,
+- [x] **P0.5 Repair plan/docs drift.** Keep `docs/PLAN.md` shipped history,
   link this roadmap from README, document recent exports/briefing, and keep
   public-safe design tokens in committed docs (no secrets or private paths).
 

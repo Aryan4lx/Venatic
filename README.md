@@ -13,6 +13,9 @@ and tenants never mix. Storage is SQLite (built into Node, no external
 database) and logs are streamed, so the same code paths handle 10 rows or 10
 million.
 
+Shipped phase history: [docs/PLAN.md](docs/PLAN.md). Next work and audit:
+[docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Setup
 
 ```sh
@@ -252,7 +255,8 @@ th serve --port 9000 --no-open
   all matches), run baseline diffs
   (DNS names or event destinations) with NEW/REMOVED/CHANGED sections and
   top-host tables
-- run all hunts over any events dataset; beaconing and DNS-tunnel
+- run all hunts over any events dataset (hunts whose model is untrained or
+  stale are skipped with a visible reason); beaconing and DNS-tunnel
   candidates get score bars, volume gets a chart of the top talkers, DNS
   clustering gets a PCA scatter, ensemble gets one merged queue; the Intel
   tab manages known-bad indicators and scans DNS baselines or event traffic;
@@ -269,9 +273,10 @@ th serve --port 9000 --no-open
   `/api/events?tenant=X&label=Y[&src=&dst=&port=&proto=&from=&to=&q=&limit=]`,
   `/api/events-csv?tenant=X&label=Y[&src=&dst=&port=&proto=&from=&to=&q=]`
   (`from`/`to` are inclusive ISO 8601 timestamps with timezone or date-only UTC),
-  `/api/ml-proto-train`, `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`,
-  `/api/models?tenant=X`, `/api/schedules`,
-  `/api/schedule-runs?tenant=X&scheduleId=Y&limit=Z`) - pipe it
+  `/api/hunts?tenant=X&label=Y` (per-hunt dataset compatibility and model
+  readiness), `/api/ml-proto-train`,
+  `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`, `/api/models?tenant=X`,
+  `/api/schedules`, `/api/schedule-runs?tenant=X&scheduleId=Y&limit=Z`) - pipe it
   into your own tooling if you want
 
 Large diffs are capped at 5,000 rows per section in the UI; `download CSV` on
@@ -292,5 +297,10 @@ that when you intend findings to leave the machine. Requests time out after
 ## Tests
 
 ```sh
-npm test
+npm run check   # tsc --noEmit, unit/HTTP tests, build + web asset copy
+npm test        # tests only
 ```
+
+`npm run check` is the single verification command. The GitHub Actions workflow
+in `.github/workflows/ci.yml` runs the same command on pushes and pull requests
+using only the synthetic fixtures committed in this repository.

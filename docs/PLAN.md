@@ -1,6 +1,7 @@
-# venatic - roadmap
+# venatic - shipped phase history
 
-Status: Phase 8 shipped (web anomalies + drill-down). Backlog: scheduled runs and feedback loop shipped.
+Status: historical record of shipped phases. The active prioritized roadmap and
+audit live in `docs/ROADMAP.md`.
 
 ## Phase 1 - DNS baseline diffing (shipped)
 
@@ -8,7 +9,7 @@ Status: Phase 8 shipped (web anomalies + drill-down). Backlog: scheduled runs an
 - `venatic diff` - NEW / REMOVED / CHANGED hostnames, `--json` / `--csv` exports
 - Multi-tenant SQLite storage, streaming imports, atomic `--replace`
 
-## Phase 2 - network hunts (in progress)
+## Phase 2 - network hunts (shipped)
 
 Normalized `events` schema (one wide table; every source feeds every hunt):
 
@@ -140,3 +141,18 @@ Notes: exploit findings group by (src, dst, pattern tag) - one row per pattern
 with the matching URIs as samples; detection is anchored to ?&= or %3b
 boundaries so product words in ordinary paths (a /powershell-cheatsheet page)
 do not fire.
+
+## Recent shipped work (2026-12)
+
+- `GET /api/events` filters (src/dst/port/proto/time/text) and CSV export
+  (`/api/events-csv`, `th events --csv`); raw SIEM log lines retained and
+  searchable/exported.
+- Baseline diff full CSV export (`th diff --csv` and dashboard `/api/diff-csv`)
+  with shared CSV formula-injection protection.
+- Model status in dashboard and CLI; protocol-prefix and log-line models;
+  readiness-driven run-all (`/api/hunts`) skips untrained/stale models with
+  visible reasons.
+- Optional LLM briefing panel, loopback-only by default with explicit
+  `THREATHUNT_LLM_ALLOW_REMOTE=1` opt-in, documented in README.
+- `npm run check` plus GitHub Actions CI workflow.
+- See `docs/ROADMAP.md` for the prioritized next work.
