@@ -1,6 +1,6 @@
 # venatic - roadmap
 
-Status: Phase 8 shipped (web anomalies + drill-down). Backlog: allow-lists, scheduled runs, feedback loop.
+Status: Phase 8 shipped (web anomalies + drill-down). Backlog: scheduled runs and feedback loop shipped.
 
 ## Phase 1 - DNS baseline diffing (shipped)
 
@@ -26,8 +26,8 @@ Normalized `events` schema (one wide table; every source feeds every hunt):
       the unique-name counter but can't carry tunnel data)
 - [x] web anomalies hunt: 404 bursts, tooling user-agents, exploit patterns
       (traversal / cmd-injection / sqli / jndi) - see Phase 8
-- [ ] `venatic diff` for event datasets: first-seen destinations vs baseline (extend
-      hosts-diff to `SELECT DISTINCT dst_host` on events)
+- [x] `venatic diff` for event datasets: first-seen destinations vs baseline
+      (destination = `dst_host` when present, else `dst_ip`; CLI, CSV/JSON, API and UI)
 
 Hunt conventions: every hunt is a pure function `(db, datasetId, opts) -> findings[]`
 plus a renderer; `--json` on every hunt for SIEM piping; allow-listing per tenant
@@ -45,13 +45,15 @@ comes before Phase 3.
 - [x] drill-down: click a candidate to see the raw events behind it (Phase 8:
       every web-anomaly row carries an events button; `GET /api/events` filters
       by src/dst for any hunt)
-- [ ] per-hunt severity thresholds / allow-list editing in the UI
+- [x] per-hunt severity thresholds / allow-list editing in the UI (Allow-list tab, `/api/thresholds`, CLI)
 
 ## Phase 4 - scale & workflow
 
-- allow-listing UI, per-hunt severity thresholds
-- scheduled runs + "hunting book" (saved queries, annotated findings)
-- intel feeds (known-bad domains/IPs) cross-check
+- [x] allow-listing UI, per-hunt severity thresholds (shipped)
+- [x] "hunting book": saved triage queue views and annotated findings (Hunting book tab, `/api/book`, tenant-scoped)
+- [x] scheduled runs with per-schedule run history (Schedules tab, `/api/schedules`, `/api/schedule-runs`, CLI, dashboard timer)
+- [x] intel feeds (known-bad domains/IPs/CIDRs) cross-check DNS baselines
+      and event traffic (CLI + Intel tab)
 - DuckDB escape hatch only if volumes demand it; SQLite aggregate-first until then
 
 ## Phase 5 - ML & ensemble hunts (shipped)
@@ -72,11 +74,18 @@ and sources in `docs/ML-RESEARCH.md`.
       hosts flagged by multiple independent detectors rise to the top
 - [x] dashboard: scatter for clusters, spectrum/feature bars for ML, merged
       ensemble queue first in "run all"
-- [ ] protocol classifier (Hoelzer's first-16-bytes model) - blocked on
-      payload capture: needs a Zeek sensor script exporting stream prefixes
-- [ ] log-line autoencoder (BPE + Conv1D on raw log lines) - needs raw-line
-      retention for SIEM imports
-- [ ] analyst feedback loop: allow-list suppressions feeding back into scores
+- [x] protocol classifier (Hoelzer's first-16-bytes model) - `import-prefixes` /
+      `ml-train-proto` / `proto-scan` on labeled prefix samples; Zeek sensor
+      script `scripts/classify-prefix.zeek` exports `classify_prefix` stream
+      prefixes; confidence-ranked anomalies in CLI, API, and dashboard
+- [x] log-line autoencoder (BPE + Conv1D on raw log lines) - `ml-train-lines` /
+      `hunt ml-lines` scores retained `events.raw_line` lines (searchable + CSV
+      export), shows top loss tokens, and enters the ensemble; needs 20+ raw lines
+- [x] retention for unsupported raw SIEM rows - non-empty rows that fail to parse
+      are kept as raw-only events with `raw_line` (and timestamp when available),
+      searchable/exportable and fed to the log-line model; only empty raw cells
+      are skipped and counted
+- [x] analyst feedback loop: confirmed / false-positive dispositions re-score matching findings (Allow-list tab, note editor, `/api/feedback`, CLI)
 
 ## Phase 6 - network map (design settled 2026-12-03)
 

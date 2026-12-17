@@ -1,0 +1,258 @@
+# venatic - next roadmap
+
+Status: planning snapshot, 2026-12-17. This document defines the goal, current
+audit, and prioritized next work. `docs/PLAN.md` remains the shipped-phase
+history.
+
+## 1. Goal and boundaries
+
+**Goal:** a local-first threat-hunting workbench that lets one SOC analyst turn
+raw customer logs into trustworthy, evidence-backed triage decisions quickly,
+repeat that work on a schedule, and never send data off the machine.
+
+The tool is not a SIEM, an EDR, a real-time NDR, or an autonomous responder. It
+wins when the analyst gets to the few findings worth opening faster, understands
+why each finding fired, can prove it from raw events, and records what happened.
+
+### Product principles
+
+1. **Evidence over verdict.** A score is a lead. Every finding must expose the
+   fields and events behind it.
+2. **Local and honest.** No telemetry, no hidden network calls, honest caps,
+   empty states, and model status. Opt-in LLM help is clearly labeled and local
+   by default.
+3. **One analyst, one flow.** Import -> hunt -> triage -> investigate -> record
+   -> repeat. Every screen should visibly support that loop.
+4. **Deterministic depth, not detector sprawl.** New hunts need an explanation,
+   a fixture, and an evaluation result; detector count is not the goal.
+5. **Operable on one machine.** SQLite + Node, no service dependencies, usable
+   offline, recoverable, and fast enough on realistic log windows.
+
+### Success signals (local only, no telemetry)
+
+- Fresh database to first ranked queue in under 5 minutes with bundled sample
+  data, and under 2 minutes for a 1M-row local dataset on a normal laptop.
+- Every finding has a reachable evidence path and a one-action disposition.
+- A triaged queue session can be saved, reopened, and exported as an evidence
+  pack without copying data out of the tool by hand.
+- Scheduled hunts run on time, survive restarts, and show run history and
+  failures without blocking the dashboard.
+- Automated checks pass on every change; no large uncommitted worktree.
+
+## 2. Current state (evidence from the audit)
+
+Shipped and useful: multi-tenant SQLite storage, Zeek/SIEM/IIS/PCAP/inventory
+inputs, 30+ hunts, ensemble queue, thresholds/suppressions/feedback, intel,
+hunting book, scheduler, network map, coverage, model status, raw-event search
+and CSV exports, optional LLM briefing.
+
+Audit snapshot:
+
+- `npm test`: 304 passed, 0 failed. `npx tsc --noEmit`: clean.
+- Working tree: 47 uncommitted entries (20 modified files, +4148/-451, plus 27
+  untracked files). This is the largest immediate delivery risk.
+- UI: 10 flat tabs, 178 KB initial HTML, 2878-line single-file `app.html`.
+  Data & models has 7 forms and 9 sections; Allow-list has 3 forms. The shell
+  has no URL routing/deep links and only persists tenant in `localStorage`.
+- Run all hunts makes two intentional 400 requests for untrained ML hunts,
+  which shows up as raw browser console errors instead of a clean "needs
+  training" state.
+- Hunt lists and index positions are duplicated in `app.html` (run-all,
+  schedules, thresholds, suppression selectors) and server/CLI code. Adding a
+  hunt is an edit in many places.
+- Tests exist, but there is no combined `check` script, no CI config, and no
+  committed browser test suite. Current verification depends on agent-run E2E
+  scripts in `.scratch/`.
+- Briefing calls an arbitrary `THREATHUNT_LLM_URL`, but its UI help says
+  "nothing leaves the machine except the findings JSON itself". That wording,
+  the env vars, and the feature are not documented in README/PRODUCT, and the
+  network boundary violates the strict local-only guardrail unless explicitly
+  designed and disclosed.
+- Storage/search is SQLite single-process. Events have useful indexes, but raw
+  text search uses substring scans, and import/training/hunt work runs in the
+  HTTP process with no job queue, progress, or cancellation.
+- `docs/PLAN.md` still labels Phase 2 "in progress" and does not cover the
+  latest export/briefing work. `DESIGN.md` exists locally but is gitignored.
+
+## 3. Prioritized roadmap
+
+Priority: P0 before next feature work; P1 core product value; P2 scale and
+quality; P3 only after the core loop is strong. Effort: S = 1 session,
+M = a few sessions, L = multi-session.
+
+### P0 - Stabilize and make the product truthful
+
+- [ ] **P0.1 Commit the current worktree in coherent slices.** Group by feature
+  (hunts/imports, triage rules, book/schedules, models, exports, briefing,
+  docs) and commit each after a check. Acceptance: clean `git status` except
+  intentional scratch; every commit passes tests/tsc.
+- [ ] **P0.2 Fix briefing boundary and copy.** Decide whether briefing is
+  local-only (default allow only loopback URL, explicit flag for remote
+  endpoints) and replace "nothing leaves the machine except findings JSON"
+  with an accurate statement. Document `THREATHUNT_LLM_URL`/`MODEL` in README.
+  Acceptance: privacy test rejects non-loopback endpoints unless explicitly
+  opted in; UI help and README match behavior.
+- [ ] **P0.3 Make run-all readiness-driven.** Ask the server which hunts are
+  ready (model trained, dataset kind compatible), render "training needed" /
+  "skipped: needs model" without HTTP 400 noise, and show per-hunt progress.
+  Acceptance: zero console/network 4xx during a normal run-all on the seeded
+  fixture; skipped reasons visible.
+- [ ] **P0.4 Add one verification command and CI.** `npm run check` runs
+  `tsc --noEmit`, tests, and build/web-assets verification. Add CI workflow on
+  the public repo with synthetic fixtures only. Acceptance: fresh checkout
+  passes one command; CI green.
+- [ ] **P0.5 Repair plan/docs drift.** Keep `docs/PLAN.md` shipped history,
+  link this roadmap from README, document recent exports/briefing, and keep
+  public-safe design tokens in committed docs (no secrets or private paths).
+
+### P1 - The analyst loop: goal-reaching ease of use
+
+- [ ] **P1.1 Global context bar.** Show tenant, active dataset, model
+  readiness, and last hunt/schedule state persistently; persist active dataset
+  and filters in URL hash/localStorage; make every tab use the same context.
+  Acceptance: reload/back/forward restores tenant + dataset + tab; one click
+  changes context everywhere.
+- [ ] **P1.2 Start / Overview workspace.** New landing view with a 3-step
+  next-action guide (Import -> Run hunts -> Triage), recent runs, dataset
+  health, unread/notes count, and quick links. Replace the empty "run all hunts
+  to triage" dead end with a guided start.
+- [ ] **P1.3 Reduce navigation fragmentation.** Reorganize the 10 flat tabs
+  into 4 workspaces: Triage (queue + detectors), Investigate (events, host,
+  network, diff, book), Environment (learning, coverage, inventory, intel,
+  rules), Operations (data & models, schedules, settings). Keep deep links to
+  every existing view. Acceptance: no capability removed; every old view has an
+  address; keyboard tab order stays coherent.
+- [ ] **P1.4 Investigation workspace.** Clicking a finding opens a single
+  evidence view: score explanation, matched fields, raw events, related
+  host/network context, note, and disposition (confirm / false positive /
+  needs follow-up) in one place. Acceptance: one flow records a note and
+  feedback and returns to queue without losing filters.
+- [ ] **P1.5 Evidence/report export.** Export a triage queue or finding as
+  Markdown/HTML/JSON evidence pack with counts, thresholds, dispositions, notes,
+  and selected raw rows; include explicitly chosen snippets, not entire logs.
+  Keep raw exports streaming CSV for large data.
+- [ ] **P1.6 Data onboarding simplification.** One import entry with source
+  detection, preview, row/skip counts, replace confirmation, and a bundled
+  "try a sample dataset" action. Split the overloaded Data & models pane into
+  Import / Search / Models / Datasets sections with anchors.
+- [ ] **P1.7 Clarify triage rules.** Rename/split Allow-list into clearly
+  scoped Suppressions, Thresholds, and Feedback; explain precedence and show
+  affected counts. Make destructive actions (delete view/rule/dataset) confirm
+  and disable when nothing is selected.
+- [ ] **P1.8 Accessibility and mobile pass.** Automated axe plus manual keyboard
+  flow and 390px viewport audit: accessible names, focus visibility/order,
+  table semantics, mobile navigation for 10+ destinations, touch targets,
+  sticky context, and chart/table fallback text. Acceptance: audit checklist
+  attached to the change with no critical violations.
+- [ ] **P1.9 Deterministic sample and first-run experience.** Ship synthetic
+  sample data and a "load demo tenant" button; verify the whole import -> run
+  all -> triage -> note -> schedule -> report loop offline.
+
+### P2 - Architecture for scale and longevity
+
+- [ ] **P2.1 Hunt catalog as single source of truth.** Add a typed hunt
+  registry (id, label, family, purpose, dataset kinds, options/help, required
+  model, supports thresholds/suppressions/schedules, renderer key, default
+  severity). Generate/validate CLI whitelist, HTTP catalog endpoint, UI lists,
+  and selectors from it. Remove hardcoded duplicated hunt arrays and index
+  coupling in `app.html`. Acceptance: adding a test hunt appears in CLI/API/UI
+  from one registry edit; contract test fails on drift.
+- [ ] **P2.2 Shared API and finding contracts.** Typed request/response shapes
+  and a uniform `{ error, code, details? }` envelope; one Finding shape with
+  evidence references and detector version. Share CSV column lists between
+  server, CLI, and UI instead of duplicating them. Acceptance: typecheck plus
+  contract tests for every route; no drift test failures.
+- [ ] **P2.3 Background jobs and persistent scheduler.** DB-backed job table
+  plus a worker/child process for imports, training, run-all, and scheduled
+  hunts; progress, cancel, retry, timeout, and restart recovery. Catch-up policy
+  for missed schedules. Acceptance: a long training/import never blocks HTTP;
+  server restart resumes or reports jobs honestly.
+- [ ] **P2.4 Storage search and query plan.** Add schema version migrations,
+  FTS5 (or equivalent SQLite search index) for raw event text, indexes for
+  dst-only queries and common filters, and dataset retention/cleanup. Add
+  100k/1M-row fixtures and measure query plans. Acceptance: raw search does
+  not full-scan for normal words; benchmarks recorded.
+- [ ] **P2.5 Server-side pagination/streaming everywhere.** Raw events, diffs,
+  findings, and history return bounded pages with total counts; UI uses paging
+  or virtual lists; exports stream without loading everything into browser
+  memory. Keep CLI `--json/--csv` full where documented.
+- [ ] **P2.6 Operability: backup, restore, doctor.** CLI commands for DB
+  backup/restore, integrity check, model inventory, disk usage, and staging
+  cleanup; dashboard diagnostics panel. Acceptance: restore of a backup passes
+  smoke checks; doctor reports schema version, DB path, model status, counts.
+- [ ] **P2.7 Frontend source split without a framework.** Split the 2878-line
+  `app.html` source into view modules/partials compiled by the existing plain
+  Node asset script into the same single served HTML (or a tiny static module
+  loader) and add DOM smoke tests. No new runtime framework; preserve one-file
+  air-gapped deployment and design tokens.
+- [ ] **P2.8 Local metrics and observability.** Record hunt/import durations,
+  row counts, skipped rows, errors, and schedule outcomes locally; surface a
+  Diagnostics/Activity view. Never send telemetry. Acceptance: every failure
+  has a visible path and actionable message.
+- [ ] **P2.9 Security hardening review.** Threat model localhost server:
+  password/token flow, CSP/security headers, upload limits, path handling,
+  CSRF, request size caps, dependency audit. Acceptance: written threat model
+  and tests for auth/host/size boundaries.
+
+### P3 - Detection quality and R&D bets
+
+- [ ] **P3.1 Evaluation harness for every hunt.** Synthetic labeled fixtures
+  (benign + adversarial) per hunt, golden outputs, precision/recall or
+  true-positive/false-positive budget, and regression checks when thresholds
+  change. New hunts cannot merge without a fixture and an explanation.
+- [ ] **P3.2 Feedback-driven quality dashboard.** Use local feedback and
+  dispositions to show confirm/FP rates per hunt, subject, and pattern; suggest
+  threshold/suppression tuning (never auto-apply). Weekly local digest.
+- [ ] **P3.3 Cross-detector correlation and timeline.** Merge findings by
+  subject/entity/time into an incident timeline; identity is explicit and
+  dataset-scoped; show independent detector votes rather than one giant score.
+- [ ] **P3.4 Attack coverage map.** Map hunts to MITRE ATT&CK techniques and
+  required data sources; show what is covered, untested, or blind due to absent
+  logs. Keep Coverage honest about inference vs evidence.
+- [ ] **P3.5 Source connector roadmap.** Prioritize analyst demand: Windows
+  Security EVTX/Sysmon, generic JSON/syslog, Microsoft 365/Azure/AWS exports,
+  more firewall formats. Each connector has parser fixtures, row-count/skip
+  reporting, and raw-line retention where possible.
+- [ ] **P3.6 Detection expansion with evidence budget.** DNS (homoglyph,
+  resolver abuse), TLS/HTTP, identity/auth (password spray, impossible travel),
+  exfil, lateral movement, and cloud control-plane hunts. Add only with
+  labeled fixtures and clear false-positive controls.
+- [ ] **P3.7 Reproducible investigation exports.** Save/export a run manifest
+  (dataset IDs, hunt versions, thresholds, filters, feedback) and optionally
+  render a shareable Markdown/HTML report for a ticket. Keep notebook starter
+  compatible.
+- [ ] **P3.8 Local LLM briefing, done honestly.** Optional loopback-only model
+  endpoint, explicit preview of what will be sent, redaction choices, visible
+  "untrusted suggestion" framing, and no default external network calls.
+  Evaluate briefing quality against analyst-written summaries.
+- [ ] **P3.9 Extensibility contract.** If user-defined hunts/connectors are
+  needed, define a documented local module interface and safety boundaries,
+  with a registry and tests. Do not build a plugin marketplace.
+
+### Later / explicit non-goals
+
+- Real-time streaming capture and active blocking/response.
+- Full SIEM log management, long-term archival, or distributed correlation.
+- Cloud sync, shared team accounts, and hosted telemetry.
+- Auto-closing findings or autonomous containment based on a score.
+- Cross-dataset host identity without an explicit asset identity design.
+
+## 4. Recommended execution order
+
+1. **Stabilize first:** P0.1 -> P0.2 -> P0.3 -> P0.4 -> P0.5.
+2. **Make the loop obvious:** P2.1/P2.2 foundations, then P1.1, P1.2, P1.4,
+   P1.5, P1.7, P1.8 in small vertical slices.
+3. **Remove scale traps:** P2.3, P2.4, P2.5, P2.6, then P2.7/P2.8/P2.9.
+4. **Raise detection quality:** P3.1 first, then P3.2/P3.3/P3.4 and new hunts
+   only with evaluation evidence.
+
+## 5. Open decisions for the owner
+
+- Is the LLM briefing allowed to call a remote model at all, or loopback only?
+- Is single-analyst local still the hard scope, or should MSSP client reports
+  and per-client packs become first-class?
+- Which data sources are the next 3 must-support inputs (EVTX/Sysmon vs cloud
+  vs more firewall)?
+- Is a "case" a lightweight note/finding workspace or a real incident entity?
+- What is the largest real dataset the tool must stay comfortable on (100k,
+  1M, 10M events)?

@@ -2,7 +2,8 @@
 
 Threat hunting for SOC teams. Import DNS query logs your analysts export as
 CSV, then diff each new export against a stored baseline to instantly see
-NEW, REMOVED, and CHANGED hostnames per customer. Import Zeek TSV logs
+NEW, REMOVED, and CHANGED hostnames per customer. Diff imported Zeek event
+windows the same way to surface first-seen destinations. Import Zeek TSV logs
 (conn/dns/http) and SIEM CSV exports (FortiOS/IIS), and run network hunts:
 beaconing, FFT beacon detection, long connections, volume outliers, DNS
 tunneling/DGA, DNS clustering, ML host anomalies, and an ensemble ranking.
@@ -38,6 +39,7 @@ th diff --file today.csv -t acme --latest     # baseline = most recent import
 # 3. or diff two datasets you already imported
 th import week25.csv -t acme
 th diff -t acme --from week24 --to week25
+th diff -t acme --from zeek-w1 --to zeek-w2   # event windows: first-seen destinations
 
 # 4. exports for evidence / other tools
 th diff --file week25.csv -t acme --against week24 --json
@@ -46,10 +48,13 @@ th diff --file week25.csv -t acme --against week24 --csv findings.csv
 # 5. inventory
 th list -t acme
 th tenants
+th delete-dataset -t acme -l week24   # remove a stored dataset and its rows
 ```
 
 Terminal output truncates each section (default 50 rows, `--limit N` to
-raise). `--json` / `--csv` always contain the complete diff.
+raise). `--json` / `--csv` always contain the complete diff. In the
+dashboard's Baseline diff tab, `download CSV` streams the same complete
+diff through `/api/diff-csv`.
 
 ## Zeek logs & hunts
 
@@ -76,6 +81,41 @@ th hunt beaconing -t acme --min-conns 10 --max-cv 0.1 --min-interval 30s
 th hunt long-conns -t acme --min-duration 2h
 th hunt volume -t acme --by dst
 th hunt dnstunnel -t acme --min-conns 50
+
+# known-bad indicators (domain, IP or CIDR) cross-checked against DNS baselines and events
+th intel-add 203.0.113.66 -t acme --note "feed or ticket"
+th intel-import feed.txt -t acme
+th intel-list -t acme
+th hunt intel -t acme -l zeek-test
+th intel-remove --id 1 -t acme
+
+# tenant allow-list rules and per-hunt severity thresholds
+th suppress -t acme --hunt beaconing --pattern 203.0.113.66 --note "known fixture"
+th suppressions -t acme
+th unsuppress -t acme --id 1
+th threshold-set beaconing 60 -t acme
+th thresholds -t acme
+th threshold-remove beaconing -t acme
+
+# analyst feedback: re-score matching findings (confirmed +10, false positive halves)
+th feedback-set 203.0.113.66 -t acme --hunt beaconing --verdict confirmed --note "known C2"
+th feedback -t acme
+th feedback-remove --id 1 -t acme
+
+# scheduled hunts (same table the dashboard timer runs)
+th schedule-add beaconing --every 60 -l zeek-test -t acme
+th schedule-list -t acme
+th schedule-run --id 1 -t acme
+th schedule-runs --id 1 --limit 10 -t acme
+th schedule-remove --id 1 -t acme
+
+# raw event search (newest first; src/dst/port/proto are exact, text is substring;
+# SIEM events keep their original log line, searchable via -q and exported in --csv)
+th events -t acme -l zeek-test --src 10.0.0.5 --proto tcp
+th events -t acme -q 203.0.113.66
+th events -t acme --port 443 --from 2026-10-31T10:00:00Z --to 2026-10-31T11:00:00Z
+th events -t acme -q example.com --limit 20 --json
+th events -t acme --proto tcp --csv events.csv # all matching rows; an explicit --limit caps the export
 ```
 
 Scores are 0-100 and are triage aids, not verdicts: beaconing blends interval
@@ -97,8 +137,40 @@ th ml-train -t acme -l zeek-jan1    # ~30+ hosts needed; seconds on CPU
 th hunt ml-anomaly -t acme          # score hosts against the trained model
 ```
 
-Models are per-tenant (`<db-dir>/models/<tenant>.json`) and are retrained by
-running `ml-train` again. `ensemble` merges every detector's output into one
+For SIEM log lines, a second per-tenant model learns the normal shape of each
+event's retained original log line (`events.raw_line`, timestamps stripped)
+with BPE tokenization and a Conv1D autoencoder, then ranks lines it reconstructs
+worst and shows the tokens driving the score:
+
+```sh
+th ml-train-lines -t acme -l fw-jan1   # 20+ retained SIEM raw lines needed
+th hunt ml-lines -t acme               # log lines that fit the model worst
+```
+
+For encrypted traffic, a protocol-prefix classifier models the first 16 payload
+bytes as 128 binary features (Hoelzer's approach): each prefix is a labeled
+class, and the neural net flags prefixes whose best-class confidence falls
+below the threshold. Capture prefixes with the included Zeek script
+(`scripts/classify-prefix.zeek`, which logs `classify_prefix` ahead of your
+local Zeek config), import the resulting log, train, then scan:
+
+```sh
+th import-prefixes classify_prefix.log -t acme -l sensor1
+th ml-train-proto -t acme -l sensor1     # 12+ labeled prefixes, at least 2 classes
+th proto-scan -t acme -l sensor1 --min-confidence 0.95 --limit 25
+```
+
+Labeled CSV (`prefix,label`, hex prefixes) works too, and both Zeek logs and
+CSV files may be gzip-compressed (`.log.gz` / `.csv.gz`). A prefix scan is
+explainable: it reports the predicted class and confidence for the lowest-
+confidence prefixes, and `--json` emits the same rows for scripting.
+
+Models are per-tenant (`<db-dir>/models/<tenant>.json`,
+`<tenant>-lines.json`, and `<tenant>-proto.json`) and are retrained by running
+the matching `ml-train` command again. The dashboard's Model status table
+shows each model as not trained, trained, or stale (its training dataset was
+deleted or re-imported after training); `th models -t acme [--json]` and
+`GET /api/models?tenant=X` return the same status as text or JSON. `ensemble` merges every detector's output into one
 ranked triage queue - a host flagged by multiple independent detectors ranks
 correspondingly higher. Techniques follow David Hoelzer's public threat-
 hunting work (see `docs/ML-RESEARCH.md`).
@@ -109,8 +181,10 @@ Many SIEMs export raw events as a wrapper CSV where one column (`Raw Event
 Log`) contains the original log line. Venatic parses those rows directly:
 
 - **FortiOS** KV lines: `type=traffic` (src/dst IP+port, proto, duration,
-  bytes) and `type=utm subtype=dns` (qname, qtype, rcode). The KV tokenizer
-  survives malformed quotes seen in real exports; timestamps use the export's
+  bytes), `type=utm subtype=dns` (qname, qtype, rcode), and webfilter rows
+  (`type=utm subtype=webfilter` or legacy `type=webfilter`: hostname, url,
+  HTTP method, user agent, src/dst, zones). The KV tokenizer survives
+  malformed quotes seen in real exports; timestamps use the export's
   `date`/`time`/`tz` fields.
 - **IIS / W3C** lines (detected by the `IISWebLog` marker): method, URI,
   status, user agent, cs-host, bytes, time-taken.
@@ -120,8 +194,12 @@ th import-siem export.csv -t acme -l fortigate-week42
 ```
 
 Rows that are empty or carry an unsupported log type are counted and
-reported, never fatal. Note: SIEM exports are often capped (e.g. 10,000
-rows) - check the export footer before drawing conclusions.
+reported, never fatal. Empty `Raw Event Log` rows are skipped; unsupported
+raw lines are retained as raw-only events (their timestamp is extracted when
+the line carries one). Mapped and raw-only rows both keep the original log
+line in `events.raw_line` - searchable through `th events -q` / the dashboard
+text search, included in CSV exports, and used by the log-line model. Note: SIEM exports are often capped
+(e.g. 10,000 rows) - check the export footer before drawing conclusions.
 
 ## CSV format
 
@@ -146,7 +224,13 @@ truncation only.
   or a data collection problem)
 - **CHANGED**: present in both but query count moved (beaconing spikes)
 
-CSV export columns: `type,hostname,count_baseline,count_incoming`.
+For event datasets the same diff groups rows by destination - `dst_host` when
+the event carries one, otherwise `dst_ip` - and counts events per destination.
+Mixed DNS/event pairs are rejected; `--file` still compares against a DNS
+baseline, and `--latest` picks the newest DNS baseline.
+
+CSV export columns: `type,hostname,count_baseline,count_incoming` for DNS; the
+second column is `destination` for event datasets.
 
 ## Dashboard (`venatic serve`)
 
@@ -158,17 +242,41 @@ th serve          # opens http://127.0.0.1:8422 in your browser
 th serve --port 9000 --no-open
 ```
 
-- pick a tenant, browse datasets, run DNS diffs with NEW/REMOVED/CHANGED
-  sections and top-host tables
-- run all eight hunts over any events dataset; beaconing and DNS-tunnel
+- pick a tenant, browse and remove stored datasets, import Zeek/SIEM/DNS CSV/
+  protocol-prefix datasets, train the host, log-line, and protocol-prefix models
+  and see which models are trained or stale, scan prefix anomalies, search raw
+  event rows on the Data tab
+  (source/destination IP, destination port, protocol, an inclusive local-time
+  window and free-text across IPs, host, URI, user agent, DNS answers and raw
+  SIEM log lines; the table shows the newest 200 matches and download CSV exports
+  all matches), run baseline diffs
+  (DNS names or event destinations) with NEW/REMOVED/CHANGED sections and
+  top-host tables
+- run all hunts over any events dataset; beaconing and DNS-tunnel
   candidates get score bars, volume gets a chart of the top talkers, DNS
-  clustering gets a PCA scatter, ensemble gets one merged queue
+  clustering gets a PCA scatter, ensemble gets one merged queue; the Intel
+  tab manages known-bad indicators and scans DNS baselines or event traffic;
+  the Allow-list tab manages tenant allow-list rules and per-hunt severity
+  thresholds (findings scored below the floor are hidden from hunts and the
+  ensemble queue); analyst feedback rules (confirmed or false positive) re-score
+  matching findings without hiding them and are managed from the same tab or
+  the finding note editor; the Hunting book tab keeps tenant-scoped notes on findings
+  and saved triage queue views for the next shift; the Schedules tab saves
+  recurring hunt assignments and shows each run's last result plus recent run
+  history, and the dashboard timer executes due ones
 - every screen is backed by the same JSON API the CLI uses (`/api/tenants`,
-  `/api/datasets`, `/api/diff`, `/api/hunt?tenant=X&hunt=Y[&label=Z]`) - pipe
-  it into your own tooling if you want
+  `/api/datasets`, `/api/diff`, `/api/hunt?tenant=X&hunt=Y[&label=Z]`,
+  `/api/events?tenant=X&label=Y[&src=&dst=&port=&proto=&from=&to=&q=&limit=]`,
+  `/api/events-csv?tenant=X&label=Y[&src=&dst=&port=&proto=&from=&to=&q=]`
+  (`from`/`to` are inclusive ISO 8601 timestamps with timezone or date-only UTC),
+  `/api/ml-proto-train`, `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`,
+  `/api/models?tenant=X`, `/api/schedules`,
+  `/api/schedule-runs?tenant=X&scheduleId=Y&limit=Z`) - pipe it
+  into your own tooling if you want
 
-Large diffs are capped at 5,000 rows per section in the UI (the CLI's
-`--csv` export has no cap).
+Large diffs are capped at 5,000 rows per section in the UI; `download CSV` on
+Baseline diff and the CLI `--csv` export stream the complete diff. Raw-event
+search displays at most 200 rows, while its CSV export streams every match.
 
 ## Tests
 
