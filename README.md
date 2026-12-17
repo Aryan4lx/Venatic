@@ -273,8 +273,12 @@ back to it
 - pick a tenant on Data & models: one Import panel accepts a server path or
   browser files/folder, auto-detects the source kind from the contents,
   previews parsed row/skip counts and replacement status before importing, and
-  offers a Try a sample dataset action; the pane is split into anchored
-  Import / Search / Models / Datasets sections (`#tab=data&sec=...`). Browse
+  offers a Try a sample dataset action and a Load demo tenant action (the
+  offline demo tenant has synthetic beacon/long-connection events plus two DNS
+  baselines for the full import -> run -> triage -> note -> schedule -> report
+  loop); the Overview start guide also offers the demo loader when empty; the
+  pane is split into anchored Import / Search / Models / Datasets sections
+  (`#tab=data&sec=...`). Browse
   and remove stored datasets, train the host, log-line, and protocol-prefix
   models and see which models are trained or stale, scan prefix anomalies,
   and search raw event rows on the Investigate -> Events view

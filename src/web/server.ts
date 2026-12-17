@@ -38,7 +38,7 @@ import { generateEvidence, type EvidenceRequest } from '../evidence.js';
 import { csvRow } from '../csvout.js';
 import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanProtoAnomalies } from '../prefixes.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns } from '../schedules.js';
-import { seedSampleDataset } from '../sample.js';
+import { seedDemoTenant, seedSampleDataset, type DemoResult } from '../sample.js';
 
 export interface ServeOpts {
   db?: string;
@@ -270,6 +270,12 @@ function handleImportSample(db: DatabaseSync, b: SampleBody): SampleResult {
   if (!b.tenant) throw new Error('tenant is required');
   const r = seedSampleDataset(db, b.tenant, b.replace === true);
   return { ok: true, ...r };
+}
+
+interface DemoBody { replace?: boolean }
+
+function handleDemoTenant(db: DatabaseSync, b: DemoBody): DemoResult & { ok: true } {
+  return { ok: true, ...seedDemoTenant(db, b.replace === true) };
 }
 
 interface TrainBody { tenant?: string; label?: string; epochs?: number }
@@ -572,6 +578,8 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           return sendJson(res, 200, await handleImportPreview(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportPreviewBody));
         case req.method === 'POST' && url.pathname === '/api/import-sample':
           return sendJson(res, 200, handleImportSample(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as SampleBody));
+        case req.method === 'POST' && url.pathname === '/api/demo-tenant':
+          return sendJson(res, 200, handleDemoTenant(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as DemoBody));
         case req.method === 'POST' && url.pathname === '/api/ml-train':
           return sendJson(res, 200, await handleMlTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody));
         case req.method === 'POST' && url.pathname === '/api/ml-lines-train':

@@ -151,9 +151,11 @@ M = a few sessions, L = multi-session.
   4.10.3 showing 0 violations at 1440x1000 and 390x844, skip link, labelled
   controls, landmark/tablist fixes, keyboard-scrollable table regions, touch
   targets, chart fallbacks, and the checklist in `docs/ACCESSIBILITY.md`.
-- [ ] **P1.9 Deterministic sample and first-run experience.** Ship synthetic
+- [x] **P1.9 Deterministic sample and first-run experience.** Ship synthetic
   sample data and a "load demo tenant" button; verify the whole import -> run
-  all -> triage -> note -> schedule -> report loop offline.
+  all -> triage -> note -> schedule -> report loop offline. Shipped via
+  `POST /api/demo-tenant`, the Load demo tenant buttons on Overview and Data &
+  models, and `seedDemoTenant` with synthetic events plus two DNS baselines.
 
 ### P2 - Architecture for scale and longevity
 

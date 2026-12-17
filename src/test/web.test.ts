@@ -1538,6 +1538,34 @@ test('POST /api/import-sample creates and replaces the synthetic sample dataset'
   assert.match(missingTenant.body.error, /tenant is required/);
 });
 
+test('POST /api/demo-tenant seeds deterministic demo data for the first-run workflow', async () => {
+  const created = await postJson('/api/demo-tenant', {});
+  assert.equal(created.status, 200);
+  assert.equal(created.body.ok, true);
+  assert.equal(created.body.tenant, 'demo');
+  assert.equal(created.body.rows, 52);
+  assert.deepEqual(created.body.datasets.map((d: any) => [d.label, d.kind, d.rows]), [
+    ['demo-events', 'events', 46],
+    ['demo-dns-week1', 'dns', 3],
+    ['demo-dns-week2', 'dns', 3],
+  ]);
+  assert.ok(created.body.summary.some((s: string) => /synthetic demo tenant/.test(s)));
+  const listed = await getJson('/api/datasets?tenant=demo');
+  assert.equal(listed.body.length, 3);
+  const beacon = await getJson('/api/hunt?tenant=demo&hunt=beaconing&min-conns=20');
+  assert.equal(beacon.status, 200);
+  assert.ok(beacon.body.findings.length >= 1, 'demo beacon is huntable');
+  const longs = await getJson('/api/hunt?tenant=demo&hunt=long-conns');
+  assert.equal(longs.body.findings.length, 1, 'demo long connection is huntable');
+  const again = await postJson('/api/demo-tenant', {});
+  assert.equal(again.status, 400);
+  assert.match(again.body.error, /already has datasets/);
+  const replaced = await postJson('/api/demo-tenant', { replace: true });
+  assert.equal(replaced.status, 200);
+  assert.equal(replaced.body.rows, 52);
+  assert.equal((await getJson('/api/datasets?tenant=demo')).body.length, 3);
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);
