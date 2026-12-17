@@ -217,7 +217,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, misconfigurations, ML outliers, isolation forest host outliers, known-bad intel hits - and ranks everything into one triage queue.">?</span>
+      <span class="help" tabindex="0" title="Runs every ready detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, misconfigurations, ML outliers, isolation forest host outliers, known-bad intel hits - and ranks everything into one triage queue. Detectors whose model is untrained or stale are skipped with a reason.">?</span>
       <button id="brief">Briefing</button>
       <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the LLM configured on the server for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL. By default the endpoint must be loopback (localhost, 127.0.0.1, ::1) so findings stay on this machine; only set THREATHUNT_LLM_ALLOW_REMOTE=1 if you intend to send findings JSON to a remote endpoint.">?</span>
     </div>
@@ -1833,59 +1833,76 @@ async function runAll() {
   setBusy($('runAll'), true);
   book.editor = null;
   book.opener = null;
-  out.innerHTML = '<div class="empty">hunting...</div>';
+  out.innerHTML = '<div class="empty">checking hunts...</div>';
   const bookLoad = Promise.all([loadBook(), loadFeedback()]).catch(() => {});
-  const names = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'iso-forest', 'misconfig', 'intel', 'ml-anomaly', 'ml-lines', 'ensemble'];
-  const ML_ANOMALY = names.indexOf('ml-anomaly');
-  const ML_LINES = names.indexOf('ml-lines');
-  const ENSEMBLE = names.length - 1;
   try {
-    // allSettled: ML hunts legitimately 400 before their model has been trained
-    const settled = await Promise.allSettled(names.map((n) => api('/api/hunt', { hunt: n, label })));
+    const catalog = await api('/api/hunts', { label });
+    if (gen !== renderGen) return;
+    const all = Array.isArray(catalog.hunts) ? catalog.hunts : [];
+    const ready = all.filter((h) => h.ready);
+    const skipped = all.filter((h) => !h.ready);
+    out.textContent = '';
+    const progress = document.createElement('div');
+    progress.className = 'empty';
+    progress.textContent = `hunting 0/${ready.length}...`;
+    out.appendChild(progress);
+    let done = 0;
+    const settled = await Promise.allSettled(ready.map(async (h) => {
+      try { return await api('/api/hunt', { hunt: h.id, label }); }
+      finally {
+        done++;
+        const progress = out.querySelector('.empty');
+        if (gen === renderGen && progress) progress.textContent = `hunting ${done}/${ready.length}...`;
+      }
+    }));
     await bookLoad;
     if (gen !== renderGen) { if (out.querySelector('.empty') && out.children.length === 1) out.innerHTML = ''; return; }
-    const get = (i) => (settled[i].status === 'fulfilled' ? settled[i].value : null);
-    const results = names.map((_, i) => get(i));
-    const meta = (results.find((r) => r) ?? { dataset: null }).dataset;
-    const mlError = settled[ML_ANOMALY].status === 'rejected' ? settled[ML_ANOMALY].reason?.message : null;
-    const mlLinesError = settled[ML_LINES].status === 'rejected' ? settled[ML_LINES].reason?.message : null;
-    const errs = [...new Set(settled.map((s, i) => (s.status === 'rejected' && i !== ML_ANOMALY && i !== ML_LINES) ? (s.reason?.message ?? 'failed') : null).filter(Boolean))];
-    const any = (i, fn) => (results[i] ? fn(results[i]) : '');
-    const someFindings = results.some((r, i) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
+    const byHunt = {};
+    const errs = [];
+    ready.forEach((h, i) => {
+      const s = settled[i];
+      if (s.status === 'fulfilled') byHunt[h.id] = s.value;
+      else errs.push(`${h.id}: ${s.reason?.message ?? 'failed'}`);
+    });
+    const results = Object.values(byHunt);
+    const meta = (results.find((r) => r?.dataset) ?? { dataset: null }).dataset;
+    const any = (id, fn) => (byHunt[id] ? fn(byHunt[id]) : '');
+    const someFindings = results.some((r) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
     const belowThreshold = results.reduce((n, r) => n + (r?.belowThreshold ?? 0), 0);
     setHtml(out, `
       <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
+      ${skipped.length ? `<div class="meta">skipped: ${esc(skipped.map((h) => `${h.id} (${h.reason ?? 'not ready'})`).join('; '))}</div>` : ''}
       ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
       ${belowThreshold ? `<div class="meta">${belowThreshold} finding(s) hidden below severity thresholds</div>` : ''}
-      ${results[ENSEMBLE] ? renderEnsemble(results[ENSEMBLE].findings, results[ENSEMBLE].suppressed, results[ENSEMBLE].belowThreshold) : ''}
-      ${any(0, (r) => renderBeaconing(r.findings))}
-      ${any(1, (r) => renderFftBeacons(r.findings))}
-      ${any(2, (r) => renderLongConns(r.findings))}
-      ${any(3, (r) => renderVolume(r.findings))}
-      ${any(4, (r) => renderDnsTunnel(r.findings))}
-      ${any(5, (r) => renderDnsClusters(r.findings))}
-      ${any(6, (r) => renderLateral(r.findings))}
-      ${any(7, (r) => renderScan(r.findings))}
-      ${any(8, (r) => renderTransfer(r.findings))}
-      ${any(9, (r) => renderExfil(r.findings))}
-      ${any(10, (r) => renderPolicy(r.findings))}
-      ${any(11, renderGaps)}
-      ${results[12] ? renderWeb(results[12].findings) : ''}
-      ${any(13, (r) => renderDdnsC2(r.findings))}
-      ${any(14, (r) => renderResponseOutlier(r.findings))}
-      ${any(15, (r) => renderPcr(r.findings))}
-${any(16, (r) => renderIngress(r.findings))}
-${any(17, (r) => renderRareUri(r.findings))}
-${any(18, (r) => renderDga(r.findings))}
-${any(19, (r) => renderAuthBrute(r.findings))}
-${any(20, (r) => renderFastFlux(r.findings))}
-${any(21, (r) => renderIsoForest(r.findings))}
-      ${any(22, (r) => renderMisconfig(r.findings))}
-      ${any(23, (r) => renderIntelHits(r.findings))}
-      ${results[ML_LINES] ? renderLogLines(results[ML_LINES].findings) : mlLinesError ? `<h2>Log-line outliers - autoencoder</h2><div class="empty">${esc(mlLinesError)}</div>` : ''}
-      ${results[ML_ANOMALY] ? renderMl(results[ML_ANOMALY].findings) : mlError ? `<h2>Population outliers - autoencoder</h2><div class="empty">${esc(mlError)}</div>` : ''}
-      ${!someFindings ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
-    mountVolumeChart(results[3]?.findings ?? []);
+      ${byHunt.ensemble ? renderEnsemble(byHunt.ensemble.findings, byHunt.ensemble.suppressed, byHunt.ensemble.belowThreshold) : ''}
+      ${any('beaconing', (r) => renderBeaconing(r.findings))}
+      ${any('fft-beacons', (r) => renderFftBeacons(r.findings))}
+      ${any('long-conns', (r) => renderLongConns(r.findings))}
+      ${any('volume', (r) => renderVolume(r.findings))}
+      ${any('dnstunnel', (r) => renderDnsTunnel(r.findings))}
+      ${any('dns-clusters', (r) => renderDnsClusters(r.findings))}
+      ${any('lateral', (r) => renderLateral(r.findings))}
+      ${any('scan', (r) => renderScan(r.findings))}
+      ${any('transfer', (r) => renderTransfer(r.findings))}
+      ${any('exfil', (r) => renderExfil(r.findings))}
+      ${any('policy', (r) => renderPolicy(r.findings))}
+      ${any('gaps', renderGaps)}
+      ${byHunt.web ? renderWeb(byHunt.web.findings) : ''}
+      ${any('ddns-c2', (r) => renderDdnsC2(r.findings))}
+      ${any('resp-outlier', (r) => renderResponseOutlier(r.findings))}
+      ${any('pcr', (r) => renderPcr(r.findings))}
+      ${any('ingress', (r) => renderIngress(r.findings))}
+      ${any('rare-uri', (r) => renderRareUri(r.findings))}
+      ${any('dga', (r) => renderDga(r.findings))}
+      ${any('auth-brute', (r) => renderAuthBrute(r.findings))}
+      ${any('fast-flux', (r) => renderFastFlux(r.findings))}
+      ${any('iso-forest', (r) => renderIsoForest(r.findings))}
+      ${any('misconfig', (r) => renderMisconfig(r.findings))}
+      ${any('intel', (r) => renderIntelHits(r.findings))}
+      ${byHunt['ml-lines'] ? renderLogLines(byHunt['ml-lines'].findings) : ''}
+      ${byHunt['ml-anomaly'] ? renderMl(byHunt['ml-anomaly'].findings) : ''}
+      ${!someFindings && ready.length ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
+    mountVolumeChart(byHunt.volume?.findings ?? []);
     mountClusterChart();
     mountQueue();
   } catch (err) { if (gen === renderGen) showError(out, err); }

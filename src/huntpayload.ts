@@ -20,8 +20,39 @@ import { filterSuppressed, filterEnsembleRows, filterDnsClusterResult, filterRep
 import { listSuppressions } from './suppressions.js';
 import { listFeedback, applyFeedbackRows, applyFeedbackEnsembleRows, applyFeedbackDnsClusterResult } from './feedback.js';
 import { listThresholds, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
+import { listModels } from './models.js';
 
 export const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'] as const;
+
+export interface HuntReadiness {
+  id: string;
+  ready: boolean;
+  reason?: string;
+}
+
+/** Per-hunt readiness for a tenant and optional dataset label: dataset compatibility plus trained model state. */
+export function huntReadiness(db: DatabaseSync, dbPath: string, tenant: string, label: string | null): HuntReadiness[] {
+  const models = new Map(listModels(db, dbPath, tenant).map((m) => [m.kind, m]));
+  return HUNT_NAMES.map((id): HuntReadiness => {
+    try {
+      if (id === 'intel') resolveIntelDataset(db, tenant, label);
+      else if (id === 'inventory' && label === null) inventoryDataset(db, tenant);
+      else resolveEventsDataset(db, tenant, label);
+    } catch (err) {
+      return { id, ready: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+    let modelKind: 'host' | 'logline' | null = null;
+    if (id === 'ml-anomaly') modelKind = 'host';
+    else if (id === 'ml-lines') modelKind = 'logline';
+    if (modelKind) {
+      const m = models.get(modelKind);
+      if (!m || !m.exists) return { id, ready: false, reason: 'model not trained - train it on the Data & models tab' };
+      if (!m.valid) return { id, ready: false, reason: `model unreadable - retrain${m.error ? ` (${m.error})` : ''}` };
+      if (m.stale) return { id, ready: false, reason: `model stale - retrain${m.staleReason ? ` (${m.staleReason})` : ''}` };
+    }
+    return { id, ready: true };
+  });
+}
 
 export function resolveEventsDataset(db: DatabaseSync, tenant: string, label: string | null): Dataset {
   const ds = label ? getDataset(db, tenant, label) : latestDataset(db, tenant, 'events');

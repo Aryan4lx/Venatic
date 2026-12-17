@@ -1376,6 +1376,26 @@ test('POST /api/brief caps the prompt at 100 rows with a note', async () => {
   });
 });
 
+test('GET /api/hunts reports dataset compatibility and model readiness', async () => {
+  const ready = await getJson('/api/hunts?tenant=acme&label=zeek-test');
+  assert.equal(ready.status, 200);
+  const byId = new Map<string, any>(ready.body.hunts.map((h: any) => [h.id, h]));
+  assert.equal(byId.get('beaconing')?.ready, true);
+  assert.equal(byId.get('intel')?.ready, true);
+  assert.equal(byId.get('ml-anomaly')?.ready, false);
+  assert.match(byId.get('ml-anomaly')?.reason, /not trained/);
+  assert.equal(byId.get('ml-lines')?.ready, false);
+  const dns = await getJson('/api/hunts?tenant=acme&label=week1');
+  assert.equal(dns.status, 200);
+  const dnsById = new Map<string, any>(dns.body.hunts.map((h: any) => [h.id, h]));
+  assert.equal(dnsById.get('intel')?.ready, true);
+  assert.equal(dnsById.get('beaconing')?.ready, false);
+  assert.match(dnsById.get('beaconing')?.reason, /DNS baseline/);
+  assert.equal(dnsById.get('ml-anomaly')?.ready, false);
+  const noTenant = await getJson('/api/hunts?label=zeek-test');
+  assert.equal(noTenant.status, 400);
+});
+
 test('ml-lines training and hunt routes work over HTTP', async () => {
   const ds = createDataset(db, 'lines-gui', 'lines-events', 'events');
   const ins = db.prepare('INSERT INTO events (dataset_id, raw_line) VALUES (?, ?)');
@@ -1392,6 +1412,9 @@ test('ml-lines training and hunt routes work over HTTP', async () => {
   assert.equal(hunt.status, 200, hunt.body.error);
   assert.equal(hunt.body.findings.length, 3);
   assert.ok(hunt.body.findings.every((f: any) => typeof f.score === 'number' && f.line.length > 0));
+  const readiness = await getJson('/api/hunts?tenant=lines-gui&label=lines-events');
+  const ready = readiness.body.hunts.find((h: any) => h.id === 'ml-lines');
+  assert.equal(ready.ready, true);
 });
 
 test('server closes cleanly', () => {

@@ -32,7 +32,7 @@ import { listThresholds, setThreshold, removeThreshold } from '../thresholds.js'
 import { listFeedback, setFeedback, removeFeedback } from '../feedback.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
-import { huntPayload, resolveEventsDataset } from '../huntpayload.js';
+import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
 import { csvRow } from '../csvout.js';
 import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanProtoAnomalies } from '../prefixes.js';
@@ -721,6 +721,12 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const id = typeof b.id === 'number' ? b.id : Number(b.id);
           if (!findSchedule(db, b.tenant.trim(), id)) throw new Error(`no schedule #${id}`);
           return sendJson(res, 200, await runSchedule(db, dbPath, id));
+        }
+        case url.pathname === '/api/hunts': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const label = url.searchParams.get('label');
+          return sendJson(res, 200, { tenant, datasetLabel: label, hunts: huntReadiness(db, dbPath, tenant, label) });
         }
         case url.pathname === '/api/hunt': {
           const tenant = url.searchParams.get('tenant');
