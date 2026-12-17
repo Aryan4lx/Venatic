@@ -88,7 +88,10 @@
   #lock h2 { margin: 0; grid-column: 1 / -1; }
   #lock .hint { margin: 0; grid-column: 1 / -1; }
   #lock button { grid-column: 2; justify-self: start; }
-  .scopebar { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+  .scopebar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .ctx-field { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+  .scopebar select { min-width: 0; max-width: 100%; }
+  .ctx-chip { color: var(--muted); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px; background: var(--panel); white-space: normal; overflow-wrap: anywhere; }
   .lbl { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
   .help {
     display: inline-flex; width: 17px; height: 17px; flex: none; align-items: center; justify-content: center;
@@ -180,19 +183,13 @@
     #dsListOut th, #dsListOut td { padding: 5px 6px; }
     #modelStatusOut table { display: table; min-width: 640px; }
     .bar { width: 90px; }
-    .chip { min-width: 90px; padding: 6px 10px; }
-    .scopebar { flex-wrap: wrap; }  }
+    .chip { min-width: 90px; padding: 6px 10px; }  }
 </style>
 </head>
 <body>
 <header>
   <h1>venatic<span>.</span></h1>
   <div class="sub">threat hunting for SOC teams</div>
-  <div style="margin-left:auto; display:flex; gap:8px; align-items:center">
-    <span class="sub">tenant</span>
-    <select id="tenant"></select>
-    <span class="help" tabindex="0" title="A customer or environment - all imports, hunts and ML models are scoped to one tenant.">?</span>
-  </div>
 </header>
 <nav class="tabbar" aria-label="dashboard sections" role="tablist">
   <button class="tab active" data-tab="hunts" role="tab" aria-selected="true" aria-controls="tab-hunts" id="tabbtn-hunts">Hunts</button>
@@ -207,10 +204,20 @@
   <button class="tab" data-tab="data" role="tab" aria-selected="false" aria-controls="tab-data" id="tabbtn-data" tabindex="-1">Data &amp; models</button>
 </nav>
 <main>
-  <div class="scopebar" id="scopebar">
-    <span class="lbl">events dataset</span>
-    <select id="huntDs"></select>
-    <span class="help" tabindex="0" title="The imported Zeek/SIEM traffic to hunt on - the newest dataset is preselected.">?</span>
+  <div class="scopebar" id="scopebar" aria-label="active context">
+    <span class="ctx-field">
+      <label class="lbl" for="tenant">tenant</label>
+      <select id="tenant"></select>
+      <span class="help" tabindex="0" title="A customer or environment - all imports, hunts and ML models are scoped to one tenant.">?</span>
+    </span>
+    <span class="ctx-field">
+      <label class="lbl" for="huntDs">dataset</label>
+      <select id="huntDs"></select>
+      <span class="help" tabindex="0" title="The active events dataset for hunts, triage, network map, event search and exports. Changing it here updates the event dataset pickers in other tabs.">?</span>
+    </span>
+    <span class="ctx-chip" id="ctxModels">models: -</span>
+    <span class="ctx-chip" id="ctxLast">last run: -</span>
+    <span class="ctx-chip" id="ctxSched">schedules: -</span>
   </div>
 
   <section id="tab-hunts" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-hunts">
@@ -574,7 +581,8 @@
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
-const state = { tenant: null, datasets: [] };
+const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', models: null, lastRun: null, running: null };
+const TAB_NAMES = new Set([...document.querySelectorAll('.tab')].map((b) => b.dataset.tab));
 // generation token: switching tenant/dataset invalidates in-flight renders from the old scope
 let renderGen = 0;
 let diffPair = null;
@@ -610,8 +618,117 @@ function promptToken() {
   $('lockPw').focus();
 }
 
+// ---------- routing + global context ----------
+function readRoute() {
+  const p = new URLSearchParams(location.hash.replace(/^#/, ''));
+  return { tab: p.get('tab'), tenant: p.get('tenant'), ds: p.get('ds') };
+}
+function routeHash() {
+  const p = new URLSearchParams();
+  if (state.tab) p.set('tab', state.tab);
+  if (state.tenant) p.set('tenant', state.tenant);
+  if (state.datasetLabel) p.set('ds', state.datasetLabel);
+  return `#${p.toString()}`;
+}
+function syncRoute(mode = 'push') {
+  const next = routeHash();
+  if (location.hash === next) return;
+  if (mode === 'replace') history.replaceState(null, '', next);
+  else history.pushState(null, '', next);
+}
+const datasetKey = () => `venatic.dataset.${encodeURIComponent(state.tenant || '')}`;
+const filterKey = (scope) => `venatic.filters.${encodeURIComponent(state.tenant || '')}.${encodeURIComponent(state.datasetLabel || '')}.${scope}`;
+const lastRunKey = (label) => `venatic.lastRun.${encodeURIComponent(state.tenant || '')}.${encodeURIComponent(label || '')}`;
+function readLastRun(label) {
+  if (!state.tenant || !label) return null;
+  try {
+    const v = JSON.parse(localStorage.getItem(lastRunKey(label)) || 'null');
+    return v && typeof v === 'object' && v.at ? v : null;
+  } catch { return null; }
+}
+function pickActiveLabel(events, preferred) {
+  if (!events.length) return '';
+  const route = readRoute();
+  const saved = localStorage.getItem(datasetKey());
+  const candidates = [preferred, route.tenant === state.tenant ? route.ds : null, saved, events[0].label];
+  for (const label of candidates) if (typeof label === 'string' && events.some((d) => d.label === label)) return label;
+  return events[0].label;
+}
+function syncDatasetPickers(label) {
+  for (const id of ['huntDs', 'evDs', 'trainDs', 'linesTrainDs', 'intelDs', 'diffTo', 'schedLabel']) {
+    const sel = $(id);
+    if (sel && [...sel.options].some((o) => o.value === label)) sel.value = label;
+  }
+}
+function selectActiveDataset(label, opts = {}) {
+  if (!state.tenant) return;
+  if (![...$('huntDs').options].some((o) => o.value === label)) return;
+  const prev = state.datasetLabel;
+  state.datasetLabel = label;
+  try { localStorage.setItem(datasetKey(), label); } catch { /* storage unavailable */ }
+  syncDatasetPickers(label);
+  if (prev !== label) {
+    state.lastRun = readLastRun(label);
+    state.running = null;
+    queue.rows = [];
+    queue.datasetLabel = '';
+    diffPair = null;
+    $('diffExport').disabled = true;
+    setHtml($('diffExportOut'), '');
+    setHtml($('diffOut'), '');
+    setHtml($('huntOut'), '<div class="empty">run all hunts to triage the selected dataset</div>');
+    setHtml($('briefOut'), '');
+    setHtml($('evOut'), '');
+    restoreEventFilters();
+    updateContextBar();
+  }
+  if (!opts.silent) syncRoute('push');
+}
+const EV_FILTER_FIELDS = ['evSrc', 'evDst', 'evPort', 'evProto', 'evFrom', 'evTo', 'evQ'];
+function saveEventFilters() {
+  if (!state.tenant || !state.datasetLabel) return;
+  const data = {};
+  for (const id of EV_FILTER_FIELDS) { const el = $(id); if (el) data[id] = el.value; }
+  try { localStorage.setItem(filterKey('events'), JSON.stringify(data)); } catch { /* storage unavailable */ }
+}
+function restoreEventFilters() {
+  let saved = null;
+  if (state.tenant && state.datasetLabel) {
+    try { saved = JSON.parse(localStorage.getItem(filterKey('events')) || 'null'); } catch { saved = null; }
+  }
+  for (const id of EV_FILTER_FIELDS) {
+    const el = $(id);
+    if (!el) continue;
+    el.value = saved && typeof saved[id] === 'string' ? saved[id] : '';
+  }
+}
+function saveQueueFilters() {
+  if (!state.tenant || !state.datasetLabel || !$('qSev')) return;
+  try {
+    localStorage.setItem(filterKey('queue'), JSON.stringify({
+      sev: $('qSev').value, det: $('qDet').value, sort: $('qSort').value,
+      search: $('qSearch').value, grouped: $('qGroup').checked,
+    }));
+  } catch { /* storage unavailable */ }
+}
+function restoreQueueFilters() {
+  if (!state.tenant || !state.datasetLabel || !$('qSev')) return;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(filterKey('queue')) || 'null'); } catch { saved = null; }
+  if (!saved) return;
+  if (['all', 'high', 'medium', 'low'].includes(saved.sev)) $('qSev').value = saved.sev;
+  if (['score', 'subject', 'detector'].includes(saved.sort)) $('qSort').value = saved.sort;
+  const det = typeof saved.det === 'string' && saved.det ? saved.det : 'all';
+  if (det !== 'all') ensureOption($('qDet'), det);
+  $('qDet').value = det;
+  $('qSearch').value = typeof saved.search === 'string' ? saved.search : '';
+  $('qGroup').checked = saved.grouped !== false;
+}
+
 // ---------- tabs ----------
-function showTab(name) {
+function showTab(name, opts = {}) {
+  if (!TAB_NAMES.has(name)) name = 'hunts';
+  state.tab = name;
   for (const b of document.querySelectorAll('.tab')) {
     const on = b.dataset.tab === name;
     b.classList.toggle('active', on);
@@ -619,10 +736,10 @@ function showTab(name) {
     b.tabIndex = on ? 0 : -1;
   }
   for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
-  $('scopebar').hidden = name === 'diff' || name === 'data' || name === 'baseline' || name === 'coverage' || name === 'allow' || name === 'book' || name === 'schedules';
   if (name === 'allow') { loadSuppressions(); loadThresholds(); loadFeedback(); }
   if (name === 'book') loadBook();
   if (name === 'schedules') loadSchedules();
+  if (!opts.restoring) syncRoute('push');
 }
 function fmtBytes(n) {
   if (n === null || n === undefined) return '-';
@@ -675,16 +792,83 @@ btn.disabled = on;
 }
 
 // ---------- tenants + datasets ----------
-async function loadTenants() {
+function modelStatusLabel(s) {
+  if (!s.exists) return 'not trained';
+  if (!s.valid) return 'unreadable';
+  if (s.stale) return 'stale';
+  return 'trained';
+}
+function updateContextBar() {
+  const modelsEl = $('ctxModels');
+  if (!modelsEl) return;
+  const lastEl = $('ctxLast'), schedEl = $('ctxSched');
+  if (!state.tenant) {
+    modelsEl.textContent = 'models: -'; modelsEl.title = '';
+    lastEl.textContent = 'last run: -'; lastEl.title = '';
+    schedEl.textContent = 'schedules: -'; schedEl.title = '';
+    return;
+  }
+  if (state.modelsError) modelsEl.textContent = 'models: unavailable';
+  else if (!state.models) modelsEl.textContent = 'models: loading...';
+  else {
+    const byKind = new Map(state.models.map((m) => [m.kind, m]));
+    const parts = [['host', 'host'], ['logline', 'log-line'], ['prefix', 'prefix']].map(([kind, label]) => {
+      const m = byKind.get(kind);
+      return `${label} ${m ? modelStatusLabel(m) : 'unknown'}`;
+    });
+    modelsEl.textContent = `models: ${parts.join(' · ')}`;
+    modelsEl.title = state.models.filter((m) => !m.exists || !m.valid || m.stale)
+      .map((m) => `${m.label}: ${modelStatusLabel(m)}${m.staleReason ? ` (${m.staleReason})` : ''}`).join('; ');
+  }
+  if (state.running && state.running.label === state.datasetLabel) {
+    lastEl.textContent = 'last run: running...'; lastEl.title = '';
+  } else if (!state.lastRun) {
+    lastEl.textContent = 'last run: never'; lastEl.title = '';
+  } else {
+    const lr = state.lastRun;
+    const bits = [`${lr.findings ?? 0} queued`];
+    if (lr.skipped) bits.push(`${lr.skipped} skipped`);
+    if (lr.errors) bits.push(`${lr.errors} errors`);
+    lastEl.textContent = `last run: ${age(lr.at)} · ${bits.join(' · ')}`;
+    lastEl.title = lr.at;
+  }
+  const rows = schedules.rows || [];
+  if (!rows.length) {
+    schedEl.textContent = 'schedules: none'; schedEl.title = '';
+  } else {
+    const done = rows.filter((s) => s.lastRunAt).sort((a, b) => Date.parse(b.lastRunAt) - Date.parse(a.lastRunAt));
+    if (!done.length) {
+      schedEl.textContent = `schedules: ${rows.length} · none run yet`; schedEl.title = '';
+    } else {
+      const last = done[0];
+      schedEl.textContent = `schedules: ${rows.length} · last ${last.lastStatus === 'ok' ? 'ok' : 'error'} ${age(last.lastRunAt)}`;
+      schedEl.title = `${last.hunt}: ${last.lastMessage || last.lastStatus || ''}`;
+    }
+  }
+}
+
+async function loadTenants(tenantOverride = null) {
   const tenants = await api('/api/tenants');
+  state.tenants = tenants.map((t) => t.tenant);
   const sel = $('tenant');
   setHtml(sel, tenants.map((t) => `<option>${esc(t.tenant)}</option>`).join(''));
   setHtml($('tenantOpts'), tenants.map((t) => `<option value="${esc(t.tenant)}">`).join(''));
-  const last = localStorage.getItem('tenant');
-  if (last && tenants.some((t) => t.tenant === last)) sel.value = last;
   if (tenants.length === 0) {
+    setHtml(sel, '<option value="">no tenants yet</option>');
+    sel.disabled = true;
     state.tenant = null;
     state.datasets = [];
+    state.datasetLabel = '';
+    state.models = null;
+    state.modelsError = false;
+    state.lastRun = null;
+    state.running = null;
+    schedules.tenant = '';
+    schedules.rows = [];
+    schedules.expanded.clear();
+    schedules.history.clear();
+    queue.rows = [];
+    queue.datasetLabel = '';
     renderDsList([]);
     fillDiffSelect($('diffFrom'), [], [], '');
     fillDiffSelect($('diffTo'), [], [], '');
@@ -695,61 +879,74 @@ async function loadTenants() {
     fillSelect($('protoScanDs'), []);
     fillSelect($('intelDs'), []);
     fillSelect($('evDs'), []);
-    setHtml($('evOut'), '');
-    setHtml($('intelListOut'), '');
-    setHtml($('intelScanOut'), '');
-    setHtml($('intelOut'), '');
-    setHtml($('protoTrainOut'), '');
-    setHtml($('protoScanOut'), '');
-    setHtml($('modelStatusOut'), '');
+    for (const id of ['diffOut', 'diffExportOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'coverageOut', 'invOut', 'evOut', 'intelListOut', 'intelScanOut', 'intelOut', 'protoTrainOut', 'protoScanOut', 'modelStatusOut', 'trainOut', 'linesTrainOut']) setHtml($(id), '');
+    restoreEventFilters();
     $('trainForm').querySelector('button').disabled = true;
     $('linesTrainForm').querySelector('button').disabled = true;
     $('protoTrainForm').querySelector('button').disabled = true;
     $('protoScanForm').querySelector('button').disabled = true;
-    showTab('data');
-    $('scopebar').hidden = true;
+    updateContextBar();
+    showTab('data', { restoring: true });
     setHtml($('ingestOut'), '<div class="empty">no tenants yet - type a tenant name above and import your first dataset</div>');
     return;
   }
-  sel.onchange = () => { localStorage.setItem('tenant', sel.value); loadDatasets(); };
+  sel.disabled = false;
+  const route = readRoute();
+  const valid = (t) => typeof t === 'string' && tenants.some((x) => x.tenant === t);
+  const pick = [tenantOverride, route.tenant, state.tenant, localStorage.getItem('tenant')].find(valid) || tenants[0].tenant;
+  sel.value = pick;
+  try { localStorage.setItem('tenant', pick); } catch { /* storage unavailable */ }
+  sel.onchange = () => {
+    try { localStorage.setItem('tenant', sel.value); } catch { /* storage unavailable */ }
+    loadDatasets().then(() => syncRoute('push')).catch(bootFail);
+  };
   await loadDatasets();
 }
 
-async function loadDatasets() {
+async function loadDatasets(preferredLabel = null) {
   const gen = ++renderGen;
   state.tenant = $('tenant').value;
+  state.models = null;
+  state.modelsError = false;
+  state.lastRun = null;
+  state.running = null;
+  state.datasetLabel = '';
+  schedules.rows = [];
+  queue.rows = [];
+  queue.datasetLabel = '';
+  diffPair = null;
+  $('diffExport').disabled = true;
+  updateContextBar();
   const datasets = await api('/api/datasets');
   if (gen !== renderGen) return; // a newer tenant switch superseded this load
   state.datasets = datasets;
   const dns = datasets.filter((d) => d.kind === 'dns');
   const events = datasets.filter((d) => d.kind === 'events');
   const prefixes = datasets.filter((d) => d.kind === 'prefixes');
+  const activeLabel = pickActiveLabel(events, preferredLabel);
   // baseline defaults to the oldest, incoming to the newest (DNS preferred when both kinds exist)
   const diffDef = dns.length ? dns : events;
   fillDiffSelect($('diffFrom'), dns, events, diffDef.length ? diffDef[diffDef.length - 1].label : '');
   fillDiffSelect($('diffTo'), dns, events, diffDef.length ? diffDef[0].label : '');
   $('diffFrom').onchange = () => syncDiffSelects('from');
   $('diffTo').onchange = () => syncDiffSelects('to');
-  diffPair = null;
-  $('diffExport').disabled = true;
-  setHtml($('diffExportOut'), '');
-  fillSelect($('huntDs'), events, (a) => a[0].label);
-  fillSelect($('trainDs'), events, (a) => a[0].label);
-  fillSelect($('linesTrainDs'), events, (a) => a[0].label);
+  fillSelect($('huntDs'), events, () => activeLabel);
+  fillSelect($('trainDs'), events, () => activeLabel);
+  fillSelect($('linesTrainDs'), events, () => activeLabel);
   fillSelect($('protoTrainDs'), prefixes, (a) => a[0].label);
   fillSelect($('protoScanDs'), prefixes, (a) => a[0].label);
-  fillSelect($('evDs'), events, (a) => a[0].label);
-  setHtml($('evOut'), '');
+  fillSelect($('evDs'), events, () => activeLabel);
+  for (const id of ['diffOut', 'diffExportOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'coverageOut', 'invOut', 'evOut', 'intelOut', 'intelScanOut', 'trainOut', 'linesTrainOut', 'protoScanOut', 'modelStatusOut']) setHtml($(id), '');
   renderScheduleLabelOptions(events.map((d) => d.label));
   $('trainForm').querySelector('button').disabled = !events.length;
   $('linesTrainForm').querySelector('button').disabled = !events.length;
   $('protoTrainForm').querySelector('button').disabled = !prefixes.length;
   $('protoScanForm').querySelector('button').disabled = !prefixes.length;
   setHtml($('protoTrainOut'), '');
-  setHtml($('protoScanOut'), '');
-  if (!dns.length && !events.length) $('diffOut').innerHTML = '<div class="empty">no datasets for this tenant yet - import a DNS baseline CSV or Zeek logs on the Data tab</div>';
-  queue.rows = [];
-  queue.datasetLabel = '';
+  if (!dns.length && !events.length) setHtml($('diffOut'), '<div class="empty">no datasets for this tenant yet - import a DNS baseline CSV or Zeek logs on the Data tab</div>');
+  state.datasetLabel = activeLabel;
+  if (activeLabel) { try { localStorage.setItem(datasetKey(), activeLabel); } catch { /* storage unavailable */ } }
+  state.lastRun = readLastRun(activeLabel);
   book.notes.clear();
   book.views = [];
   book.editor = null;
@@ -760,6 +957,10 @@ async function loadDatasets() {
     : '<div class="empty">no events datasets yet - import Zeek logs or a SIEM export on the Data tab</div>');
   renderDsList(datasets);
   fillIntelDatasets();
+  syncDatasetPickers(activeLabel);
+  syncDiffSelects('to');
+  restoreEventFilters();
+  updateContextBar();
   loadSuppressions();
   loadThresholds();
   loadFeedback();
@@ -778,10 +979,14 @@ function modelDetail(s) {
 
 async function loadModels() {
   const out = $('modelStatusOut');
-  if (!state.tenant) { setHtml(out, ''); return; }
+  if (!state.tenant) { state.models = null; setHtml(out, ''); updateContextBar(); return; }
+  const gen = renderGen;
   try {
     const r = await api('/api/models');
-    const rows = r.models.map((s) => {
+    if (gen !== renderGen) return;
+    state.models = Array.isArray(r.models) ? r.models : [];
+    state.modelsError = false;
+    const rows = state.models.map((s) => {
       let status;
       if (!s.exists) status = '<span class="hint">not trained</span>';
       else if (!s.valid) status = '<span class="bad">unreadable</span>';
@@ -794,7 +999,14 @@ async function loadModels() {
       return `<tr><td><b>${esc(s.label)}</b></td><td>${status}</td><td>${trainedOn}</td><td>${esc(modelDetail(s))}</td><td>${saved}</td></tr>`;
     }).join('');
     setHtml(out, `<div class="ds-scroll"><table><tr><th>model</th><th>status</th><th>trained on</th><th>details</th><th>saved</th></tr>${rows}</table></div>`);
-  } catch (err) { showError(out, err); }
+    updateContextBar();
+  } catch (err) {
+    if (gen !== renderGen) return;
+    state.models = null;
+    state.modelsError = true;
+    showError(out, err);
+    updateContextBar();
+  }
 }
 
 function renderDsList(dss) {
@@ -818,6 +1030,7 @@ function renderDsList(dss) {
       const r = await apiPost('/api/datasets/delete', { tenant: state.tenant, label });
       for (const id of ['diffOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'invOut', 'coverageOut', 'trainOut', 'linesTrainOut', 'evOut', 'intelOut', 'intelScanOut']) setHtml($(id), '');
       await loadTenants();
+      syncRoute('replace');
       setHtml($('dsMsg'), `<div class="ok">removed dataset '${esc(r.label)}' (${r.rows.toLocaleString()} rows, kind ${esc(r.kind)})</div>`);
     } catch (err) {
       setBusy(b, false);
@@ -888,6 +1101,7 @@ async function runEventSearch(ev) {
   const out = $('evOut');
   const label = $('evDs').value;
   if (!label) { setHtml(out, '<div class="empty">no events dataset available</div>'); return; }
+  saveEventFilters();
   const btn = $('evForm').querySelector('button');
   setBusy(btn, true);
   try {
@@ -1319,9 +1533,9 @@ function exportQueue() {
 }
 function mountQueue() {
   if (!$('queueBody')) return;
-  for (const id of ['qSev', 'qDet', 'qSort', 'qSearch', 'qGroup']) {
-    $(id).addEventListener('input', () => { const sv = $('qSaved'); if (sv) sv.value = ''; renderQueue(); });
-  }
+  const onFilter = () => { const sv = $('qSaved'); if (sv) sv.value = ''; saveQueueFilters(); renderQueue(); };
+  for (const id of ['qSev', 'qDet', 'qSort', 'qGroup']) $(id).addEventListener('change', onFilter);
+  $('qSearch').addEventListener('input', onFilter);
   $('qExport').onclick = exportQueue;
   $('qSaved').onchange = () => { if ($('qSaved').value) applySavedView($('qSaved').value); };
   $('qSaveView').onclick = saveCurrentView;
@@ -1331,6 +1545,7 @@ function mountQueue() {
     if (!btn) return;
     openNoteEditor(btn.dataset.hunt, btn.dataset.subject, btn.dataset.detail || '');
   });
+  restoreQueueFilters();
   renderSavedViews();
   renderQueue();
 }
@@ -1397,6 +1612,7 @@ function applySavedView(id) {
   setHtml($('qBookMsg'), `<span class="ok">applied view: ${esc(v.name)}</span>`);
   renderQueue();
   $('qSaved').value = String(v.id);
+  saveQueueFilters();
 }
 async function saveCurrentView() {
   if (!state.tenant) return;
@@ -1601,6 +1817,7 @@ function scheduleHistoryHtml(s) {
 }
 function renderSchedules() {
   const out = $('schedOut');
+  updateContextBar();
   if (!out) return;
   if (!schedules.rows.length) {
     setHtml(out, '<div class="empty">no scheduled hunts for this tenant yet - save one above</div>');
@@ -1830,6 +2047,8 @@ async function runAll() {
   const gen = renderGen;
   queue.rows = [];
   queue.datasetLabel = label;
+  state.running = { label };
+  updateContextBar();
   setBusy($('runAll'), true);
   book.editor = null;
   book.opener = null;
@@ -1905,8 +2124,18 @@ async function runAll() {
     mountVolumeChart(byHunt.volume?.findings ?? []);
     mountClusterChart();
     mountQueue();
+    const queueRows = Array.isArray(byHunt.ensemble?.findings?.rows) ? byHunt.ensemble.findings.rows : [];
+    const run = { at: new Date().toISOString(), findings: queueRows.length, ready: ready.length, skipped: skipped.length, errors: errs.length };
+    try { localStorage.setItem(lastRunKey(label), JSON.stringify(run)); } catch { /* storage unavailable */ }
+    if (state.tenant && label === state.datasetLabel) state.lastRun = run;
+    state.running = null;
+    updateContextBar();
   } catch (err) { if (gen === renderGen) showError(out, err); }
-  finally { setBusy($('runAll'), false); }
+  finally {
+    if (state.running && state.running.label === label) state.running = null;
+    setBusy($('runAll'), false);
+    updateContextBar();
+  }
 }
 
 async function briefing() {
@@ -2490,8 +2719,8 @@ $('ingestForm').onsubmit = async (ev) => {
     const r = await apiPost('/api/import', body);
     setHtml(out, `<div class="ok">imported ${r.rows.toLocaleString()} rows as '${esc(r.label)}'</div>`
       + r.summary.map((s) => `<div class="meta">${esc(s)}</div>`).join(''));
-    localStorage.setItem('tenant', tenant);
-    await loadTenants();
+    await loadTenants(tenant);
+    syncRoute('replace');
   } catch (err) { showError(out, err); }
 };
 
@@ -2597,9 +2826,9 @@ $('uploadForm').onsubmit = async (ev) => {
         : `<div class="meta">note: the label '${esc(label)}' was not applied - the upload produced ${imported} datasets, each got a per-file name</div>`);
     }
     if (!imported && !lines.length) lines.push('<div class="bad">nothing importable in the selection</div>');
-    localStorage.setItem('tenant', tenant);
     finish();
-    await loadTenants();
+    await loadTenants(tenant);
+    syncRoute('replace');
   } catch (err) {
     lines.push(`<div class="bad">${esc(err.message)}</div>`);
     finish();
@@ -2665,7 +2894,7 @@ $('protoScanForm').onsubmit = async (ev) => {
 // a boot error must not wipe the tab panes - only legacy layouts without panes render into main
 function bootFail(err) {
   const main = document.querySelector('main');
-  if (main.querySelector('.tabpane')) { showTab('hunts'); showError($('huntOut'), err); }
+  if (main.querySelector('.tabpane')) { showTab('hunts', { restoring: true }); showError($('huntOut'), err); }
   else showError(main, err);
 }
 // tooltips: the title attributes move to data-tip once, then render as
@@ -2983,7 +3212,47 @@ for (const h of SCHEDULE_HUNTS) {
   o.textContent = h;
   $('schedHunt').appendChild(o);
 }
-loadTenants().catch(bootFail);
+let routeBusy = false;
+async function applyRoute() {
+  if (!state.tenants.length) return;
+  const route = readRoute();
+  const sel = $('tenant');
+  const tenant = route.tenant && state.tenants.includes(route.tenant) ? route.tenant : sel.value;
+  if (tenant !== sel.value) {
+    sel.value = tenant;
+    try { localStorage.setItem('tenant', tenant); } catch { /* storage unavailable */ }
+    await loadDatasets(route.tenant === tenant ? route.ds : null);
+  } else {
+    const ds = route.ds && state.datasets.some((d) => d.kind === 'events' && d.label === route.ds) ? route.ds : null;
+    if (ds && ds !== state.datasetLabel) selectActiveDataset(ds, { silent: true });
+  }
+  const tab = route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'hunts';
+  if (tab !== state.tab) showTab(tab, { restoring: true });
+}
+async function handleRouteChange() {
+  if (routeBusy) return;
+  routeBusy = true;
+  try { await applyRoute(); } finally { routeBusy = false; }
+}
+async function restoreRouteView() {
+  const route = readRoute();
+  const tab = !state.tenants.length ? 'data' : (route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'hunts');
+  showTab(tab, { restoring: true });
+  syncRoute('replace');
+}
+async function boot() {
+  await loadTenants();
+  await restoreRouteView();
+}
+$('huntDs').onchange = () => selectActiveDataset($('huntDs').value);
+for (const id of ['evDs', 'trainDs', 'linesTrainDs']) $(id).onchange = () => selectActiveDataset($(id).value);
+for (const id of EV_FILTER_FIELDS) {
+  $(id).addEventListener('input', saveEventFilters);
+  $(id).addEventListener('change', saveEventFilters);
+}
+window.addEventListener('popstate', () => { handleRouteChange().catch(bootFail); });
+window.addEventListener('hashchange', () => { handleRouteChange().catch(bootFail); });
+boot().catch(bootFail);
 
 $('lockForm').onsubmit = async (ev) => {
   ev.preventDefault();
@@ -2993,6 +3262,7 @@ $('lockForm').onsubmit = async (ev) => {
   try {
     await loadTenants();
     $('lock').hidden = true;
+    await restoreRouteView();
   } catch (err) {
     sessionStorage.removeItem('venatic-token');
     setHtml($('lockErr'), esc('wrong password - check it and try again'));

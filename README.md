@@ -245,6 +245,12 @@ th serve          # opens http://127.0.0.1:8422 in your browser
 th serve --port 9000 --no-open
 ```
 
+- the context bar stays on every tab with tenant, active events dataset,
+  model readiness, last hunt run and schedule status; changing tenant or
+  dataset there updates the event dataset pickers across tabs (protocol-prefix
+  and two-dataset diff pickers stay independent). Tenant, tab and active
+  dataset are kept in the URL hash, and filters plus last-run summaries are
+  kept in localStorage, so reload and browser back/forward restore the view
 - pick a tenant, browse and remove stored datasets, import Zeek/SIEM/DNS CSV/
   protocol-prefix datasets, train the host, log-line, and protocol-prefix models
   and see which models are trained or stale, scan prefix anomalies, search raw

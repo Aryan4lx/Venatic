@@ -108,7 +108,7 @@ M = a few sessions, L = multi-session.
 
 ### P1 - The analyst loop: goal-reaching ease of use
 
-- [ ] **P1.1 Global context bar.** Show tenant, active dataset, model
+- [x] **P1.1 Global context bar.** Show tenant, active dataset, model
   readiness, and last hunt/schedule state persistently; persist active dataset
   and filters in URL hash/localStorage; make every tab use the same context.
   Acceptance: reload/back/forward restores tenant + dataset + tab; one click
