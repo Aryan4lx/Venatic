@@ -128,10 +128,11 @@ M = a few sessions, L = multi-session.
   host/network context, note, and disposition (confirm / false positive /
   needs follow-up) in one place. Acceptance: one flow records a note and
   feedback and returns to queue without losing filters.
-- [ ] **P1.5 Evidence/report export.** Export a triage queue or finding as
+- [x] **P1.5 Evidence/report export.** Export a triage queue or finding as
   Markdown/HTML/JSON evidence pack with counts, thresholds, dispositions, notes,
   and selected raw rows; include explicitly chosen snippets, not entire logs.
-  Keep raw exports streaming CSV for large data.
+  Keep raw exports streaming CSV for large data. Shipped via CLI `th evidence`,
+  `POST /api/evidence`, and the dashboard queue/finding export controls.
 - [ ] **P1.6 Data onboarding simplification.** One import entry with source
   detection, preview, row/skip counts, replace confirmation, and a bundled
   "try a sample dataset" action. Split the overloaded Data & models pane into

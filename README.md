@@ -119,6 +119,10 @@ th events -t acme -q 203.0.113.66
 th events -t acme --port 443 --from 2026-10-31T10:00:00Z --to 2026-10-31T11:00:00Z
 th events -t acme -q example.com --limit 20 --json
 th events -t acme --proto tcp --csv events.csv # all matching rows; an explicit --limit caps the export
+
+# evidence packs for a finding or the current triage queue (md, html, or json)
+th evidence -t acme -l zeek-test --hunt beaconing --subject 203.0.113.66 --detail "beacon to 203.0.113.66:443" --score 70 --raw 5 --format md
+th evidence -t acme --kind queue --format json --raw 3 --out queue-evidence.json
 ```
 
 Scores are 0-100 and are triage aids, not verdicts: beaconing blends interval
@@ -285,7 +289,10 @@ back to it
   evidence view; clicking investigate on a queue row opens Finding evidence
   with score explanation, matched fields, raw event rows, related host context,
   note editing and dispositions, and back to queue restores the filters and
-  focuses the same investigate button; the Hunting book tab keeps tenant-scoped notes on findings
+  focuses the same investigate button; both the queue and Finding evidence
+  view export Markdown/HTML/JSON evidence packs (`export evidence`) with
+  counts, thresholds, dispositions, notes and only the selected raw rows (up
+  to 50 per finding, queue total 100 - never the whole log); the Hunting book tab keeps tenant-scoped notes on findings
   and saved triage queue views for the next shift; the Schedules tab saves
   recurring hunt assignments and shows each run's last result plus recent run
   history, and the dashboard timer executes due ones
@@ -297,8 +304,8 @@ back to it
   `/api/hunts?tenant=X&label=Y` (per-hunt dataset compatibility and model
   readiness), `/api/ml-proto-train`,
   `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`, `/api/models?tenant=X`,
-  `/api/schedules`, `/api/schedule-runs?tenant=X&scheduleId=Y&limit=Z`) - pipe it
-  into your own tooling if you want
+  `/api/schedules`, `/api/schedule-runs?tenant=X&scheduleId=Y&limit=Z`,
+  `POST /api/evidence`) - pipe it into your own tooling if you want
 
 Large diffs are capped at 5,000 rows per section in the UI; `download CSV` on
 Baseline diff and the CLI `--csv` export stream the complete diff. Raw-event

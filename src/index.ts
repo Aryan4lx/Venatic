@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command, Argument } from 'commander';
 import { basename } from 'node:path';
-import { createWriteStream, readFileSync } from 'node:fs';
+import { createWriteStream, readFileSync, writeFileSync } from 'node:fs';
 import { resolveDbPath } from './config.js';
 import { csvRow } from './csvout.js';
 import { readHosts, type CsvParseOptions } from './csv.js';
@@ -25,6 +25,7 @@ import {
   type DiffKind,
 } from './store.js';
 import { renderDiffTerminal } from './report.js';
+import { generateEvidence } from './evidence.js';
 import { listModels, formatModelStatus } from './models.js';
 import { startServe } from './web/server.js';
 import {
@@ -1235,6 +1236,43 @@ function cmdScheduleRuns(o: { tenant?: string; id?: string; limit?: string; db?:
   }
 }
 
+async function cmdEvidence(o: { tenant?: string; label?: string; kind?: string; format?: string; hunt?: string; subject?: string; detail?: string; score?: string; raw?: string; out?: string; db?: string }): Promise<void> {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  if (o.kind !== undefined && o.kind !== 'finding' && o.kind !== 'queue') throw new Error("invalid --kind - expected 'finding' or 'queue'");
+  let kind: 'finding' | 'queue';
+  if (o.kind === 'finding' || (o.kind === undefined && o.hunt)) kind = 'finding';
+  else kind = 'queue';
+  let finding: unknown;
+  if (kind === 'finding') {
+    finding = {
+      hunt: need(o.hunt, '--hunt <name> is required for finding evidence'),
+      subject: need(o.subject, '--subject <text> is required for finding evidence'),
+      detail: o.detail ?? '',
+      score: o.score === undefined ? 0 : Number(o.score),
+    };
+  }
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const result = await generateEvidence(db, dbPath, {
+      tenant,
+      label: o.label,
+      kind,
+      format: o.format,
+      finding,
+      rawLimit: o.raw === undefined ? undefined : Number(o.raw),
+    });
+    if (o.out) {
+      writeFileSync(o.out, result.body, 'utf8');
+      console.log(`wrote ${result.filename} to ${o.out}`);
+      return;
+    }
+    process.stdout.write(result.body);
+  } finally {
+    db.close();
+  }
+}
+
 const program = new Command();
 program.name('venatic').description('venatic - threat hunting for SOC teams; DNS hostname baseline diffing').version('0.1.0');
 
@@ -1654,6 +1692,22 @@ program
   .description('list tenants and their dataset totals')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { db?: string }) => cmdTenants(o));
+
+program
+  .command('evidence')
+  .description('export a triage queue or finding evidence pack without entire logs')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--kind <kind>', 'queue or finding (default: finding when --hunt is given, else queue)')
+  .option('--format <fmt>', 'md, html or json', 'md')
+  .option('--hunt <name>', 'detector name for a finding pack')
+  .option('--subject <text>', 'finding subject for a finding pack')
+  .option('--detail <text>', 'finding detail for a finding pack')
+  .option('--score <n>', 'finding score for a finding pack', '0')
+  .option('--raw <n>', 'selected raw rows to include per finding')
+  .option('--out <file>', 'write the pack to a file instead of stdout')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; label?: string; kind?: string; format?: string; hunt?: string; subject?: string; detail?: string; score?: string; raw?: string; out?: string; db?: string }) => cmdEvidence(o));
 
 program
   .command('serve')
