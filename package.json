@@ -22,7 +22,8 @@
   "scripts": {
     "build": "tsc && node scripts/web-assets.mjs",
     "th": "tsx src/index.ts",
-    "test": "node --import tsx --test src/test/"
+    "test": "node --import tsx --test src/test/",
+    "check": "tsc --noEmit && npm test && npm run build"
   },
   "dependencies": {
     "@tensorflow/tfjs": "^4.22.0",
