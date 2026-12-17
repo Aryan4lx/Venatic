@@ -36,8 +36,8 @@
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   input:focus:not(:focus-visible), select:focus:not(:focus-visible), button:focus:not(:focus-visible) { outline: none; }
   button:hover { border-color: var(--accent); }
-  button.host-link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
-  button.host-link:hover { text-decoration: underline; }
+  button.host-link, button.link-btn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+  button.host-link:hover, button.link-btn:hover { text-decoration: underline; }
   h2 { font-size: 15px; margin: 26px 0 8px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
   .chips { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
   .chip { border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; background: var(--panel); min-width: 110px; }
@@ -78,8 +78,8 @@
   summary { cursor: pointer; color: var(--muted); }
   #volumeChart { max-height: 320px; margin: 10px 0; }
   .hint { color: var(--muted); font-size: 12px; }
-  .tabbar { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); background: var(--panel); }
-  .tab { background: none; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--muted); padding: 7px 14px; }
+  .tabbar { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); background: var(--panel); overflow-x: auto; }
+  .tab { background: none; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--muted); padding: 7px 14px; flex: none; white-space: nowrap; }
   .tab:hover { color: var(--fg); }
   .tab.active { color: var(--accent); border-color: var(--border); background: var(--bg); margin-bottom: -1px; }
   [hidden] { display: none !important; }
@@ -165,6 +165,32 @@
   #schedOut td:last-child, #schedOut th:last-child { white-space: nowrap; }
   #schedOut .sched-del[data-confirm="1"] { border-color: var(--red); color: var(--red); }
   #schedMsg { margin: 6px 0; }
+  .ov-steps { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 0; margin: 14px 0 6px; }
+  .ov-step { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .ov-step-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .ov-step-head h2 { border: 0; margin: 0; padding: 0; font-size: 14px; color: var(--fg); }
+  .ov-num { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; border: 1px solid var(--border); color: var(--accent); font-size: 12px; font-weight: 600; flex: none; }
+  .ov-state { margin-left: auto; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; color: var(--muted); white-space: nowrap; }
+  .ov-state.good { color: var(--green); border-color: #3fb95055; background: #3fb95011; }
+  .ov-state.warn { color: var(--yellow); border-color: #d2992255; background: #d2992211; }
+  .ov-step p { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .ov-actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+  .ov-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 16px; }
+  .ov-panel { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--panel); min-width: 0; }
+  .ov-panel h2 { margin: 0 0 8px; border: 0; padding: 0; font-size: 14px; color: var(--accent); }
+  .ov-panel h2.ov-sub { margin-top: 16px; }
+  .ov-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+  .ov-list li { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--border); padding: 7px 0; font-size: 13px; }
+  .ov-list li:last-child { border-bottom: 0; }
+  .ov-list li > :last-child { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+  .ov-runs li { flex-wrap: wrap; }
+  .ov-runs li > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .ov-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+  .ov-links button { text-align: left; }
+  @media (max-width: 820px) {
+    .ov-steps { grid-template-columns: 1fr; }
+    .ov-grid { grid-template-columns: 1fr; }
+  }
   @media (max-width: 900px) {
     .form { grid-template-columns: minmax(0, 1fr); }
     .form > label { margin-top: 6px; }
@@ -192,7 +218,8 @@
   <div class="sub">threat hunting for SOC teams</div>
 </header>
 <nav class="tabbar" aria-label="dashboard sections" role="tablist">
-  <button class="tab active" data-tab="hunts" role="tab" aria-selected="true" aria-controls="tab-hunts" id="tabbtn-hunts">Hunts</button>
+  <button class="tab active" data-tab="overview" role="tab" aria-selected="true" aria-controls="tab-overview" id="tabbtn-overview">Overview</button>
+  <button class="tab" data-tab="hunts" role="tab" aria-selected="false" aria-controls="tab-hunts" id="tabbtn-hunts" tabindex="-1">Hunts</button>
   <button class="tab" data-tab="diff" role="tab" aria-selected="false" aria-controls="tab-diff" id="tabbtn-diff" tabindex="-1">Baseline diff</button>
   <button class="tab" data-tab="net" role="tab" aria-selected="false" aria-controls="tab-net" id="tabbtn-net" tabindex="-1">Network</button>
   <button class="tab" data-tab="baseline" role="tab" aria-selected="false" aria-controls="tab-baseline" id="tabbtn-baseline" tabindex="-1">Learning</button>
@@ -220,7 +247,12 @@
     <span class="ctx-chip" id="ctxSched">schedules: -</span>
   </div>
 
-  <section id="tab-hunts" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-hunts">
+  <section id="tab-overview" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-overview">
+    <p class="purpose">Start here: confirm what data is loaded, run hunts on the active dataset, then work the ranked queue. Everything updates as the active tenant and dataset change above.</p>
+    <div id="overviewOut" aria-live="polite"><div class="empty">loading overview...</div></div>
+  </section>
+
+  <section id="tab-hunts" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-hunts" hidden>
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
@@ -228,7 +260,7 @@
       <button id="brief">Briefing</button>
       <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the LLM configured on the server for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL. By default the endpoint must be loopback (localhost, 127.0.0.1, ::1) so findings stay on this machine; only set THREATHUNT_LLM_ALLOW_REMOTE=1 if you intend to send findings JSON to a remote endpoint.">?</span>
     </div>
-    <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset</div></div>
+    <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset, or open <button type="button" class="link-btn" data-goto="overview">Overview</button> for a guided start</div></div>
     <div id="briefOut" aria-live="polite"></div>
   </section>
 
@@ -676,11 +708,13 @@ function selectActiveDataset(label, opts = {}) {
     $('diffExport').disabled = true;
     setHtml($('diffExportOut'), '');
     setHtml($('diffOut'), '');
-    setHtml($('huntOut'), '<div class="empty">run all hunts to triage the selected dataset</div>');
+    setHtml($('huntOut'), '<div class="empty">run all hunts to triage the selected dataset, or open <button type="button" class="link-btn" data-goto="overview">Overview</button> for a guided start</div>');
     setHtml($('briefOut'), '');
+    renderOverview();
     setHtml($('evOut'), '');
     restoreEventFilters();
     updateContextBar();
+    renderOverview();
   }
   if (!opts.silent) syncRoute('push');
 }
@@ -727,7 +761,7 @@ function restoreQueueFilters() {
 
 // ---------- tabs ----------
 function showTab(name, opts = {}) {
-  if (!TAB_NAMES.has(name)) name = 'hunts';
+  if (!TAB_NAMES.has(name)) name = 'overview';
   state.tab = name;
   for (const b of document.querySelectorAll('.tab')) {
     const on = b.dataset.tab === name;
@@ -736,6 +770,7 @@ function showTab(name, opts = {}) {
     b.tabIndex = on ? 0 : -1;
   }
   for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
+  if (name === 'overview') renderOverview();
   if (name === 'allow') { loadSuppressions(); loadThresholds(); loadFeedback(); }
   if (name === 'book') loadBook();
   if (name === 'schedules') loadSchedules();
@@ -812,7 +847,7 @@ function updateContextBar() {
   else if (!state.models) modelsEl.textContent = 'models: loading...';
   else {
     const byKind = new Map(state.models.map((m) => [m.kind, m]));
-    const parts = [['host', 'host'], ['logline', 'log-line'], ['prefix', 'prefix']].map(([kind, label]) => {
+    const parts = [['host', 'host'], ['logline', 'log-line'], ['proto', 'protocol']].map(([kind, label]) => {
       const m = byKind.get(kind);
       return `${label} ${m ? modelStatusLabel(m) : 'unknown'}`;
     });
@@ -845,6 +880,155 @@ function updateContextBar() {
       schedEl.title = `${last.hunt}: ${last.lastMessage || last.lastStatus || ''}`;
     }
   }
+}
+
+function overviewStepHtml(num, title, status, body, actions = '') {
+  const cls = status.cls ? ` ${status.cls}` : '';
+  const actionHtml = actions ? `<div class="ov-actions">${actions}</div>` : '';
+  return `<li class="ov-step"><div class="ov-step-head"><span class="ov-num" aria-hidden="true">${num}</span><h2>${title}</h2><span class="ov-state${cls}">${esc(status.text)}</span></div><p>${body}</p>${actionHtml}</li>`;
+}
+function overviewModelsHtml() {
+  if (state.modelsError) return '<span class="bad">unavailable</span>';
+  if (!state.models) return '<span class="hint">loading...</span>';
+  const notReady = state.models.filter((m) => !m.exists || !m.valid || m.stale);
+  const ready = state.models.length - notReady.length;
+  const cls = notReady.length ? 'warn' : 'good';
+  const label = `${ready}/${state.models.length} ready`;
+  if (!notReady.length) return `<span class="${cls}">${esc(label)}</span>`;
+  const names = notReady.map((m) => `${m.label} (${modelStatusLabel(m)})`).join(', ');
+  return `<span class="${cls}">${esc(label)}</span><div class="hint">not ready: ${esc(names)}</div>`;
+}
+function overviewRecentRuns() {
+  const runs = [];
+  if (state.lastRun && state.datasetLabel) {
+    const lr = state.lastRun;
+    const bits = [`${Number(lr.findings || 0)} queued`];
+    if (lr.skipped) bits.push(`${lr.skipped} skipped`);
+    if (lr.errors) bits.push(`${lr.errors} errors`);
+    runs.push({ at: lr.at, hunt: 'all hunts', dataset: state.datasetLabel, source: 'this browser', status: lr.errors ? 'error' : 'ok', detail: bits.join(' · ') });
+  }
+  for (const s of schedules.rows || []) {
+    if (!s.lastRunAt) continue;
+    runs.push({ at: s.lastRunAt, hunt: s.hunt, dataset: s.lastDataset || s.label || '(latest)', source: 'schedule', status: s.lastStatus === 'ok' ? 'ok' : 'error', detail: s.lastMessage || (s.lastTotal != null ? `${s.lastTotal} finding(s)` : '') });
+  }
+  return runs.filter((r) => r.at && !Number.isNaN(Date.parse(r.at)))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 6);
+}
+function renderOverview() {
+  const out = $('overviewOut');
+  if (!out || !$('tab-overview') || $('tab-overview').hidden) return;
+  if (!state.tenant) {
+    setHtml(out, '<div class="empty">no tenants yet - import your first dataset on the Data &amp; models tab</div>');
+    return;
+  }
+  const datasets = state.datasets || [];
+  const events = datasets.filter((d) => d.kind === 'events');
+  const dns = datasets.filter((d) => d.kind === 'dns');
+  const prefixes = datasets.filter((d) => d.kind === 'prefixes');
+  const sumRows = (arr) => arr.reduce((n, d) => n + Number(d.row_count || 0), 0);
+  const active = state.datasetLabel;
+  const activeDs = events.find((d) => d.label === active) || null;
+  const lr = state.lastRun && active ? state.lastRun : null;
+  const running = state.running && state.running.label === active;
+  const notesN = book.notes.size;
+  const viewsN = book.views.length;
+  let step1Status, step1Body;
+  if (!datasets.length) {
+    step1Status = { text: 'start here', cls: 'warn' };
+    step1Body = `No datasets for tenant <b>${esc(state.tenant)}</b> yet. Import Zeek logs, a SIEM CSV, DNS baselines, prefix sets or inventory.`;
+  } else {
+    const kinds = [];
+    if (events.length) kinds.push(`${events.length} events (${sumRows(events).toLocaleString()} rows)`);
+    if (dns.length) kinds.push(`${dns.length} DNS (${sumRows(dns).toLocaleString()} rows)`);
+    if (prefixes.length) kinds.push(`${prefixes.length} prefix (${sumRows(prefixes).toLocaleString()} rows)`);
+    if (!activeDs) {
+      step1Status = { text: 'needs events', cls: 'warn' };
+      step1Body = `${kinds.join(' · ')}. No events dataset yet - hunts need Zeek logs or a SIEM export.`;
+    } else {
+      step1Status = { text: 'imported', cls: 'good' };
+      step1Body = `${kinds.join(' · ')}. Active events dataset: <b>${esc(activeDs.label)}</b> (${activeDs.row_count.toLocaleString()} rows, imported ${esc(age(activeDs.imported_at))}).`;
+    }
+  }
+  const step1Actions = '<button type="button" class="primary" data-goto="data">Open Data &amp; models</button>';
+  let step2Status, step2Body, step2Actions;
+  if (!activeDs) {
+    step2Status = { text: 'waiting', cls: 'warn' };
+    step2Body = 'Import an events dataset first; hunts only run on events datasets.';
+    step2Actions = '';
+  } else if (running) {
+    step2Status = { text: 'running', cls: 'warn' };
+    step2Body = `Hunting <b>${esc(active)}</b> now...`;
+    step2Actions = '<button type="button" disabled>Running...</button>';
+  } else if (lr) {
+    step2Status = { text: 'done', cls: 'good' };
+    const bits = [`${Number(lr.findings || 0).toLocaleString()} queued`, `${lr.skipped || 0} skipped`];
+    if (lr.errors) bits.push(`${lr.errors} errors`);
+    step2Body = `Last run ${esc(age(lr.at))} on <b>${esc(active)}</b>: ${bits.join(' · ')}.`;
+    step2Actions = '<button type="button" data-run-hunts>Run hunts again</button><button type="button" data-goto="hunts">Open hunts</button>';
+  } else {
+    step2Status = { text: 'to do', cls: 'warn' };
+    step2Body = `No run recorded for <b>${esc(active)}</b> in this browser yet. Run all hunts to rank findings from every ready detector.`;
+    step2Actions = '<button type="button" class="primary" data-run-hunts>Run all hunts</button>';
+  }
+  let step3Status, step3Body, step3Actions;
+  if (!activeDs) {
+    step3Status = { text: 'waiting', cls: '' };
+    step3Body = 'Import an events dataset and run hunts first; notes and saved views stay in the hunting book.';
+    step3Actions = '';
+  } else if (!lr) {
+    step3Status = { text: 'waiting', cls: '' };
+    step3Body = `Run hunts to populate the queue. Hunting book: ${notesN} note(s), ${viewsN} saved view(s).`;
+    step3Actions = '<button type="button" data-goto="hunts">Open hunts</button>';
+  } else if (Number(lr.findings || 0) > 0) {
+    step3Status = { text: 'ready', cls: 'good' };
+    step3Body = `<b>${Number(lr.findings || 0).toLocaleString()}</b> finding(s) queued for <b>${esc(active)}</b>. Hunting book: ${notesN} note(s), ${viewsN} saved view(s). Review, note and mark feedback in the queue.`;
+    step3Actions = '<button type="button" class="primary" data-goto="hunts">Open triage queue</button><button type="button" data-goto="book">Hunting book</button>';
+  } else {
+    step3Status = { text: 'clear', cls: 'good' };
+    step3Body = `Last run queued no findings for <b>${esc(active)}</b>. Check detector tables below or import a longer window. Hunting book: ${notesN} note(s).`;
+    step3Actions = '<button type="button" data-goto="hunts">Open hunts</button>';
+  }
+  const runs = overviewRecentRuns();
+  const runsHtml = runs.length ? `<ul class="ov-list ov-runs">${runs.map((r) => {
+    let statusCls = 'bad';
+    if (r.status === 'ok') statusCls = 'good';
+    const detail = r.detail ? `${esc(r.detail)} · ${esc(age(r.at))}` : esc(age(r.at));
+    return `<li><div><b>${esc(r.hunt)}</b><div class="hint">${esc(r.dataset)} · ${esc(r.source)}</div></div><div><span class="${statusCls}">${esc(r.status)}</span><div class="hint">${detail}</div></div></li>`;
+  }).join('')}</ul>` : '<div class="empty">no runs recorded yet - run all hunts or run a schedule</div>';
+  const healthHtml = `<ul class="ov-list">
+    <li><span>Events datasets</span><span>${events.length ? `${events.length} · ${sumRows(events).toLocaleString()} rows` : '<span class="hint">none</span>'}</span></li>
+    <li><span>DNS baselines</span><span>${dns.length ? `${dns.length} · ${sumRows(dns).toLocaleString()} rows` : '<span class="hint">none</span>'}</span></li>
+    <li><span>Prefix sets</span><span>${prefixes.length ? `${prefixes.length} · ${sumRows(prefixes).toLocaleString()} rows` : '<span class="hint">none</span>'}</span></li>
+    <li><span>Active dataset</span><span>${activeDs ? `${esc(activeDs.label)} · ${activeDs.row_count.toLocaleString()} rows · imported ${esc(age(activeDs.imported_at))}` : '<span class="hint">none</span>'}</span></li>
+    <li><span>Models</span><span>${overviewModelsHtml()}</span></li>
+    <li><span>Hunting book</span><span>${notesN} note(s) · ${viewsN} saved view(s)</span></li>
+  </ul>`;
+  const links = [
+    ['data', 'Data &amp; models'],
+    ['book', `Hunting book (${notesN})`],
+    ['schedules', `Schedules (${(schedules.rows || []).length})`],
+    ['allow', 'Allow-list &amp; thresholds'],
+    ['intel', 'Intel'],
+    ['coverage', 'Coverage'],
+  ];
+  setHtml(out, `
+    <ol class="ov-steps">
+      ${overviewStepHtml(1, 'Import data', step1Status, step1Body, step1Actions)}
+      ${overviewStepHtml(2, 'Run hunts', step2Status, step2Body, step2Actions)}
+      ${overviewStepHtml(3, 'Triage findings', step3Status, step3Body, step3Actions)}
+    </ol>
+    <div class="ov-grid">
+      <section class="ov-panel" aria-labelledby="ovRunsHead">
+        <h2 id="ovRunsHead">Recent runs</h2>
+        ${runsHtml}
+      </section>
+      <section class="ov-panel" aria-labelledby="ovHealthHead">
+        <h2 id="ovHealthHead">Dataset health</h2>
+        ${healthHtml}
+        <h2 class="ov-sub">Quick links</h2>
+        <div class="ov-links">${links.map(([id, label]) => `<button type="button" data-goto="${id}">${label}</button>`).join('')}</div>
+      </section>
+    </div>`);
 }
 
 async function loadTenants(tenantOverride = null) {
@@ -953,7 +1137,7 @@ async function loadDatasets(preferredLabel = null) {
   book.opener = null;
   feedback.rules = [];
   setHtml($('huntOut'), events.length
-    ? '<div class="empty">run all hunts to triage the selected dataset</div>'
+    ? '<div class="empty">run all hunts to triage the selected dataset, or open <button type="button" class="link-btn" data-goto="overview">Overview</button> for a guided start</div>'
     : '<div class="empty">no events datasets yet - import Zeek logs or a SIEM export on the Data tab</div>');
   renderDsList(datasets);
   fillIntelDatasets();
@@ -961,6 +1145,7 @@ async function loadDatasets(preferredLabel = null) {
   syncDiffSelects('to');
   restoreEventFilters();
   updateContextBar();
+  renderOverview();
   loadSuppressions();
   loadThresholds();
   loadFeedback();
@@ -1000,12 +1185,14 @@ async function loadModels() {
     }).join('');
     setHtml(out, `<div class="ds-scroll"><table><tr><th>model</th><th>status</th><th>trained on</th><th>details</th><th>saved</th></tr>${rows}</table></div>`);
     updateContextBar();
+    renderOverview();
   } catch (err) {
     if (gen !== renderGen) return;
     state.models = null;
     state.modelsError = true;
     showError(out, err);
     updateContextBar();
+    renderOverview();
   }
 }
 
@@ -1779,7 +1966,7 @@ function renderBook() {
   };
 }
 async function loadBook() {
-  if (!state.tenant) { book.notes.clear(); book.views = []; renderBook(); return; }
+  if (!state.tenant) { book.notes.clear(); book.views = []; renderBook(); renderOverview(); return; }
   const gen = renderGen;
   try {
     const r = await api('/api/book');
@@ -1787,6 +1974,7 @@ async function loadBook() {
     book.notes = new Map((r.notes ?? []).map((n) => [noteKey(n.hunt, n.subject), n]));
     book.views = r.queries ?? [];
     renderBook();
+    renderOverview();
     if ($('queueBody')) { renderSavedViews(); renderQueue(); }
   } catch (err) { if (gen === renderGen) showError($('bookMsg'), err); }
 }
@@ -1910,14 +2098,15 @@ async function loadSchedules() {
     schedules.expanded.clear();
     schedules.history.clear();
   }
-  if (!state.tenant) { schedules.rows = []; renderSchedules(); return; }
+  if (!state.tenant) { schedules.rows = []; renderSchedules(); renderOverview(); return; }
   const gen = renderGen;
   try {
     const rows = await api('/api/schedules');
     if (gen !== renderGen) return;
     schedules.rows = rows;
     renderSchedules();
-  } catch (err) { if (gen === renderGen) showError($('schedMsg'), err); }
+    renderOverview();
+  } catch (err) { if (gen === renderGen) { showError($('schedMsg'), err); renderOverview(); } }
 }
 $('refreshSchedules').onclick = () => loadSchedules();
 $('schedForm').onsubmit = async (ev) => {
@@ -2135,6 +2324,7 @@ async function runAll() {
     if (state.running && state.running.label === label) state.running = null;
     setBusy($('runAll'), false);
     updateContextBar();
+    renderOverview();
   }
 }
 
@@ -3226,7 +3416,7 @@ async function applyRoute() {
     const ds = route.ds && state.datasets.some((d) => d.kind === 'events' && d.label === route.ds) ? route.ds : null;
     if (ds && ds !== state.datasetLabel) selectActiveDataset(ds, { silent: true });
   }
-  const tab = route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'hunts';
+  const tab = route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'overview';
   if (tab !== state.tab) showTab(tab, { restoring: true });
 }
 async function handleRouteChange() {
@@ -3236,7 +3426,7 @@ async function handleRouteChange() {
 }
 async function restoreRouteView() {
   const route = readRoute();
-  const tab = !state.tenants.length ? 'data' : (route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'hunts');
+  const tab = !state.tenants.length ? 'data' : (route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'overview');
   showTab(tab, { restoring: true });
   syncRoute('replace');
 }
@@ -3244,6 +3434,11 @@ async function boot() {
   await loadTenants();
   await restoreRouteView();
 }
+document.querySelector('main').addEventListener('click', (ev) => {
+  const go = ev.target.closest('[data-goto]');
+  if (go) { showTab(go.dataset.goto); return; }
+  if (ev.target.closest('[data-run-hunts]')) { showTab('hunts'); void runAll(); }
+});
 $('huntDs').onchange = () => selectActiveDataset($('huntDs').value);
 for (const id of ['evDs', 'trainDs', 'linesTrainDs']) $(id).onchange = () => selectActiveDataset($(id).value);
 for (const id of EV_FILTER_FIELDS) {

@@ -113,7 +113,7 @@ M = a few sessions, L = multi-session.
   and filters in URL hash/localStorage; make every tab use the same context.
   Acceptance: reload/back/forward restores tenant + dataset + tab; one click
   changes context everywhere.
-- [ ] **P1.2 Start / Overview workspace.** New landing view with a 3-step
+- [x] **P1.2 Start / Overview workspace.** New landing view with a 3-step
   next-action guide (Import -> Run hunts -> Triage), recent runs, dataset
   health, unread/notes count, and quick links. Replace the empty "run all hunts
   to triage" dead end with a guided start.

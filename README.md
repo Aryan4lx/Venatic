@@ -245,6 +245,11 @@ th serve          # opens http://127.0.0.1:8422 in your browser
 th serve --port 9000 --no-open
 ```
 
+- the Overview tab is the landing view: a 3-step next-action guide (Import
+data -> Run hunts -> Triage findings), recent all-hunts and schedule runs,
+dataset/model/note health and quick links to the main work areas; it updates
+after run-all, notes, imports and schedule runs, and empty hunt queues link
+back to it
 - the context bar stays on every tab with tenant, active events dataset,
   model readiness, last hunt run and schedule status; changing tenant or
   dataset there updates the event dataset pickers across tabs (protocol-prefix
