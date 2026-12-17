@@ -266,10 +266,14 @@ back to it
   and two-dataset diff pickers stay independent). Tenant, tab and active
   dataset are kept in the URL hash, and filters plus last-run summaries are
   kept in localStorage, so reload and browser back/forward restore the view
-- pick a tenant, browse and remove stored datasets, import Zeek/SIEM/DNS CSV/
-  protocol-prefix datasets, train the host, log-line, and protocol-prefix models
-  and see which models are trained or stale, scan prefix anomalies, and search
-  raw event rows on the Investigate -> Events view
+- pick a tenant on Data & models: one Import panel accepts a server path or
+  browser files/folder, auto-detects the source kind from the contents,
+  previews parsed row/skip counts and replacement status before importing, and
+  offers a Try a sample dataset action; the pane is split into anchored
+  Import / Search / Models / Datasets sections (`#tab=data&sec=...`). Browse
+  and remove stored datasets, train the host, log-line, and protocol-prefix
+  models and see which models are trained or stale, scan prefix anomalies,
+  and search raw event rows on the Investigate -> Events view
   (source/destination IP, destination port, protocol, an inclusive local-time
   window and free-text across IPs, host, URI, user agent, DNS answers and raw
   SIEM log lines; the table shows the newest 200 matches and download CSV exports

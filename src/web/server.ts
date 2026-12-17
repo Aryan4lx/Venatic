@@ -4,11 +4,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, type Dirent } from 'node:fs';
+import { closeSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, type Dirent } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { exec } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   openDb, listTenants, listDatasets, getDataset, latestDataset, deleteDataset, diffCounts, diffKindOf,
@@ -34,9 +34,11 @@ import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
+import { generateEvidence, type EvidenceRequest } from '../evidence.js';
 import { csvRow } from '../csvout.js';
 import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanProtoAnomalies } from '../prefixes.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns } from '../schedules.js';
+import { seedSampleDataset } from '../sample.js';
 
 export interface ServeOpts {
   db?: string;
@@ -71,6 +73,12 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(buf);
 }
 
+function sendDownload(res: ServerResponse, type: string, filename: string, body: string): void {
+  const buf = Buffer.from(body, 'utf8');
+  res.writeHead(200, { 'content-type': type, 'content-length': buf.length, 'content-disposition': `attachment; filename="${filename}"` });
+  res.end(buf);
+}
+
 /** a handler can set statusCode on its error to override the default 400 */
 function statusOf(err: unknown): number {
   const s = (err as { statusCode?: unknown } | null)?.statusCode;
@@ -84,6 +92,34 @@ async function readBody(req: IncomingMessage): Promise<string> {
 }
 
 interface ImportBody { kind?: string; path?: string; tenant?: string; label?: string; replace?: boolean; cleanup?: boolean }
+
+/** detect what an import path holds, mirroring the browser upload sniffing and CLI auto-detection. */
+function detectSourceKind(path: string): string {
+  if (!existsSync(path)) throw new Error(`path not found: ${path}`);
+  if (statSync(path).isDirectory()) return 'zeek';
+  const name = path.toLowerCase();
+  const fd = openSync(path, 'r');
+  let head = '';
+  try {
+    const buf = Buffer.alloc(4096);
+    const n = readSync(fd, buf, 0, 4096, 0);
+    head = buf.subarray(0, n).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+  const first = head.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
+  if (/classify_prefix/i.test(name) || head.includes('classify_prefix')) return 'prefixes';
+  if (name.endsWith('.csv')) {
+    const header = first.replace(/^\uFEFF/, '').toLowerCase().split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+    if (header.includes('prefix') || header.includes('payload_prefix')) return 'prefixes';
+    return 'dns-csv';
+  }
+  if (name.endsWith('.gz')) return 'zeek';
+  if (first.startsWith('#separator')) return 'zeek';
+  if (first.startsWith('#')) return 'siem';
+  if (/^[A-Za-z_][\w.-]*=/.test(first)) return 'siem';
+  throw new Error(`could not detect source kind for '${basename(path)}' - expected a Zeek log/folder, SIEM export, protocol prefixes, or DNS CSV`);
+}
 
 // staged uploads land here; /api/import may delete a target only inside this root
 const STAGE_ROOT = join(tmpdir(), 'venatic-stage');
@@ -172,6 +208,14 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
   return { ok: true, dir, file: name };
 }
 
+async function runIngest(db: DatabaseSync, kind: string, opts: { target: string; tenant: string; label?: string; replace?: boolean }): Promise<{ label: string; rows: number; summary: string[] }> {
+  if (kind === 'zeek') return ingestZeekDataset(db, opts);
+  if (kind === 'siem') return ingestSiemDataset(db, opts);
+  if (kind === 'dns-csv') return ingestCsvDataset(db, opts);
+  if (kind === 'prefixes') return ingestPrefixDataset(db, opts);
+  throw new Error(`unknown ingest kind '${kind}' (zeek, siem, dns-csv, prefixes)`);
+}
+
 async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true; label: string; rows: number; summary: string[] }> {
   if (!b.tenant) throw new Error('tenant is required');
   if (!b.path) throw new Error('path is required');
@@ -181,11 +225,7 @@ async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true
   const opts = { target: path, tenant: b.tenant, label: b.label, replace: b.replace };
   const r = await (async () => {
     try {
-      if (b.kind === 'zeek') return ingestZeekDataset(db, opts);
-      if (b.kind === 'siem') return ingestSiemDataset(db, opts);
-      if (b.kind === 'dns-csv') return ingestCsvDataset(db, opts);
-      if (b.kind === 'prefixes') return ingestPrefixDataset(db, opts);
-      throw new Error(`unknown ingest kind '${b.kind ?? ''}' (zeek, siem, dns-csv, prefixes)`);
+      return await runIngest(db, b.kind || detectSourceKind(path), opts);
     } catch (err) {
       // a failed staged import has nowhere else to go - drop its staging copy too
       if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
@@ -196,6 +236,40 @@ async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true
   // only ever delete inside the staging root - a caller-named path is never removed.
   if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
   return { ok: true, label: r.label, rows: r.rows, summary: r.summary };
+}
+
+interface ImportPreviewBody { tenant?: string; path?: string; label?: string }
+
+async function handleImportPreview(db: DatabaseSync, b: ImportPreviewBody): Promise<unknown> {
+  if (!b.tenant) throw new Error('tenant is required');
+  if (!b.path) throw new Error('path is required');
+  const kind = detectSourceKind(b.path);
+  const dir = mkdtempSync(join(tmpdir(), 'venatic-preview-'));
+  const previewDb = openDb(join(dir, 'preview.db'));
+  try {
+    const r = await runIngest(previewDb, kind, { target: b.path, tenant: b.tenant, label: b.label, replace: true });
+    const existing = getDataset(db, b.tenant, r.label);
+    return {
+      kind,
+      label: r.label,
+      rows: r.rows,
+      summary: r.summary,
+      exists: Boolean(existing),
+      importedAt: existing ? existing.imported_at : null,
+    };
+  } finally {
+    previewDb.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+interface SampleBody { tenant?: string; replace?: boolean }
+interface SampleResult { ok: true; label: string; rows: number; summary: string[] }
+
+function handleImportSample(db: DatabaseSync, b: SampleBody): SampleResult {
+  if (!b.tenant) throw new Error('tenant is required');
+  const r = seedSampleDataset(db, b.tenant, b.replace === true);
+  return { ok: true, ...r };
 }
 
 interface TrainBody { tenant?: string; label?: string; epochs?: number }
@@ -494,6 +568,10 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           return sendJson(res, 200, await handleStage(req, o, url));
         case req.method === 'POST' && url.pathname === '/api/import':
           return sendJson(res, 200, await handleImport(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportBody));
+        case req.method === 'POST' && url.pathname === '/api/import-preview':
+          return sendJson(res, 200, await handleImportPreview(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportPreviewBody));
+        case req.method === 'POST' && url.pathname === '/api/import-sample':
+          return sendJson(res, 200, handleImportSample(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as SampleBody));
         case req.method === 'POST' && url.pathname === '/api/ml-train':
           return sendJson(res, 200, await handleMlTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody));
         case req.method === 'POST' && url.pathname === '/api/ml-lines-train':
@@ -508,6 +586,23 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const limit = Number(url.searchParams.get('limit') ?? '25');
           const findings = await scanProtoAnomalies(db, ds.id, resolveDbPath(o.db), tenant, threshold, limit);
           return sendJson(res, 200, { label: ds.label, findings });
+        }
+        case req.method === 'POST' && url.pathname === '/api/evidence': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as Record<string, unknown>;
+          if (b.kind !== 'finding' && b.kind !== 'queue') throw new Error("kind must be 'finding' or 'queue'");
+          const evidenceReq: EvidenceRequest = {
+            tenant: typeof b.tenant === 'string' ? b.tenant : '',
+            label: typeof b.label === 'string' ? b.label : null,
+            kind: b.kind,
+            format: typeof b.format === 'string' ? b.format : undefined,
+            finding: b.finding,
+            rawLimit: typeof b.rawLimit === 'number' ? b.rawLimit : undefined,
+          };
+          const result = await generateEvidence(db, dbPath, evidenceReq);
+          let type = 'text/markdown; charset=utf-8';
+          if (result.format === 'json') type = 'application/json; charset=utf-8';
+          else if (result.format === 'html') type = 'text/html; charset=utf-8';
+          return sendDownload(res, type, result.filename, result.body);
         }
         case req.method === 'POST' && url.pathname === '/api/brief':
           return sendJson(res, 200, await handleBrief((JSON.parse((await readBody(req)) || '{}') ?? {}) as BriefBody));

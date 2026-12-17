@@ -1425,6 +1425,107 @@ test('ml-lines training and hunt routes work over HTTP', async () => {
   assert.equal(ready.ready, true);
 });
 
+test('POST /api/evidence returns Markdown and JSON evidence packs', async () => {
+  const finding = { hunt: 'beaconing', subject: '203.0.113.66', detail: 'beacon to known fixture', score: 42 };
+  const md = await fetch(`${base}/api/evidence`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tenant: 'acme', label: 'zeek-test', kind: 'finding', format: 'md', finding, rawLimit: 1 }),
+  });
+  assert.equal(md.status, 200);
+  assert.match(md.headers.get('content-type') ?? '', /text\/markdown/);
+  assert.equal(md.headers.get('content-disposition'), 'attachment; filename="venatic-evidence-acme-zeek-test-finding.md"');
+  const text = await md.text();
+  assert.match(text, /# Venatic evidence pack - acme \/ zeek-test/);
+  assert.match(text, /203\.0\.113\.66/);
+  assert.match(text, /## Selected raw rows/);
+
+  const jsonRes = await fetch(`${base}/api/evidence`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tenant: 'acme', label: 'zeek-test', kind: 'finding', format: 'json', finding, rawLimit: 0 }),
+  });
+  assert.equal(jsonRes.status, 200);
+  assert.match(jsonRes.headers.get('content-type') ?? '', /application\/json/);
+  const pack = await jsonRes.json();
+  assert.equal(pack.schema, 'venatic.evidence.v1');
+  assert.equal(pack.findings[0].subject, '203.0.113.66');
+  assert.equal(pack.counts.rawRowsIncluded, 0);
+
+  const missingFinding = await postJson('/api/evidence', { tenant: 'acme', kind: 'finding' });
+  assert.equal(missingFinding.status, 400);
+  assert.match(missingFinding.body.error, /finding is required/);
+  const badKind = await postJson('/api/evidence', { tenant: 'acme', kind: 'nope' });
+  assert.equal(badKind.status, 400);
+});
+
+test('POST /api/import-preview detects sources, reports counts and existing labels', async () => {
+  const csvPath = join(dir, 'dns-preview.csv');
+  writeFileSync(csvPath, 'host,count\nalpha.example,3\nbeta.example,2\n');
+  const fresh = await postJson('/api/import-preview', { tenant: 'onboard-test', path: csvPath });
+  assert.equal(fresh.status, 200);
+  assert.equal(fresh.body.kind, 'dns-csv');
+  assert.equal(fresh.body.label, 'dns-preview');
+  assert.equal(fresh.body.rows, 2);
+  assert.equal(fresh.body.exists, false);
+  assert.equal(fresh.body.importedAt, null);
+  assert.ok(Array.isArray(fresh.body.summary) && fresh.body.summary.length > 0);
+
+  const zeekPreview = await postJson('/api/import-preview', { tenant: 'onboard-test', path: zeekFixture, label: 'preview-zeek' });
+  assert.equal(zeekPreview.status, 200);
+  assert.equal(zeekPreview.body.kind, 'zeek');
+  assert.equal(zeekPreview.body.label, 'preview-zeek');
+  assert.ok(zeekPreview.body.rows > 0);
+  assert.equal(zeekPreview.body.exists, false);
+
+  const imported = await postJson('/api/import', { path: csvPath, tenant: 'onboard-test' });
+  assert.equal(imported.status, 200);
+  assert.equal(imported.body.label, 'dns-preview');
+  assert.equal(imported.body.rows, 2);
+  const existing = await postJson('/api/import-preview', { tenant: 'onboard-test', path: csvPath });
+  assert.equal(existing.status, 200);
+  assert.equal(existing.body.exists, true);
+  assert.equal(typeof existing.body.importedAt, 'string');
+
+  const unknownPath = join(dir, 'unknown.txt');
+  writeFileSync(unknownPath, 'hello world\n');
+  const unknown = await postJson('/api/import-preview', { tenant: 'onboard-test', path: unknownPath });
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.body.error, /could not detect source kind/);
+  const missingPath = await postJson('/api/import-preview', { tenant: 'onboard-test' });
+  assert.equal(missingPath.status, 400);
+  assert.match(missingPath.body.error, /path is required/);
+  const notFound = await postJson('/api/import-preview', { tenant: 'onboard-test', path: join(dir, 'nope') });
+  assert.equal(notFound.status, 400);
+  assert.match(notFound.body.error, /path not found/);
+});
+
+test('POST /api/import-sample creates and replaces the synthetic sample dataset', async () => {
+  const created = await postJson('/api/import-sample', { tenant: 'sample-test' });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.ok, true);
+  assert.equal(created.body.label, 'sample-events');
+  assert.equal(created.body.rows, 46);
+  assert.ok(created.body.summary.some((s: string) => /synthetic sample data/.test(s)));
+  const listed = await getJson('/api/datasets?tenant=sample-test');
+  assert.equal(listed.body.length, 1);
+  assert.equal(listed.body[0].label, 'sample-events');
+  assert.equal(listed.body[0].kind, 'events');
+  assert.equal(listed.body[0].row_count, 46);
+  const events = await getJson('/api/events?tenant=sample-test&label=sample-events&limit=200');
+  assert.equal(events.status, 200);
+  assert.equal(events.body.events.length, 46);
+  const again = await postJson('/api/import-sample', { tenant: 'sample-test' });
+  assert.equal(again.status, 400);
+  assert.match(again.body.error, /already exists/);
+  const replaced = await postJson('/api/import-sample', { tenant: 'sample-test', replace: true });
+  assert.equal(replaced.status, 200);
+  assert.equal(replaced.body.rows, 46);
+  const missingTenant = await postJson('/api/import-sample', {});
+  assert.equal(missingTenant.status, 400);
+  assert.match(missingTenant.body.error, /tenant is required/);
+});
+
 test('server closes cleanly', () => {
   server.close();
   assert.ok(true);

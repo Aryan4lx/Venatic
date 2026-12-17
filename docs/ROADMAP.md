@@ -133,10 +133,12 @@ M = a few sessions, L = multi-session.
   and selected raw rows; include explicitly chosen snippets, not entire logs.
   Keep raw exports streaming CSV for large data. Shipped via CLI `th evidence`,
   `POST /api/evidence`, and the dashboard queue/finding export controls.
-- [ ] **P1.6 Data onboarding simplification.** One import entry with source
+- [x] **P1.6 Data onboarding simplification.** One import entry with source
   detection, preview, row/skip counts, replace confirmation, and a bundled
   "try a sample dataset" action. Split the overloaded Data & models pane into
-  Import / Search / Models / Datasets sections with anchors.
+  Import / Search / Models / Datasets sections with anchors. Shipped via the
+  unified Data & models import panel, `POST /api/import-preview`,
+  auto-detect `POST /api/import`, and `POST /api/import-sample`.
 - [ ] **P1.7 Clarify triage rules.** Rename/split Allow-list into clearly
   scoped Suppressions, Thresholds, and Feedback; explain precedence and show
   affected counts. Make destructive actions (delete view/rule/dataset) confirm

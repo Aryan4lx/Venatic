@@ -73,6 +73,7 @@
   .qbar select, .qbar input[type="text"], .qbar input:not([type]) { width: auto; padding: 4px 8px; }
   .qbar .qsearch { min-width: 180px; }
   .qbar .qchk { text-transform: none; letter-spacing: 0; }
+  .qbar .qgroup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   details summary { cursor: pointer; color: var(--accent); }
   details { margin: 10px 0; }
   summary { cursor: pointer; color: var(--muted); }
@@ -109,6 +110,13 @@
   .form input[type="text"], .form input[type="number"], .form input:not([type]) { flex: 1; width: auto; }
   .form select { min-width: 0; max-width: 100%; }
   .form input[type="checkbox"] { flex: none; }
+  .data-nav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0 4px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .data-nav button { padding: 4px 10px; font-size: 12px; }
+  .data-nav button.active { color: var(--accent); border-color: var(--accent); }
+  .prev-box { border: 1px solid var(--border); border-radius: 6px; background: var(--panel); padding: 10px 14px; margin: 10px 0; }
+  .prev-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; padding: 4px 0; }
+  .prev-row strong { color: var(--fg); }
+  h3 { font-size: 12px; margin: 18px 0 4px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
   input[type="text"], input[type="number"], input[type="password"], input:not([type]) {
     background: var(--panel); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 10px; font: inherit; width: 100%;
@@ -516,59 +524,53 @@
   </section>
 
   <section id="tab-data" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-data" hidden>
-    <p class="purpose">Bring logs in (server path or browser upload), manage stored datasets and train or inspect the ML models.</p>
-    <h2>Import data</h2>
-    <form id="ingestForm" class="form">
+    <p class="purpose">Bring logs in, preview source detection before importing, manage stored datasets, and train or inspect the ML models.</p>
+    <nav class="data-nav" aria-label="Data sections">
+      <button type="button" class="data-sec active" data-data-section="import" aria-current="true">Import</button>
+      <button type="button" class="data-sec" data-data-section="search">Search</button>
+      <button type="button" class="data-sec" data-data-section="models">Models</button>
+      <button type="button" class="data-sec" data-data-section="datasets">Datasets</button>
+    </nav>
+    <h2 id="data-import">Import data</h2>
+    <form id="importForm" class="form">
       <label for="ingTenant">tenant</label>
       <div><input id="ingTenant" list="tenantOpts" autocomplete="off" required>
         <span class="help" tabindex="0" title="A customer or environment name. Type a new name to create a tenant on first import.">?</span>
         <datalist id="tenantOpts"></datalist></div>
-      <label for="ingKind">source type</label>
-      <div><select id="ingKind">
-        <option value="zeek">Zeek logs (folder of conn.log / dns.log / ...)</option>
-        <option value="siem">SIEM export (FortiGate KV or IIS W3C)</option>
-        <option value="dns-csv">DNS baseline CSV (hostname,count)</option>
-        <option value="prefixes">Protocol prefixes (classify_prefix.log or CSV prefix,label)</option>
-      </select>
-        <span class="help" tabindex="0" title="What you are feeding in: a Zeek log folder, a SIEM/firewall export, a DNS baseline CSV, or protocol prefix samples from the sensor script.">?</span></div>
-      <label for="ingPath">path</label>
-      <div><input id="ingPath" type="text" required placeholder="C:\logs\zeek">
-        <span class="help" tabindex="0" title="A folder or file on the machine running venatic serve - the dashboard reads it directly, nothing is uploaded.">?</span></div>
+      <label for="ingPath">server path</label>
+      <div><input id="ingPath" type="text" placeholder="C:\logs\zeek (optional if files are chosen below)">
+        <span class="help" tabindex="0" title="A folder or file on the machine running venatic serve. The source type is detected from the path contents. Leave empty if choosing browser files or a folder below.">?</span></div>
+      <label for="upFiles">browser files</label>
+      <div><input id="upFiles" type="file" multiple>
+        <span class="help" tabindex="0" title="Pick one or more logs. Each file is detected by its content: Zeek (# headers), SIEM key=value exports, protocol prefixes, or DNS baseline CSVs.">?</span></div>
+      <label for="upFolder">or a folder</label>
+      <div><input id="upFolder" type="file" webkitdirectory>
+        <span class="help" tabindex="0" title="Pick a whole folder - e.g. a Zeek log directory. The Zeek logs inside are imported as one dataset named after the folder.">?</span></div>
       <label for="ingLabel">label</label>
       <div><input id="ingLabel" type="text" placeholder="optional - defaults to the folder/file name">
-        <span class="help" tabindex="0" title="Display name for the imported dataset.">?</span></div>
+        <span class="help" tabindex="0" title="Display name for the imported dataset. Used when the import produces a single dataset; mixed uploads get per-file names.">?</span></div>
       <label for="ingReplace">replace</label>
       <div><input id="ingReplace" type="checkbox"> <span class="hint">re-import over an existing label</span>
         <span class="help" tabindex="0" title="Deletes the dataset stored under this label and replaces it. Off = a duplicate label errors instead.">?</span></div>
       <div></div>
-      <div><button class="primary" type="submit">Import</button></div>
+      <div class="toolbar"><button id="importPreviewBtn" type="button">Preview</button>
+        <button class="primary" id="importBtn" type="submit">Import</button>
+        <button type="button" id="sampleImport">Try a sample dataset</button>
+        <span class="help" tabindex="0" title="Preview parses into a temporary database and reports detected type, row/skip counts and whether the dataset label already exists. Try a sample dataset creates a synthetic events dataset for the tenant above.">?</span></div>
     </form>
-    <div id="ingestOut"></div>
+    <p class="hint">The source type is detected from the path or file contents (Zeek logs, SIEM/FortiGate/IIS exports, protocol prefixes, or DNS baseline CSV). Browser files are staged in a temp folder on this machine, imported into the local database, and the staging copy is deleted. Nothing leaves the machine.</p>
+    <div id="importPreviewOut" aria-live="polite"></div>
+    <div id="ingestOut" aria-live="polite"></div>
 
-    <h2>Upload logs from this browser</h2>
-    <form id="uploadForm" class="form">
-      <label for="upFiles">files</label>
-      <div><input id="upFiles" type="file" multiple>
-        <span class="help" tabindex="0" title="Pick one or more logs. Each file is detected by its content: Zeek (# headers), SIEM key=value exports, or DNS baseline CSVs.">?</span></div>
-      <label for="upFolder">or a folder</label>
-      <div><input id="upFolder" type="file" webkitdirectory>
-        <span class="help" tabindex="0" title="Pick a whole folder - e.g. a Zeek log directory. The Zeek logs inside are imported as one dataset named after the folder.">?</span></div>
-      <label for="upLabel">label</label>
-      <div><input id="upLabel" type="text" placeholder="optional - defaults to the folder/file name">
-        <span class="help" tabindex="0" title="Used when the upload produces a single dataset; mixed uploads get per-file names.">?</span></div>
-      <label for="upReplace">replace</label>
-      <div><input id="upReplace" type="checkbox"> <span class="hint">re-import over an existing label</span></div>
-      <div></div>
-      <div><button class="primary" type="submit">Upload</button></div>
-    </form>
-    <p class="hint">Uploads are staged in a temp folder on this machine, imported into the local database, and the staging copy is deleted. Nothing leaves the machine.</p>
-    <div id="uploadOut"></div>
+    <h2 id="data-search">Search</h2>
+    <p class="hint">Raw event search with all filters and CSV export lives in Investigate &rarr; Events.</p>
+    <div class="toolbar"><button type="button" data-goto="events">Open raw event search</button></div>
 
-    <h2>Model status</h2>
+    <h2 id="data-models">Models</h2>
     <p class="hint">Models are saved per tenant next to the database. Stale means the dataset a model learned from was deleted or re-imported after training - retrain before trusting its hunts.</p>
     <div id="modelStatusOut" aria-live="polite"></div>
 
-    <h2>Train the ML model</h2>
+    <h3>Train the ML model</h3>
     <form id="trainForm" class="form">
       <label for="trainDs">events dataset</label>
       <div><select id="trainDs"></select>
@@ -582,7 +584,7 @@
     </form>
     <div id="trainOut"></div>
 
-    <h2>Train the log-line model</h2>
+    <h3>Train the log-line model</h3>
     <form id="linesTrainForm" class="form">
       <label for="linesTrainDs">events dataset</label>
       <div><select id="linesTrainDs"></select>
@@ -596,7 +598,7 @@
     </form>
     <div id="linesTrainOut"></div>
 
-    <h2>Protocol classifier</h2>
+    <h3>Protocol classifier</h3>
     <form id="protoTrainForm" class="form">
       <label for="protoTrainDs">prefix dataset</label>
       <div><select id="protoTrainDs"></select>
@@ -610,7 +612,7 @@
     </form>
     <div id="protoTrainOut"></div>
 
-    <h2>Scan protocol prefixes</h2>
+    <h3>Scan protocol prefixes</h3>
     <form id="protoScanForm" class="form">
       <label for="protoScanDs">prefix dataset</label>
       <div><select id="protoScanDs"></select>
@@ -624,7 +626,7 @@
     </form>
     <div id="protoScanOut" aria-live="polite"></div>
 
-    <h2>Stored datasets</h2>
+    <h2 id="data-datasets">Datasets</h2>
     <div id="dsMsg" aria-live="polite"></div>
     <div id="dsListOut"></div>
   </section>
@@ -649,7 +651,7 @@
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
-const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', models: null, lastRun: null, running: null };
+const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', section: 'import', models: null, lastRun: null, running: null };
 const WORKSPACES = {
   triage: { views: ['hunts', 'finding'], defaultTab: 'hunts' },
   investigate: { views: ['events', 'net', 'diff', 'book'], defaultTab: 'events' },
@@ -702,13 +704,14 @@ function promptToken() {
 // ---------- routing + global context ----------
 function readRoute() {
   const p = new URLSearchParams(location.hash.replace(/^#/, ''));
-  return { tab: p.get('tab'), tenant: p.get('tenant'), ds: p.get('ds') };
+  return { tab: p.get('tab'), tenant: p.get('tenant'), ds: p.get('ds'), sec: p.get('sec') };
 }
 function routeHash() {
   const p = new URLSearchParams();
   if (state.tab) p.set('tab', state.tab);
   if (state.tenant) p.set('tenant', state.tenant);
   if (state.datasetLabel) p.set('ds', state.datasetLabel);
+  if (state.tab === 'data' && state.section) p.set('sec', state.section);
   return `#${p.toString()}`;
 }
 function syncRoute(mode = 'push') {
@@ -716,6 +719,19 @@ function syncRoute(mode = 'push') {
   if (location.hash === next) return;
   if (mode === 'replace') history.replaceState(null, '', next);
   else history.pushState(null, '', next);
+}
+const DATA_SECTIONS = ['import', 'search', 'models', 'datasets'];
+function scrollToDataSection(sec, smooth = false, align = 'start') {
+  if (!DATA_SECTIONS.includes(sec)) sec = 'import';
+  state.section = sec;
+  for (const b of document.querySelectorAll('[data-data-section]')) {
+    const on = b.dataset.dataSection === sec;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'true');
+    else b.removeAttribute('aria-current');
+  }
+  const el = document.getElementById(`data-${sec}`);
+  if (el) el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: align });
 }
 const datasetKey = () => `venatic.dataset.${encodeURIComponent(state.tenant || '')}`;
 const filterKey = (scope) => `venatic.filters.${encodeURIComponent(state.tenant || '')}.${encodeURIComponent(state.datasetLabel || '')}.${scope}`;
@@ -843,6 +859,7 @@ function showTab(name, opts = {}) {
   if (name === 'allow') { loadSuppressions(); loadThresholds(); loadFeedback(); }
   if (name === 'book') loadBook();
   if (name === 'schedules') loadSchedules();
+  if (name === 'data') scrollToDataSection(state.section, false, state.section === 'import' ? 'nearest' : 'start');
   if (!opts.restoring) syncRoute('push');
 }
 function fmtBytes(n) {
@@ -1352,6 +1369,45 @@ async function downloadEventsCsv(qs, label) {
   }
 }
 
+async function downloadEvidence(body, format, btn, msgEl) {
+  setBusy(btn, true);
+  if (msgEl) setHtml(msgEl, '');
+  try {
+    const res = await fetch('/api/evidence', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...tokenHeaders() },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 401) {
+      promptToken();
+      throw new Error('dashboard is locked - enter the password to continue');
+    }
+    if (!res.ok) {
+      let message = res.statusText;
+      try {
+        const data = await res.json();
+        if (data.error) message = data.error;
+      } catch {
+        // non-JSON error body
+      }
+      throw new Error(message);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('content-disposition') || '';
+    const m = /filename="([^"]+)"/.exec(cd);
+    const filename = m ? m[1] : `venatic-evidence.${format}`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) {
+    if (msgEl) showError(msgEl, err);
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
 async function runEventSearch(ev) {
   ev.preventDefault();
   if (state.tenant == null) return;
@@ -1798,12 +1854,20 @@ function exportQueue() {
   a.click();
   URL.revokeObjectURL(a.href);
 }
+async function exportQueueEvidence() {
+  const msg = $('qEvidenceMsg');
+  if (!state.tenant || !queue.datasetLabel) { showError(msg, new Error('run all hunts first')); return; }
+  const format = $('qEvidenceFormat').value;
+  await downloadEvidence({ tenant: state.tenant, label: queue.datasetLabel, kind: 'queue', format, rawLimit: 0 }, format, $('qEvidence'), msg);
+}
+
 function mountQueue() {
   if (!$('queueBody')) return;
   const onFilter = () => { const sv = $('qSaved'); if (sv) sv.value = ''; saveQueueFilters(); renderQueue(); };
   for (const id of ['qSev', 'qDet', 'qSort', 'qGroup']) $(id).addEventListener('change', onFilter);
   $('qSearch').addEventListener('input', onFilter);
   $('qExport').onclick = exportQueue;
+  $('qEvidence').onclick = exportQueueEvidence;
   $('qSaved').onchange = () => { if ($('qSaved').value) applySavedView($('qSaved').value); };
   $('qSaveView').onclick = saveCurrentView;
   $('qDelView').onclick = deleteCurrentView;
@@ -1844,6 +1908,11 @@ function renderEnsemble(res, suppressed, belowThreshold) {
       <label>search <input id="qSearch" type="text" class="qsearch" placeholder="subject or reason"></label>
       <label class="qchk"><input id="qGroup" type="checkbox" checked> group identical</label>
       <button id="qExport" type="button">export CSV</button>
+      <span class="qgroup">
+        <label>evidence <select id="qEvidenceFormat"><option value="md">Markdown</option><option value="html">HTML</option><option value="json">JSON</option></select></label>
+        <button id="qEvidence" type="button">export evidence</button>
+      </span>
+      <span id="qEvidenceMsg" class="hint" aria-live="polite"></span>
     </div>
     <div class="qbar bookbar">
       <label>saved view <select id="qSaved"><option value="">select a saved view</option></select></label>
@@ -2119,12 +2188,31 @@ function wireFindingActions(f) {
       setHtml(fbMsg, '<span class="ok">feedback cleared</span>');
     } catch (err) { setHtml(fbMsg, `<span class="bad">${esc(err.message || err)}</span>`); }
   };
+  const exportBtn = $('findingExport');
+  if (exportBtn) exportBtn.onclick = async () => {
+    if (!state.tenant) return;
+    const format = $('findingEvidenceFormat').value;
+    const rawLimit = Number($('findingEvidenceRaw').value) || 0;
+    await downloadEvidence({ tenant: state.tenant, label: state.datasetLabel, kind: 'finding', format, finding: f, rawLimit }, format, exportBtn, $('findingExportMsg'));
+  };
   $('findingBack').onclick = () => {
     showTab('hunts');
     const btn = [...document.querySelectorAll('#queueBody .row-actions .inv-btn')].find((b) => b.dataset.invHunt === f.hunt && b.dataset.invSubject === f.subject)
       || [...document.querySelectorAll('#queueBody .inv-btn')].find((b) => b.dataset.invHunt === f.hunt && b.dataset.invSubject === f.subject);
     if (btn) btn.focus();
   };
+}
+function findingQuerySubject(subject) {
+  const arrow = String(subject).split(' -> ');
+  let target = arrow.length === 2 ? arrow[1] : String(subject);
+  if (target.startsWith('[')) {
+    const close = target.indexOf(']');
+    if (close > 0) target = target.slice(1, close);
+  } else {
+    const colon = target.lastIndexOf(':');
+    if (target.split(':').length === 2 && /^\d+$/.test(target.slice(colon + 1))) target = target.slice(0, colon);
+  }
+  return target.trim();
 }
 function renderFindingView() {
   const out = $('findingOut');
@@ -2144,7 +2232,7 @@ function renderFindingView() {
   const note = getNote(f.hunt, f.subject);
   const isIp = /^[0-9.]+$/.test(f.subject) || (f.subject.includes(':') && /^[0-9a-f:]+$/i.test(f.subject));
   setHtml(out, '<div class="empty">loading finding evidence...</div>');
-  const reqs = [api('/api/events', { label, q: f.subject, limit: 20 })];
+  const reqs = [api('/api/events', { label, q: findingQuerySubject(f.subject), limit: 20 })];
   if (isIp) reqs.push(api('/api/host', { ip: f.subject }).catch(() => null));
   Promise.all(reqs).then(([evRes, host]) => {
     if (gen !== investigation.gen) return;
@@ -2189,6 +2277,18 @@ function renderFindingView() {
         </div>
         <p class="hint">Current disposition: <b id="findingFbState">none</b>. Dispositions apply on the next hunt run; findings stay visible.</p>
         <div id="findingFbMsg" class="hint" aria-live="polite"></div>
+      </div>
+      <div class="finding-card">
+        <h2>Export evidence</h2>
+        <p class="hint">Pack includes this finding, feedback, note, thresholds and only the selected raw rows - not the whole log.</p>
+        <div class="finding-actions">
+          <label class="lbl" for="findingEvidenceFormat">format</label>
+          <select id="findingEvidenceFormat"><option value="md">Markdown</option><option value="html">HTML</option><option value="json">JSON</option></select>
+          <label class="lbl" for="findingEvidenceRaw">raw rows</label>
+          <select id="findingEvidenceRaw"><option value="0">none</option><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option></select>
+          <button type="button" id="findingExport">export evidence</button>
+          <span id="findingExportMsg" class="hint" aria-live="polite"></span>
+        </div>
       </div>`);
     wireFindingActions(f);
     for (const el of document.querySelectorAll('#findingOut [data-goto]')) {
@@ -3188,24 +3288,28 @@ $('invForm').onsubmit = async (ev) => {
   } catch (err) { showError(out, err); }
 };
 
-// ---------- ingest + train ----------
-$('ingestForm').onsubmit = async (ev) => {
-  ev.preventDefault();
-  const out = $('ingestOut');
-  const tenant = $('ingTenant').value.trim();
-  if (!tenant) { showError(out, new Error('tenant name is required')); return; }
-  const body = { kind: $('ingKind').value, path: $('ingPath').value.trim(), tenant, replace: $('ingReplace').checked };
-  const label = $('ingLabel').value.trim();
-  if (label) body.label = label;
-  out.textContent = 'importing...';
-  try {
-    const r = await apiPost('/api/import', body);
-    setHtml(out, `<div class="ok">imported ${r.rows.toLocaleString()} rows as '${esc(r.label)}'</div>`
-      + r.summary.map((s) => `<div class="meta">${esc(s)}</div>`).join(''));
-    await loadTenants(tenant);
-    syncRoute('replace');
-  } catch (err) { showError(out, err); }
-};
+// ---------- ingest: auto-detect -> preview -> import ----------
+let pendingImport = null;
+
+function importSelectionKey(tenant) {
+  const picked = [...$('upFiles').files, ...$('upFolder').files];
+  const files = picked.map((f) => `${f.name}:${f.size}:${f.lastModified}`).join('|');
+  return [tenant, $('ingPath').value.trim(), $('ingLabel').value.trim(), files].join('\u0000');
+}
+
+function invalidateImportPreview() {
+  pendingImport = null;
+  setHtml($('importPreviewOut'), '');
+}
+
+function readImportSelection(tenant) {
+  const path = $('ingPath').value.trim();
+  const picked = [...$('upFiles').files, ...$('upFolder').files];
+  if (!tenant) throw new Error('tenant name is required');
+  if (!path && !picked.length) throw new Error('enter a server path or choose files/folder first');
+  if (path && picked.length) throw new Error('provide a server path or choose files/folder, not both');
+  return { path, picked };
+}
 
 // ---------- browser upload: detect -> stage -> import ----------
 
@@ -3237,86 +3341,188 @@ async function stageFile(file, dir) {
   return `${b.dir}/${b.file}`; // per-file importers want the file path; the zeek importer accepts a dir too
 }
 
-$('uploadForm').onsubmit = async (ev) => {
-  ev.preventDefault();
-  const out = $('uploadOut');
-  const tenant = $('ingTenant').value.trim(); // the Data tab has one tenant field
-  if (!tenant) { showError(out, new Error('tenant name is required')); return; }
-  const picked = [...$('upFiles').files, ...$('upFolder').files];
-  if (!picked.length) { showError(out, new Error('pick files or a folder first')); return; }
-  const label = $('upLabel').value.trim();
-  const replace = $('upReplace').checked;
-  const btn = $('uploadForm').querySelector('button');
-  btn.disabled = true;
-  const lines = [];
-  let imported = 0;
-  const finish = () => {
-    btn.disabled = false;
-    setHtml(out, lines.join(''));
-    $('upFiles').value = '';
-    $('upFolder').value = '';
-  };
-  try {
-    const plan = new Map(); // kind -> File[]
-    for (const f of picked) {
-      const kind = await sniffKind(f);
-      if (!kind) { lines.push(`<div class="meta">skipped ${esc(f.name)} - not a recognizable log (Zeek # headers, SIEM key=value, or .csv)</div>`); continue; }
-      if (!plan.has(kind)) plan.set(kind, []);
-      plan.get(kind).push(f);
-    }
-    const doImport = async (kind, path, dsLabel) => {
+async function stageUploadTargets(picked, label, notes) {
+  const plan = new Map(); // kind -> File[]
+  for (const f of picked) {
+    const kind = await sniffKind(f);
+    if (!kind) { notes.push(`<div class="meta">skipped ${esc(f.name)} - not a recognizable log (Zeek # headers, SIEM key=value, or .csv)</div>`); continue; }
+    if (!plan.has(kind)) plan.set(kind, []);
+    plan.get(kind).push(f);
+  }
+  const stem = (f) => f.name.replace(/\.(log|csv)(\.gz)?$/i, '');
+  const targets = [];
+  const zeek = plan.get('zeek') ?? [];
+  const folderFiles = zeek.filter((f) => f.webkitRelativePath);
+  if (folderFiles.length) {
+    // a picked folder is one Zeek dataset, named after the folder; a same-named
+    // log from a nested subfolder is skipped with a note, never overwritten
+    let importPath = '';
+    for (const f of folderFiles) {
       try {
-        const r = await apiPost('/api/import', { kind, path, tenant, label: dsLabel || undefined, replace, cleanup: true });
+        const p = await stageFile(f, importPath ? importPath.slice(0, importPath.lastIndexOf('/')) : undefined);
+        if (!importPath) importPath = p; // first success fixes the shared dir for the rest
+      } catch (err) {
+        notes.push(`<div class="meta">skipped ${esc(f.webkitRelativePath)} - ${esc(err.message)}</div>`);
+      }
+    }
+    if (importPath) {
+      const folder = folderFiles[0].webkitRelativePath.split('/')[0];
+      targets.push({ path: importPath.slice(0, importPath.lastIndexOf('/')), label: folder, cleanup: true });
+    }
+  }
+  for (const f of zeek.filter((x) => !x.webkitRelativePath)) {
+    targets.push({ path: await stageFile(f), label: stem(f), cleanup: true });
+  }
+  for (const kind of ['siem', 'dns-csv', 'prefixes']) {
+    for (const f of plan.get(kind) ?? []) {
+      targets.push({ path: await stageFile(f), label: stem(f), cleanup: true });
+    }
+  }
+  if (label && targets.length === 1) targets[0].label = label;
+  else if (label && targets.length > 1) {
+    notes.push(`<div class="meta">note: the label '${esc(label)}' was not applied - the upload produced ${targets.length} datasets, each got a per-file or per-folder name</div>`);
+  }
+  return targets;
+}
+
+async function buildImportTargets(path, picked, notes) {
+  if (path) return [{ path, label: $('ingLabel').value.trim() || undefined, cleanup: false }];
+  return stageUploadTargets(picked, $('ingLabel').value.trim(), notes);
+}
+
+function importPreviewHtml(p) {
+  const stateText = p.exists
+    ? `<span class="warn">already exists${p.importedAt ? ` (imported ${esc(age(p.importedAt))})` : ''} - replace is required to overwrite</span>`
+    : '<span class="good">new dataset</span>';
+  const summary = p.summary.map((s) => `<div class="meta">${esc(s)}</div>`).join('');
+  return `<div class="prev-row"><strong>${esc(p.label)}</strong><span class="meta">detected: ${esc(p.kind)} - ${p.rows.toLocaleString()} rows</span>${stateText}</div>${summary}`;
+}
+
+async function previewImportTargets(tenant, targets, notes) {
+  const previews = [];
+  for (const t of targets) {
+    try {
+      const body = { tenant, path: t.path };
+      if (t.label) body.label = t.label;
+      const p = await apiPost('/api/import-preview', body);
+      previews.push({ ...t, ...p, path: t.path, cleanup: t.cleanup });
+    } catch (err) {
+      notes.push(`<div class="bad">${esc(t.label || t.path)}: ${esc(err.message)}</div>`);
+    }
+  }
+  return previews;
+}
+
+function renderImportPreview(previews, notes) {
+  const out = $('importPreviewOut');
+  if (!previews.length) {
+    setHtml(out, `${notes.join('')}<div class="bad">nothing importable in the selection</div>`);
+    return;
+  }
+  const rows = previews.map(importPreviewHtml).join('');
+  setHtml(out, `${notes.join('')}<div class="prev-box">${rows}</div><div class="hint">preview parsed into a temporary database - nothing has been imported yet</div>`);
+}
+
+$('importPreviewBtn').onclick = async () => {
+  const out = $('importPreviewOut');
+  const btn = $('importPreviewBtn');
+  setBusy(btn, true);
+  out.textContent = 'previewing...';
+  try {
+    const tenant = $('ingTenant').value.trim();
+    const { path, picked } = readImportSelection(tenant);
+    const notes = [];
+    const targets = await buildImportTargets(path, picked, notes);
+    const previews = await previewImportTargets(tenant, targets, notes);
+    pendingImport = previews.length ? { key: importSelectionKey(tenant), previews } : null;
+    renderImportPreview(previews, notes);
+  } catch (err) {
+    pendingImport = null;
+    showError(out, err);
+  } finally {
+    setBusy(btn, false);
+  }
+};
+
+$('importForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = $('ingestOut');
+  const previewOut = $('importPreviewOut');
+  const btn = $('importBtn');
+  setBusy(btn, true);
+  out.textContent = 'importing...';
+  try {
+    const tenant = $('ingTenant').value.trim();
+    const { path, picked } = readImportSelection(tenant);
+    let targets;
+    if (pendingImport && pendingImport.key === importSelectionKey(tenant)) {
+      targets = pendingImport.previews;
+    } else {
+      const notes = [];
+      targets = await buildImportTargets(path, picked, notes);
+      if (!targets.length) {
+        setHtml(out, `${notes.join('')}<div class="bad">nothing importable in the selection</div>`);
+        return;
+      }
+    }
+    const replace = $('ingReplace').checked;
+    const blocked = targets.find((t) => t.exists && !replace);
+    if (blocked) {
+      showError(out, new Error(`dataset '${blocked.label}' already exists - enable replace or choose another label`));
+      return;
+    }
+    const lines = [];
+    let imported = 0;
+    for (const t of targets) {
+      try {
+        const body = { tenant, path: t.path, replace, cleanup: t.cleanup === true };
+        if (t.label) body.label = t.label;
+        const r = await apiPost('/api/import', body);
         imported++;
         lines.push(`<div class="ok">imported '${esc(r.label)}' - ${r.rows.toLocaleString()} rows</div><div class="meta">${esc(r.summary.join(' | '))}</div>`);
       } catch (err) {
-        lines.push(`<div class="bad">${esc(path.split(/[\\/]/).pop())}: ${esc(err.message)}</div>`);
-      }
-    };
-    const stem = (f) => f.name.replace(/\.(log|csv)(\.gz)?$/i, '');
-    const zeek = plan.get('zeek') ?? [];
-    const folderFiles = zeek.filter((f) => f.webkitRelativePath);
-    if (folderFiles.length) {
-      // a picked folder is one Zeek dataset, named after the folder; a same-named
-      // log from a nested subfolder is skipped with a note, never overwritten
-      let importPath = '';
-      for (const f of folderFiles) {
-        try {
-          const p = await stageFile(f, importPath ? importPath.slice(0, importPath.lastIndexOf('/')) : undefined);
-          if (!importPath) importPath = p; // first success fixes the shared dir for the rest
-        } catch (err) {
-          lines.push(`<div class="meta">skipped ${esc(f.webkitRelativePath)} - ${esc(err.message)}</div>`);
-        }
-      }
-      if (importPath) {
-        const folder = folderFiles[0].webkitRelativePath.split('/')[0];
-        await doImport('zeek', importPath.slice(0, importPath.lastIndexOf('/')), label || folder);
+        lines.push(`<div class="bad">${esc(t.label || t.path)}: ${esc(err.message)}</div>`);
       }
     }
-    for (const f of zeek.filter((x) => !x.webkitRelativePath)) {
-      const path = await stageFile(f);
-      await doImport('zeek', path, picked.length === 1 ? label || stem(f) : stem(f));
+    if (imported) {
+      $('ingPath').value = '';
+      $('ingLabel').value = '';
+      $('upFiles').value = '';
+      $('upFolder').value = '';
+      pendingImport = null;
+      setHtml(previewOut, '');
+      await loadTenants(tenant);
+      syncRoute('replace');
     }
-    for (const kind of ['siem', 'dns-csv', 'prefixes']) {
-      for (const f of plan.get(kind) ?? []) {
-        const path = await stageFile(f);
-        await doImport(kind, path, stem(f));
-      }
-    }
-    if (imported > 1 && label) {
-      lines.push(folderFiles.length
-        ? `<div class="meta">note: the label '${esc(label)}' was applied only to the folder dataset - the other datasets got per-file names</div>`
-        : `<div class="meta">note: the label '${esc(label)}' was not applied - the upload produced ${imported} datasets, each got a per-file name</div>`);
-    }
-    if (!imported && !lines.length) lines.push('<div class="bad">nothing importable in the selection</div>');
-    finish();
+    setHtml(out, lines.join('') || '<div class="bad">nothing imported</div>');
+  } catch (err) {
+    showError(out, err);
+  } finally {
+    setBusy(btn, false);
+  }
+};
+
+$('sampleImport').onclick = async () => {
+  const out = $('ingestOut');
+  const btn = $('sampleImport');
+  const tenant = $('ingTenant').value.trim();
+  if (!tenant) { showError(out, new Error('tenant name is required')); return; }
+  setBusy(btn, true);
+  out.textContent = 'creating sample dataset...';
+  try {
+    const r = await apiPost('/api/import-sample', { tenant, replace: $('ingReplace').checked });
+    setHtml(out, `<div class="ok">created sample dataset '${esc(r.label)}' - ${r.rows.toLocaleString()} rows</div>`
+      + r.summary.map((s) => `<div class="meta">${esc(s)}</div>`).join(''));
     await loadTenants(tenant);
     syncRoute('replace');
   } catch (err) {
-    lines.push(`<div class="bad">${esc(err.message)}</div>`);
-    finish();
+    showError(out, err);
+  } finally {
+    setBusy(btn, false);
   }
 };
+
+for (const id of ['ingTenant', 'ingPath', 'ingLabel', 'upFiles', 'upFolder']) $(id).addEventListener('input', invalidateImportPreview);
 
 $('trainForm').onsubmit = async (ev) => {
   ev.preventDefault();
@@ -3709,8 +3915,10 @@ async function applyRoute() {
     const ds = route.ds && state.datasets.some((d) => d.kind === 'events' && d.label === route.ds) ? route.ds : null;
     if (ds && ds !== state.datasetLabel) selectActiveDataset(ds, { silent: true });
   }
+  if (route.sec && DATA_SECTIONS.includes(route.sec)) state.section = route.sec;
   const tab = route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'overview';
   if (tab !== state.tab) showTab(tab, { restoring: true });
+  else if (tab === 'data') scrollToDataSection(state.section, false, state.section === 'import' ? 'nearest' : 'start');
 }
 async function handleRouteChange() {
   if (routeBusy) return;
@@ -3719,6 +3927,7 @@ async function handleRouteChange() {
 }
 async function restoreRouteView() {
   const route = readRoute();
+  if (route.sec && DATA_SECTIONS.includes(route.sec)) state.section = route.sec;
   const tab = !state.tenants.length ? 'data' : (route.tab && TAB_NAMES.has(route.tab) ? route.tab : 'overview');
   showTab(tab, { restoring: true });
   syncRoute('replace');
@@ -3730,6 +3939,8 @@ async function boot() {
 document.querySelector('main').addEventListener('click', (ev) => {
   const go = ev.target.closest('[data-goto]');
   if (go) { showTab(go.dataset.goto); return; }
+  const dataSec = ev.target.closest('[data-data-section]');
+  if (dataSec) { scrollToDataSection(dataSec.dataset.dataSection, true); syncRoute('replace'); return; }
   if (ev.target.closest('[data-run-hunts]')) { showTab('hunts'); void runAll(); }
 });
 $('huntDs').onchange = () => selectActiveDataset($('huntDs').value);
