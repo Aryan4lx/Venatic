@@ -173,7 +173,7 @@
   #evOut th, #evOut td { white-space: nowrap; }
   .ev-detail { white-space: normal !important; min-width: 220px; max-width: 340px; overflow-wrap: anywhere; }
   #dsListOut td:last-child, #dsListOut th:last-child { white-space: nowrap; }
-  #dsListOut .ds-del[data-confirm="1"] { border-color: var(--red); color: var(--red); }
+  #dsListOut .ds-del[data-confirm="1"], #suppListOut .supp-del[data-confirm="1"], #threshListOut .thresh-del[data-confirm="1"], #fbListOut .fb-del[data-confirm="1"], #bookOut .book-view-del[data-confirm="1"], #bookOut .book-note-del[data-confirm="1"] { border-color: var(--red); color: var(--red); }
   textarea { background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; width: 100%; resize: vertical; }
   .note-btn { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
   .note-btn:hover { border-color: var(--accent); }
@@ -261,7 +261,7 @@
   <button class="tab" data-tab="baseline" role="tab" aria-selected="false" aria-controls="tab-baseline" id="tabbtn-baseline" tabindex="-1">Learning</button>
   <button class="tab" data-tab="coverage" role="tab" aria-selected="false" aria-controls="tab-coverage" id="tabbtn-coverage" tabindex="-1">Coverage &amp; inventory</button>
   <button class="tab" data-tab="intel" role="tab" aria-selected="false" aria-controls="tab-intel" id="tabbtn-intel" tabindex="-1">Intel</button>
-  <button class="tab" data-tab="allow" role="tab" aria-selected="false" aria-controls="tab-allow" id="tabbtn-allow" tabindex="-1">Allow-list &amp; rules</button>
+  <button class="tab" data-tab="allow" role="tab" aria-selected="false" aria-controls="tab-allow" id="tabbtn-allow" tabindex="-1">Triage rules</button>
   <button class="tab" data-tab="data" role="tab" aria-selected="false" aria-controls="tab-data" id="tabbtn-data" tabindex="-1">Data &amp; models</button>
   <button class="tab" data-tab="schedules" role="tab" aria-selected="false" aria-controls="tab-schedules" id="tabbtn-schedules" tabindex="-1">Schedules</button>
 </nav>
@@ -400,8 +400,10 @@
   </section>
 
   <section id="tab-allow" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-allow" hidden>
-    <p class="purpose">Tenant allow-list, severity thresholds and analyst feedback: hide known-good findings or findings scored below a per-hunt floor from hunts, the coverage audits and the ensemble queue. Feedback rules keep findings visible and adjust their scores. Hidden findings are skipped at output time, never deleted from the database.</p>
-    <h2>Add allow-list rule</h2>
+    <p class="purpose">Tenant triage rules: suppressions hide known-good findings, severity thresholds hide findings below a per-hunt floor, and analyst feedback keeps findings visible while adjusting scores. Hidden findings are skipped at output time, never deleted from the database.</p>
+    <p class="hint"><b>Precedence on every run:</b> 1. suppressions hide matching findings, 2. analyst feedback adjusts the remaining scores, 3. severity thresholds hide rows below the floor using the adjusted score. Affected counts below reflect the last Run all hunts on the active dataset.</p>
+    <h2>Suppressions</h2>
+    <p class="hint">Hide known-good findings matching a case-insensitive glob. Suppressions run first and take precedence over feedback and thresholds.</p>
     <form id="suppForm" class="form">
       <label for="suppHunt">hunt</label>
       <div><select id="suppHunt" required></select>
@@ -410,19 +412,19 @@
       <div><input id="suppPattern" type="text" required placeholder="e.g. 10.0.0.5 or *.corp.example">
         <span class="help" tabindex="0" title="Case-insensitive glob matched against finding fields (subject, IPs, host, domain, qname, URI, range, kind, and src -> dst:port pairs). * and ? wildcards supported.">?</span></div>
       <label for="suppNote">note</label>
-      <div><input id="suppNote" type="text" placeholder="why this is allow-listed">
+      <div><input id="suppNote" type="text" placeholder="why this is suppressed">
         <span class="help" tabindex="0" title="Optional note stored with the rule - document the owner or ticket so the next analyst knows why it exists.">?</span></div>
       <div></div>
-      <div><button class="primary" type="submit">Add rule</button></div>
+      <div><button class="primary" type="submit">Add suppression</button></div>
     </form>
     <div id="suppOut" aria-live="polite"></div>
     <div class="toolbar">
       <button id="refreshSupp" type="button">Refresh rules, thresholds &amp; feedback</button>
-      <span class="help" tabindex="0" title="Reload the tenant's allow-list rules, severity thresholds and analyst feedback from the server.">?</span>
+      <span class="help" tabindex="0" title="Reload the tenant's suppression, threshold and feedback rules from the server.">?</span>
     </div>
     <div id="suppListOut"></div>
     <h2>Severity thresholds</h2>
-    <p class="hint">Hide findings scored below a per-hunt minimum (0-100). Applies to scored hunts and ensemble rows; unscored hunts (long-conns, volume, dns-clusters, gaps) are unaffected.</p>
+    <p class="hint">Hide findings scored below a per-hunt minimum (0-100). Runs after suppressions and feedback against the adjusted score. Applies to scored hunts and ensemble rows; unscored hunts (long-conns, volume, dns-clusters, gaps) are unaffected.</p>
     <form id="threshForm" class="form">
       <label for="threshHunt">hunt</label>
       <div><select id="threshHunt" required></select>
@@ -436,14 +438,14 @@
     <div id="threshOut" aria-live="polite"></div>
     <div id="threshListOut"></div>
     <h2>Analyst feedback</h2>
-    <p class="hint">Dispositions adjust scores on the next hunt run: confirmed adds 10 (cap 100), false-positive halves the score (rounded), and needs follow-up leaves the score unchanged. Findings stay visible and carry their verdict instead of being hidden.</p>
+    <p class="hint">Dispositions adjust scores on the next hunt run after suppressions and before thresholds: confirmed adds 10 (cap 100), false-positive halves the score (rounded), and needs follow-up leaves the score unchanged. Findings stay visible and carry their verdict instead of being hidden.</p>
     <form id="fbForm" class="form">
       <label for="fbHunt">hunt</label>
       <div><select id="fbHunt" required></select>
         <span class="help" tabindex="0" title="Scope the disposition to one detector or all hunts.">?</span></div>
       <label for="fbPattern">pattern</label>
       <div><input id="fbPattern" type="text" required placeholder="e.g. 10.0.0.5 -> 203.0.113.66">
-        <span class="help" tabindex="0" title="Case-insensitive glob matched against finding fields, same syntax as the allow-list.">?</span></div>
+        <span class="help" tabindex="0" title="Case-insensitive glob matched against finding fields, same syntax as suppressions.">?</span></div>
       <label for="fbVerdict">verdict</label>
       <div><select id="fbVerdict" required>
           <option value="confirmed">confirmed</option>
@@ -1093,7 +1095,7 @@ function renderOverview() {
     ['data', 'Data &amp; models'],
     ['book', `Hunting book (${notesN})`],
     ['schedules', `Schedules (${(schedules.rows || []).length})`],
-    ['allow', 'Allow-list &amp; thresholds'],
+    ['allow', 'Triage rules'],
     ['intel', 'Intel'],
     ['coverage', 'Coverage'],
   ];
@@ -1863,12 +1865,12 @@ async function exportQueueEvidence() {
 
 function mountQueue() {
   if (!$('queueBody')) return;
-  const onFilter = () => { const sv = $('qSaved'); if (sv) sv.value = ''; saveQueueFilters(); renderQueue(); };
+  const onFilter = () => { const sv = $('qSaved'); if (sv) sv.value = ''; syncViewDelete(); saveQueueFilters(); renderQueue(); };
   for (const id of ['qSev', 'qDet', 'qSort', 'qGroup']) $(id).addEventListener('change', onFilter);
   $('qSearch').addEventListener('input', onFilter);
   $('qExport').onclick = exportQueue;
   $('qEvidence').onclick = exportQueueEvidence;
-  $('qSaved').onchange = () => { if ($('qSaved').value) applySavedView($('qSaved').value); };
+  $('qSaved').onchange = () => { if ($('qSaved').value) applySavedView($('qSaved').value); else syncViewDelete(); };
   $('qSaveView').onclick = saveCurrentView;
   $('qDelView').onclick = deleteCurrentView;
   $('queueBody').addEventListener('click', (e) => {
@@ -1889,13 +1891,13 @@ function renderEnsemble(res, suppressed, belowThreshold) {
   const rows = res.rows ?? [];
   queue.rows = rows;
   const notes = [];
-  if (suppressed) notes.push(`${suppressed} finding(s) hidden by the tenant allow-list`);
+  if (suppressed) notes.push(`${suppressed} finding(s) hidden by the tenant suppression rules`);
   if (belowThreshold) notes.push(`${belowThreshold} finding(s) hidden below severity thresholds`);
   const notice = notes.length ? `<div class="meta">${notes.join(' &middot; ')}</div>` : '';
   if (!rows.length) {
     let why = '';
-    if (suppressed && belowThreshold) why = 'allow-list or severity threshold';
-    else if (suppressed) why = 'allow-list';
+    if (suppressed && belowThreshold) why = 'suppression rules or severity thresholds';
+    else if (suppressed) why = 'suppression rules';
     else if (belowThreshold) why = 'severity thresholds';
     return notice ? `<h2>Ensemble triage queue (all detectors, ranked)</h2>${notice}<div class="empty">every finding was hidden by the ${why}</div>` : '';
   }
@@ -1918,7 +1920,7 @@ function renderEnsemble(res, suppressed, belowThreshold) {
       <label>saved view <select id="qSaved"><option value="">select a saved view</option></select></label>
       <label>view name <input id="qViewName" type="text" maxlength="80" placeholder="e.g. high beacons"></label>
       <button id="qSaveView" type="button">save view</button>
-      <button id="qDelView" type="button">delete view</button>
+      <button id="qDelView" type="button" disabled>delete view</button>
       <span id="qBookMsg" class="hint" aria-live="polite"></span>
     </div>
     <div id="noteEditor" aria-live="polite"></div>
@@ -1931,6 +1933,15 @@ function renderSavedViews(selectedId) {
   const want = selectedId !== undefined ? String(selectedId) : sel.value;
   setHtml(sel, '<option value="">select a saved view</option>' + book.views.map((v) => `<option value="${v.id}">${esc(v.name)}</option>`).join(''));
   sel.value = book.views.some((v) => String(v.id) === want) ? want : '';
+  syncViewDelete();
+}
+function syncViewDelete() {
+  const sel = $('qSaved');
+  const del = $('qDelView');
+  if (!sel || !del) return;
+  del.disabled = !sel.value;
+  del.textContent = 'delete view';
+  delete del.dataset.confirm;
 }
 function ensureOption(sel, value) {
   if ([...sel.options].some((o) => o.value === value)) return;
@@ -1953,6 +1964,7 @@ function applySavedView(id) {
   setHtml($('qBookMsg'), `<span class="ok">applied view: ${esc(v.name)}</span>`);
   renderQueue();
   $('qSaved').value = String(v.id);
+  syncViewDelete();
   saveQueueFilters();
 }
 async function saveCurrentView() {
@@ -1978,6 +1990,12 @@ async function deleteCurrentView() {
   const msg = $('qBookMsg');
   const id = Number($('qSaved').value);
   if (!id) { setHtml(msg, '<span class="bad">choose a saved view to delete</span>'); return; }
+  const btn = $('qDelView');
+  if (btn && btn.dataset.confirm !== '1') {
+    btn.dataset.confirm = '1';
+    btn.textContent = 'confirm delete';
+    return;
+  }
   try {
     await apiPost('/api/book/queries/delete', { tenant: state.tenant, id });
     book.views = book.views.filter((v) => v.id !== id);
@@ -2314,13 +2332,19 @@ function renderBook() {
   const notes = [...book.notes.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)) || b.id - a.id);
   let html = `<h2>Annotated findings (${notes.length})</h2>`;
   if (!notes.length) html += '<div class="empty">no notes yet - run all hunts and press note on a triage row</div>';
-  else html += `<div class="book-scroll"><table><tr><th>hunt</th><th>subject</th><th>finding</th><th>note</th><th>updated</th><th></th></tr>${notes.map((n) => `<tr><td>${esc(n.hunt)}</td><td><b>${esc(n.subject)}</b></td><td class="hint">${esc(n.detail || '-')}</td><td>${esc(n.note)}</td><td class="hint">${esc(n.updatedAt)}</td><td><button type="button" class="book-note-del" data-hunt="${esc(n.hunt)}" data-subject="${esc(n.subject)}">remove</button></td></tr>`).join('')}</table></div>`;
+  else html += `<div class="book-scroll"><table><tr><th>hunt</th><th>subject</th><th>finding</th><th>note</th><th>updated</th><th></th></tr>${notes.map((n) => `<tr><td>${esc(n.hunt)}</td><td><b>${esc(n.subject)}</b></td><td class="hint">${esc(n.detail || '-')}</td><td>${esc(n.note)}</td><td class="hint">${esc(n.updatedAt)}</td><td><button type="button" class="book-note-del" data-hunt="${esc(n.hunt)}" data-subject="${esc(n.subject)}" aria-label="remove note ${esc(n.subject)}">remove</button></td></tr>`).join('')}</table></div>`;
   html += `<h2>Saved views (${book.views.length})</h2>`;
   if (!book.views.length) html += '<div class="empty">no saved views yet - run all hunts and save the current queue filters</div>';
-  else html += `<div class="book-scroll"><table><tr><th>name</th><th>filters</th><th>updated</th><th></th></tr>${book.views.map((v) => `<tr><td><b>${esc(v.name)}</b></td><td class="hint">${esc(viewSummary(v))}</td><td class="hint">${esc(v.updatedAt)}</td><td><button type="button" class="book-view-del" data-id="${v.id}">remove</button></td></tr>`).join('')}</table></div>`;
+  else html += `<div class="book-scroll"><table><tr><th>name</th><th>filters</th><th>updated</th><th></th></tr>${book.views.map((v) => `<tr><td><b>${esc(v.name)}</b></td><td class="hint">${esc(viewSummary(v))}</td><td class="hint">${esc(v.updatedAt)}</td><td><button type="button" class="book-view-del" data-id="${v.id}" aria-label="remove saved view ${esc(v.name)}">remove</button></td></tr>`).join('')}</table></div>`;
   setHtml(out, html);
   for (const b of out.querySelectorAll('.book-note-del')) b.onclick = async () => {
     if (!state.tenant) return;
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1';
+      b.textContent = 'confirm remove';
+      b.setAttribute('aria-label', `confirm removing note ${b.dataset.subject}`);
+      return;
+    }
     try {
       await apiPost('/api/book/notes/delete', { tenant: state.tenant, hunt: b.dataset.hunt, subject: b.dataset.subject });
       book.notes.delete(noteKey(b.dataset.hunt, b.dataset.subject));
@@ -2332,6 +2356,12 @@ function renderBook() {
   };
   for (const b of out.querySelectorAll('.book-view-del')) b.onclick = async () => {
     if (!state.tenant) return;
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1';
+      b.textContent = 'confirm remove';
+      b.setAttribute('aria-label', `confirm removing saved view ${b.dataset.id}`);
+      return;
+    }
     try {
       const id = Number(b.dataset.id);
       await apiPost('/api/book/queries/delete', { tenant: state.tenant, id });
@@ -2655,6 +2685,24 @@ async function runAll() {
     const any = (id, fn) => (byHunt[id] ? fn(byHunt[id]) : '');
     const someFindings = results.some((r) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
     const belowThreshold = results.reduce((n, r) => n + (r?.belowThreshold ?? 0), 0);
+    const ruleImpact = { suppressions: {}, thresholds: {}, feedback: {} };
+    const addRuleImpact = (kind, counts, maxOnly) => {
+      for (const [key, value] of Object.entries(counts ?? {})) {
+        const n = Number(value);
+        ruleImpact[kind][key] = maxOnly ? Math.max(ruleImpact[kind][key] ?? 0, n) : (ruleImpact[kind][key] ?? 0) + n;
+      }
+    };
+    for (const [huntId, r] of Object.entries(byHunt)) {
+      if (!r?.ruleImpact || huntId === 'ensemble') continue;
+      addRuleImpact('suppressions', r.ruleImpact.suppressions, false);
+      addRuleImpact('thresholds', r.ruleImpact.thresholds, false);
+      addRuleImpact('feedback', r.ruleImpact.feedback, false);
+    }
+    if (byHunt.ensemble?.ruleImpact) {
+      addRuleImpact('suppressions', byHunt.ensemble.ruleImpact.suppressions, true);
+      addRuleImpact('thresholds', byHunt.ensemble.ruleImpact.thresholds, true);
+      addRuleImpact('feedback', byHunt.ensemble.ruleImpact.feedback, true);
+    }
     setHtml(out, `
       <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
       ${skipped.length ? `<div class="meta">skipped: ${esc(skipped.map((h) => `${h.id} (${h.reason ?? 'not ready'})`).join('; '))}</div>` : ''}
@@ -2692,7 +2740,7 @@ async function runAll() {
     mountClusterChart();
     mountQueue();
     const queueRows = Array.isArray(byHunt.ensemble?.findings?.rows) ? byHunt.ensemble.findings.rows : [];
-    const run = { at: new Date().toISOString(), findings: queueRows.length, ready: ready.length, skipped: skipped.length, errors: errs.length };
+    const run = { at: new Date().toISOString(), findings: queueRows.length, ready: ready.length, skipped: skipped.length, errors: errs.length, ruleImpact };
     try { localStorage.setItem(lastRunKey(label), JSON.stringify(run)); } catch { /* storage unavailable */ }
     if (state.tenant && label === state.datasetLabel) state.lastRun = run;
     state.running = null;
@@ -3264,7 +3312,7 @@ async function runCoverage() {
     const hiddenBelow = vals.reduce((n, v) => n + (v && v.belowThreshold ? v.belowThreshold : 0), 0);
     setHtml(out, `
       ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
-      ${hidden ? `<div class="meta">${hidden} finding(s) hidden by the tenant allow-list</div>` : ''}
+      ${hidden ? `<div class="meta">${hidden} finding(s) hidden by the tenant suppression rules</div>` : ''}
       ${hiddenBelow ? `<div class="meta">${hiddenBelow} finding(s) hidden below severity thresholds</div>` : ''}
       ${renderCoverageMatrix(vals[0])}
       ${renderChokepoints(vals[1])}
@@ -3695,7 +3743,7 @@ async function runIntel() {
     const r = await api('/api/hunt', { hunt: 'intel', label });
     if (gen !== renderGen) return;
     const hits = r.findings ?? [];
-    const suppressed = r.suppressed ? `<div class="meta">${r.suppressed} finding(s) hidden by the tenant allow-list</div>` : '';
+    const suppressed = r.suppressed ? `<div class="meta">${r.suppressed} finding(s) hidden by the tenant suppression rules</div>` : '';
     const below = r.belowThreshold ? `<div class="meta">${r.belowThreshold} finding(s) hidden below severity thresholds</div>` : '';
     if (!r.indicatorCount) setHtml(out, '<div class="empty">no intel indicators for this tenant yet - add one above</div>');
     else if (!hits.length) setHtml(out, `${suppressed}${below}<div class="empty">no matches across ${r.indicatorCount} indicator(s) in ${esc(label)}</div>`);
@@ -3724,7 +3772,7 @@ $('intelForm').onsubmit = async (ev) => {
 $('runIntel').onclick = runIntel;
 $('refreshIntel').onclick = () => { loadIntel(); if ($('intelDs').value) runIntel(); };
 
-// ---------- allow-list ----------
+// ---------- triage rules ----------
 const SUPPRESSION_HUNTS = ['*', 'beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'];
 const suppHuntSel = $('suppHunt');
 if (suppHuntSel && !suppHuntSel.options.length) {
@@ -3735,19 +3783,35 @@ if (suppHuntSel && !suppHuntSel.options.length) {
     suppHuntSel.append(o);
   }
 }
+function lastRuleImpact() {
+  const lr = state.lastRun;
+  return lr && lr.ruleImpact ? lr.ruleImpact : null;
+}
+function affectedCell(impact, kind, key) {
+  if (!impact) return '<td class="num hint" title="run all hunts to see affected counts">-</td>';
+  return `<td class="num">${Number(impact[kind]?.[String(key)] ?? 0)}</td>`;
+}
 function renderSuppressionList(rules) {
   const out = $('suppListOut');
   if (!rules.length) {
-    setHtml(out, '<div class="empty">no allow-list rules for this tenant yet</div>');
+    setHtml(out, '<div class="empty">no suppression rules for this tenant yet</div>');
     return;
   }
-  setHtml(out, `<h2>Active rules (${rules.length})</h2>
-    <div class="supp-scroll"><table><tr><th class="num">#</th><th>hunt</th><th>pattern</th><th>note</th><th>created</th><th></th></tr>
-    ${rules.map((r) => `<tr><td class="num">${r.id}</td><td>${esc(r.hunt)}</td><td><code>${esc(r.pattern)}</code></td><td class="hint">${esc(r.note || '-')}</td><td class="hint">${esc(r.createdAt)}</td><td><button type="button" class="supp-del" data-id="${r.id}">remove</button></td></tr>`).join('')}</table></div>`);
+  const impact = lastRuleImpact();
+  setHtml(out, `<h2>Active suppressions (${rules.length})</h2>
+    <div class="supp-scroll"><table><tr><th class="num">#</th><th>hunt</th><th>pattern</th><th>note</th><th>created</th><th class="num">affected</th><th></th></tr>
+    ${rules.map((r) => `<tr><td class="num">${r.id}</td><td>${esc(r.hunt)}</td><td><code>${esc(r.pattern)}</code></td><td class="hint">${esc(r.note || '-')}</td><td class="hint">${esc(r.createdAt)}</td>${affectedCell(impact, 'suppressions', r.id)}<td><button type="button" class="supp-del" data-id="${r.id}" aria-label="remove suppression #${r.id}">remove</button></td></tr>`).join('')}</table></div>`);
   for (const b of out.querySelectorAll('.supp-del')) b.onclick = async () => {
     if (!state.tenant) return;
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1';
+      b.textContent = 'confirm remove';
+      b.setAttribute('aria-label', `confirm removing suppression ${b.dataset.id}`);
+      return;
+    }
     try {
       await apiPost('/api/suppressions/delete', { tenant: state.tenant, id: Number(b.dataset.id) });
+      setHtml($('suppOut'), `<div class="ok">suppression #${b.dataset.id} removed</div>`);
       await loadSuppressions();
     } catch (err) { showError($('suppOut'), err); }
   };
@@ -3797,11 +3861,18 @@ function renderThresholdList(thresholds) {
     setHtml(out, '<div class="empty">no severity thresholds for this tenant yet</div>');
     return;
   }
+  const impact = lastRuleImpact();
   setHtml(out, `<h2>Active thresholds (${thresholds.length})</h2>
-    <div class="supp-scroll"><table><tr><th>hunt</th><th class="num">min score</th><th>updated</th><th></th></tr>
-    ${thresholds.map((t) => `<tr><td>${esc(t.hunt)}</td><td class="num">${t.minScore}</td><td class="hint">${esc(t.updatedAt)}</td><td><button type="button" class="thresh-del" data-hunt="${esc(t.hunt)}">remove</button></td></tr>`).join('')}</table></div>`);
+    <div class="supp-scroll"><table><tr><th>hunt</th><th class="num">min score</th><th>updated</th><th class="num">affected</th><th></th></tr>
+    ${thresholds.map((t) => `<tr><td>${esc(t.hunt)}</td><td class="num">${t.minScore}</td><td class="hint">${esc(t.updatedAt)}</td>${affectedCell(impact, 'thresholds', t.hunt)}<td><button type="button" class="thresh-del" data-hunt="${esc(t.hunt)}" aria-label="remove threshold ${esc(t.hunt)}">remove</button></td></tr>`).join('')}</table></div>`);
   for (const b of out.querySelectorAll('.thresh-del')) b.onclick = async () => {
     if (!state.tenant) return;
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1';
+      b.textContent = 'confirm remove';
+      b.setAttribute('aria-label', `confirm removing threshold ${b.dataset.hunt}`);
+      return;
+    }
     try {
       await apiPost('/api/thresholds/delete', { tenant: state.tenant, hunt: b.dataset.hunt });
       setHtml($('threshOut'), '<div class="ok">threshold removed</div>');
@@ -3850,11 +3921,18 @@ function renderFeedbackList(rules) {
     setHtml(out, '<div class="empty">no feedback rules for this tenant yet</div>');
     return;
   }
+  const impact = lastRuleImpact();
   setHtml(out, `<h2>Active feedback (${rules.length})</h2>
-    <div class="supp-scroll"><table><tr><th class="num">#</th><th>hunt</th><th>pattern</th><th>verdict</th><th>note</th><th>updated</th><th></th></tr>
-    ${rules.map((r) => `<tr><td class="num">${r.id}</td><td>${esc(r.hunt)}</td><td><code>${esc(r.pattern)}</code></td><td>${esc(verdictLabel(r.verdict))}</td><td class="hint">${esc(r.note || '-')}</td><td class="hint">${esc(r.updatedAt)}</td><td><button type="button" class="fb-del" data-id="${r.id}">remove</button></td></tr>`).join('')}</table></div>`);
+    <div class="supp-scroll"><table><tr><th class="num">#</th><th>hunt</th><th>pattern</th><th>verdict</th><th>note</th><th>updated</th><th class="num">affected</th><th></th></tr>
+    ${rules.map((r) => `<tr><td class="num">${r.id}</td><td>${esc(r.hunt)}</td><td><code>${esc(r.pattern)}</code></td><td>${esc(verdictLabel(r.verdict))}</td><td class="hint">${esc(r.note || '-')}</td><td class="hint">${esc(r.updatedAt)}</td>${affectedCell(impact, 'feedback', r.id)}<td><button type="button" class="fb-del" data-id="${r.id}" aria-label="remove feedback #${r.id}">remove</button></td></tr>`).join('')}</table></div>`);
   for (const b of out.querySelectorAll('.fb-del')) b.onclick = async () => {
     if (!state.tenant) return;
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1';
+      b.textContent = 'confirm remove';
+      b.setAttribute('aria-label', `confirm removing feedback ${b.dataset.id}`);
+      return;
+    }
     try {
       await apiPost('/api/feedback/delete', { tenant: state.tenant, id: Number(b.dataset.id) });
       setHtml($('fbOut'), '<div class="ok">feedback removed</div>');

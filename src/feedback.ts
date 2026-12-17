@@ -169,6 +169,22 @@ function annotate<T>(row: T, rule: FindingFeedback): T {
   return out as T;
 }
 
+/** Per-rule counts of rows whose disposition came from that rule (same precedence as applyFeedback*). */
+export function feedbackImpacts(rules: readonly FindingFeedback[], hunt: string, rows: readonly unknown[], ensemble = false): Record<number, number> {
+  const active = compile(ensemble ? rules : rules.filter((r) => huntMatches(r.hunt, hunt)));
+  if (!active.length || !rows.length) return {};
+  const counts: Record<number, number> = {};
+  for (const row of rows) {
+    if (row === null || typeof row !== 'object') continue;
+    const keys = ensemble ? ensembleKeys(row as { subject: string; detail: string }) : findingKeys(row);
+    const rule = ensemble
+      ? active.find((c) => huntMatches(c.rule.hunt, String((row as { hunt?: unknown }).hunt ?? ''), true) && keys.some((k) => c.re.test(k)))?.rule
+      : matchKeys(active, keys);
+    if (rule) counts[rule.id] = (counts[rule.id] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export function applyFeedbackRows<T>(rules: readonly FindingFeedback[], hunt: string, rows: readonly T[]): T[] {
   const active = compile(rules.filter((r) => huntMatches(r.hunt, hunt)));
   if (!active.length || !rows.length) return [...rows];

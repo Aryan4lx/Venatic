@@ -1,5 +1,5 @@
 // Shared hunt execution: used by the web API and scheduled runs so both apply
-// the same dataset resolution, allow-list suppressions and severity thresholds.
+// the same dataset resolution, suppression rules and severity thresholds.
 import type { DatabaseSync } from 'node:sqlite';
 import { getDataset, latestDataset, type Dataset } from './store.js';
 import { huntBeaconing, huntFftBeacons, huntLongConns, huntVolume, huntDnsTunnel, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux, huntIsoForest } from './hunts.js';
@@ -18,7 +18,7 @@ import { tenantEpochs } from './epochs.js';
 import { scanIntel } from './intel.js';
 import { filterSuppressed, filterEnsembleRows, filterDnsClusterResult, filterReportFindings } from './suppressions.js';
 import { listSuppressions } from './suppressions.js';
-import { listFeedback, applyFeedbackRows, applyFeedbackEnsembleRows, applyFeedbackDnsClusterResult } from './feedback.js';
+import { listFeedback, applyFeedbackRows, applyFeedbackEnsembleRows, applyFeedbackDnsClusterResult, feedbackImpacts } from './feedback.js';
 import { listThresholds, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
 import { listModels } from './models.js';
 
@@ -93,21 +93,36 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
   const thresholds = listThresholds(db, tenant);
   let suppressed = 0;
   let belowThreshold = 0;
+  const impact = {
+    suppressions: {} as Record<string, number>,
+    thresholds: {} as Record<string, number>,
+    feedback: {} as Record<string, number>,
+  };
+  const addImpact = (target: Record<string, number>, counts: Record<string, number> | undefined): void => {
+    for (const [key, value] of Object.entries(counts ?? {})) target[key] = (target[key] ?? 0) + value;
+  };
+  const impactOut = () => ({ ruleImpact: { suppressions: impact.suppressions, thresholds: impact.thresholds, feedback: impact.feedback } });
   const applyRows = <T>(hunt: string, rows: T[]): T[] => {
     const r = filterSuppressed(rules, hunt, rows);
     suppressed += r.suppressed;
+    addImpact(impact.suppressions, r.byRule);
+    addImpact(impact.feedback, feedbackImpacts(feedback, hunt, r.kept));
     const f = applyFeedbackRows(feedback, hunt, r.kept);
     const t = filterByThreshold(thresholds, hunt, f);
     belowThreshold += t.belowThreshold;
+    if (t.belowThreshold) impact.thresholds[hunt] = (impact.thresholds[hunt] ?? 0) + t.belowThreshold;
     return t.kept;
   };
   const applyReport = <T extends { findings: unknown[] }>(hunt: string, report: T): T => {
     const fr = filterReportFindings(rules, hunt, report);
     suppressed += fr.suppressed;
+    addImpact(impact.suppressions, fr.byRule);
     const rows = fr.report.findings;
+    addImpact(impact.feedback, feedbackImpacts(feedback, hunt, rows));
     const f = applyFeedbackRows(feedback, hunt, rows);
     const tr = filterByThreshold(thresholds, hunt, f);
     belowThreshold += tr.belowThreshold;
+    if (tr.belowThreshold) impact.thresholds[hunt] = (impact.thresholds[hunt] ?? 0) + tr.belowThreshold;
     const changed = f.some((x: unknown, i: number) => x !== rows[i]);
     return (tr.belowThreshold || changed ? { ...fr.report, findings: tr.kept } : fr.report) as T;
   };
@@ -140,6 +155,9 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
     case 'dns-clusters': {
       const r = filterDnsClusterResult(rules, huntDnsClusters(db, ds.id, { limit: num('limit') }));
       suppressed += r.suppressed;
+      addImpact(impact.suppressions, r.byRule);
+      addImpact(impact.feedback, feedbackImpacts(feedback, 'dns-clusters', r.result.clusters));
+      addImpact(impact.feedback, feedbackImpacts(feedback, 'dns-clusters', r.result.outliers));
       findings = applyFeedbackDnsClusterResult(feedback, r.result);
       break;
     }
@@ -190,20 +208,20 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
       break;
     // tenant-scoped coverage hunts: full result spread alongside the dataset meta
     case 'coverage':
-      return { dataset: meta, ...applyReport('coverage', tenantRanges(db, tenant)), ...hidden() };
+      return { dataset: meta, ...applyReport('coverage', tenantRanges(db, tenant)), ...hidden(), ...impactOut() };
     case 'chokepoints':
-      return { dataset: meta, ...applyReport('chokepoints', tenantChokepoints(db, tenant)), ...hidden() };
+      return { dataset: meta, ...applyReport('chokepoints', tenantChokepoints(db, tenant)), ...hidden(), ...impactOut() };
     case 'inventory': {
       const report = applyReport('inventory', tenantInventory(db, tenant));
       const updated = { ...report, summary: { ...report.summary, undeclared: report.findings.filter((f) => f.kind === 'undeclared-ip').length } };
-      return { dataset: meta, ...updated, ...hidden() };
+      return { dataset: meta, ...updated, ...hidden(), ...impactOut() };
     }
     case 'drift':
-      return { dataset: meta, ...applyReport('drift', tenantDrift(db, tenant)), ...hidden() };
+      return { dataset: meta, ...applyReport('drift', tenantDrift(db, tenant)), ...hidden(), ...impactOut() };
     case 'peers':
-      return { dataset: meta, ...applyReport('peers', tenantPeers(db, tenant)), ...hidden() };
+      return { dataset: meta, ...applyReport('peers', tenantPeers(db, tenant)), ...hidden(), ...impactOut() };
     case 'epochs':
-      return { dataset: meta, ...applyReport('epochs', tenantEpochs(db, tenant)), ...hidden() };
+      return { dataset: meta, ...applyReport('epochs', tenantEpochs(db, tenant)), ...hidden(), ...impactOut() };
     case 'gaps': {
       const g = huntGaps(db, tenant, { fromLabel: q.get('from') ?? undefined, toLabel: q.get('to') ?? undefined, limit: num('limit') });
       if (!g) {
@@ -212,8 +230,11 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
       const toDs = getDataset(db, tenant, g.to.label);
       if (!toDs) throw new Error(`no dataset '${g.to.label}' for tenant '${tenant}'`);
       const fr = filterSuppressed(rules, 'gaps', g.gaps);
+      suppressed += fr.suppressed;
+      addImpact(impact.suppressions, fr.byRule);
+      addImpact(impact.feedback, feedbackImpacts(feedback, 'gaps', fr.kept));
       const kept = applyFeedbackRows(feedback, 'gaps', fr.kept);
-      return { dataset: metaOf(toDs), from: g.from.label, to: g.to.label, findings: kept, ...(fr.suppressed ? { suppressed: fr.suppressed } : {}) };
+      return { dataset: metaOf(toDs), from: g.from.label, to: g.to.label, findings: kept, ...hidden(), ...impactOut() };
     }
     case 'dnstunnel':
       findings = applyRows('dnstunnel', huntDnsTunnel(db, ds.id, { minConns: num('min-conns'), limit: num('limit') }));
@@ -230,17 +251,20 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
     case 'intel': {
       const scan = scanIntel(db, tenant, ds.id, { limit: num('limit') });
       const kept = applyRows('intel', scan.hits);
-      return { dataset: meta, indicatorCount: scan.indicatorCount, findings: kept, ...hidden() };
+      return { dataset: meta, indicatorCount: scan.indicatorCount, findings: kept, ...hidden(), ...impactOut() };
     }
     default: { // 'ensemble' - name was validated above
       const res = await runEnsemble(db, ds.id, dbPath, tenant, num('limit') ?? 50);
       const er = filterEnsembleRows(rules, res.rows);
       suppressed += er.suppressed;
+      addImpact(impact.suppressions, er.byRule);
+      addImpact(impact.feedback, feedbackImpacts(feedback, '', er.kept, true));
       const fb = applyFeedbackEnsembleRows(feedback, er.kept);
       const tr = filterEnsembleByThresholds(thresholds, fb);
       belowThreshold += tr.belowThreshold;
+      addImpact(impact.thresholds, tr.byThreshold);
       findings = { ...res, rows: tr.kept };
     }
   }
-  return { dataset: meta, findings, ...hidden() };
+  return { dataset: meta, findings, ...hidden(), ...impactOut() };
 }

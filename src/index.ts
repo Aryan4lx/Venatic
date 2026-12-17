@@ -528,7 +528,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
     const feedback = listFeedback(db, tenant);
     const thresholds = listThresholds(db, tenant);
     const noteHidden = (hunt: string, suppressed: number, belowThreshold: number, minScore?: number): void => {
-      if (suppressed) console.error(c('gray', `note: ${suppressed} finding(s) suppressed by allow-list (${hunt})`));
+      if (suppressed) console.error(c('gray', `note: ${suppressed} finding(s) suppressed by tenant suppression rules (${hunt})`));
       if (belowThreshold) console.error(c('gray', `note: ${belowThreshold} finding(s) below severity threshold${minScore === undefined ? 's' : ` ${minScore}`} (${hunt})`));
     };
     const withHidden = <T extends object>(r: T, suppressed: number, belowThreshold: number): T & { suppressed?: number; belowThreshold?: number } => ({
@@ -573,7 +573,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'dns-clusters': {
         const r = filterDnsClusterResult(rules, huntDnsClusters(db, ds.id, { limit }));
-        if (r.suppressed) console.error(c('gray', `note: ${r.suppressed} finding(s) suppressed by allow-list (dns-clusters)`));
+        if (r.suppressed) console.error(c('gray', `note: ${r.suppressed} finding(s) suppressed by tenant suppression rules (dns-clusters)`));
         renderDnsClusters(applyFeedbackDnsClusterResult(feedback, r.result), opts);
         break;
       }
@@ -925,10 +925,10 @@ function cmdSuppressions(o: { tenant?: string; db?: string; json?: boolean }): v
       return;
     }
     if (!rules.length) {
-      console.log(`no allow-list rules for '${tenant}' - add one with: th suppress -t ${tenant} --pattern <glob>`);
+      console.log(`no suppression rules for '${tenant}' - add one with: th suppress -t ${tenant} --pattern <glob>`);
       return;
     }
-    console.log(`allow-list rules for '${tenant}' (${rules.length}):\n`);
+    console.log(`suppression rules for '${tenant}' (${rules.length}):\n`);
     for (const r of rules) {
       console.log(`  #${r.id}  ${r.hunt.padEnd(14)} ${r.pattern}${r.note ? `  - ${r.note}` : ''}  (${r.createdAt})`);
     }
@@ -1544,17 +1544,17 @@ program
 
 program
   .command('suppress')
-  .description('add an allow-list rule that hides matching findings from hunts and the ensemble queue')
+  .description('add a suppression rule that hides matching findings from hunts and the ensemble queue')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('--hunt <name>', 'hunt name to suppress, or * for all hunts', '*')
   .requiredOption('--pattern <glob>', 'glob matched against finding fields (e.g. 10.0.0.5 or *.corp.example)')
-  .option('--note <text>', 'why this is allow-listed')
+  .option('--note <text>', 'why this is suppressed')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; hunt?: string; pattern?: string; note?: string; db?: string }) => cmdSuppress(o));
 
 program
   .command('unsuppress')
-  .description('remove an allow-list rule by id (see: th suppressions -t <tenant>)')
+  .description('remove a suppression rule by id (see: th suppressions -t <tenant>)')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .requiredOption('--id <n>', 'suppression rule id')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
@@ -1562,7 +1562,7 @@ program
 
 program
   .command('suppressions')
-  .description('list allow-list suppression rules for a tenant')
+  .description('list suppression rules for a tenant')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('--json', 'print rules as JSON to stdout', false)
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')

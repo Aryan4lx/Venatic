@@ -139,7 +139,7 @@ M = a few sessions, L = multi-session.
   Import / Search / Models / Datasets sections with anchors. Shipped via the
   unified Data & models import panel, `POST /api/import-preview`,
   auto-detect `POST /api/import`, and `POST /api/import-sample`.
-- [ ] **P1.7 Clarify triage rules.** Rename/split Allow-list into clearly
+- [x] **P1.7 Clarify triage rules.** Rename/split Allow-list into clearly
   scoped Suppressions, Thresholds, and Feedback; explain precedence and show
   affected counts. Make destructive actions (delete view/rule/dataset) confirm
   and disable when nothing is selected.

@@ -103,17 +103,22 @@ export function filterByThreshold<T>(
 export function filterEnsembleByThresholds<T extends { hunt: string; score: number }>(
   thresholds: readonly HuntThreshold[],
   rows: readonly T[],
-): { kept: T[]; belowThreshold: number } {
+): { kept: T[]; belowThreshold: number; byThreshold?: Record<string, number> } {
   if (!thresholds.length || !rows.length) return { kept: [...rows], belowThreshold: 0 };
   const byHunt = new Map(thresholds.map((x) => [x.hunt, x.minScore]));
   const ensembleMin = byHunt.get('ensemble');
   const kept: T[] = [];
+  const byThreshold: Record<string, number> = {};
   let belowThreshold = 0;
   for (const row of rows) {
-    const huntMin = byHunt.get(row.hunt.trim().toLowerCase());
+    const huntName = row.hunt.trim().toLowerCase();
+    const huntMin = byHunt.get(huntName);
     const limits = [huntMin, ensembleMin].filter((v): v is number => v !== undefined);
-    if (limits.length && row.score < Math.max(...limits)) belowThreshold++;
-    else kept.push(row);
+    if (limits.length && row.score < Math.max(...limits)) {
+      belowThreshold++;
+      if (huntMin !== undefined && row.score < huntMin) byThreshold[huntName] = (byThreshold[huntName] ?? 0) + 1;
+      if (ensembleMin !== undefined && row.score < ensembleMin) byThreshold.ensemble = (byThreshold.ensemble ?? 0) + 1;
+    } else kept.push(row);
   }
-  return { kept, belowThreshold };
+  return { kept, belowThreshold, ...(belowThreshold ? { byThreshold } : {}) };
 }

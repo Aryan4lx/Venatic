@@ -225,10 +225,12 @@ test('allow-list suppressions hide matching findings and are managed over the AP
     assert.equal(after.status, 200);
     assert.deepEqual(after.body.findings, []);
     assert.equal(after.body.suppressed, 1);
+    assert.deepEqual(after.body.ruleImpact.suppressions, { [id]: 1 });
 
     const ens = await getJson('/api/hunt?tenant=acme&hunt=ensemble');
     assert.equal(ens.status, 200);
     assert.ok(ens.body.suppressed >= 1);
+    assert.ok(ens.body.ruleImpact.suppressions[id] >= 1);
     assert.ok(!ens.body.findings.rows.some((r: any) => r.hunt === 'beaconing' && String(r.subject).includes('203.0.113.66')));
 
     const list = await getJson('/api/suppressions?tenant=acme');
@@ -276,12 +278,14 @@ test('feedback adjusts finding scores and is managed over the API', async () => 
     assert.equal(boosted.baseScore, base.score);
     assert.equal(boosted.feedback, 'confirmed');
     assert.equal(boosted.feedbackPattern, '203.0.113.66');
+    assert.deepEqual(confirmed.body.ruleImpact.feedback, { [id]: 1 });
 
     const ens = await getJson('/api/hunt?tenant=acme&hunt=ensemble');
     const ensRow = ens.body.findings.rows.find((r: any) => r.hunt === 'beaconing' && String(r.subject).includes('203.0.113.66'));
     assert.ok(ensRow, 'ensemble includes beacon row');
     assert.equal(ensRow.feedback, 'confirmed');
     assert.ok(ensRow.score >= ensRow.baseScore);
+    assert.ok(ens.body.ruleImpact.feedback[id] >= 1);
 
     const followUp = await postJson('/api/feedback', { tenant: 'acme', hunt: 'beaconing', pattern: '203.0.113.66', verdict: 'needs-follow-up' });
     assert.equal(followUp.status, 200);
@@ -326,10 +330,12 @@ test('severity thresholds hide low-scoring findings and are managed over the API
     assert.equal(after.status, 200);
     assert.deepEqual(after.body.findings, []);
     assert.ok(after.body.belowThreshold >= 1);
+    assert.deepEqual(after.body.ruleImpact.thresholds, { beaconing: after.body.belowThreshold });
 
     const ens = await getJson('/api/hunt?tenant=acme&hunt=ensemble');
     assert.equal(ens.status, 200);
     assert.ok(ens.body.belowThreshold >= 1);
+    assert.ok(ens.body.ruleImpact.thresholds.beaconing >= 1);
     assert.ok(!ens.body.findings.rows.some((r: any) => r.hunt === 'beaconing'));
 
     const otherHunt = await getJson('/api/hunt?tenant=acme&hunt=long-conns');
@@ -344,6 +350,7 @@ test('severity thresholds hide low-scoring findings and are managed over the API
     const invAfter = await getJson('/api/hunt?tenant=acme&hunt=inventory');
     assert.deepEqual(invAfter.body.findings, []);
     assert.equal(invAfter.body.belowThreshold, invCount);
+    assert.deepEqual(invAfter.body.ruleImpact.thresholds, { inventory: invCount });
     assert.equal(invAfter.body.summary.undeclared, 0);
     await postJson('/api/thresholds/delete', { tenant: 'acme', hunt: 'inventory' });
 

@@ -92,7 +92,7 @@ th intel-list -t acme
 th hunt intel -t acme -l zeek-test
 th intel-remove --id 1 -t acme
 
-# tenant allow-list rules and per-hunt severity thresholds
+# tenant suppression rules and per-hunt severity thresholds
 th suppress -t acme --hunt beaconing --pattern 203.0.113.66 --note "known fixture"
 th suppressions -t acme
 th unsuppress -t acme --id 1
@@ -257,7 +257,7 @@ back to it
 - navigation is grouped into four workspaces below the Overview landing view:
   Triage (Hunts & queue, Finding evidence), Investigate (Events, Network &
   hosts, Baseline diff, Hunting book), Environment (Learning, Coverage &
-  inventory, Intel, Allow-list & rules), and Operations (Data & models,
+  inventory, Intel, Triage rules), and Operations (Data & models,
   Schedules); every view keeps its `#tab=...` deep link and old links
   continue to work
 - the context bar stays on every tab with tenant, active events dataset,
@@ -285,13 +285,18 @@ back to it
   candidates get score bars, volume gets a chart of the top talkers, DNS
   clustering gets a PCA scatter, ensemble gets one merged queue; the Intel
   tab manages known-bad indicators and scans DNS baselines or event traffic;
-  the Allow-list tab manages tenant allow-list rules and per-hunt severity
-  thresholds (findings scored below the floor are hidden from hunts and the
-  ensemble queue); analyst feedback rules (confirmed, false positive, or needs
-  follow-up) re-score matching findings without hiding them (needs follow-up
-  leaves the score unchanged) and are managed from the same tab or the finding
-  evidence view; clicking investigate on a queue row opens Finding evidence
-  with score explanation, matched fields, raw event rows, related host context,
+  the Triage rules tab manages tenant suppressions, per-hunt severity
+  thresholds and analyst feedback; precedence on every run is suppressions
+  hide matching findings, feedback adjusts remaining scores, then thresholds
+  hide rows below the floor using the adjusted score; each rule row shows how
+  many findings it affected on the last Run all hunts on the active dataset;
+  analyst feedback rules (confirmed, false positive, or needs follow-up)
+  re-score matching findings without hiding them (needs follow-up leaves the
+  score unchanged) and are managed from the same tab or the finding evidence
+  view; destructive rule, saved-view, note and dataset actions require an
+  inline confirmation; clicking investigate on a queue row opens Finding
+  evidence with score explanation, matched fields, raw event rows, related
+  host context,
   note editing and dispositions, and back to queue restores the filters and
   focuses the same investigate button; both the queue and Finding evidence
   view export Markdown/HTML/JSON evidence packs (`export evidence`) with

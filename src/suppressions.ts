@@ -1,4 +1,4 @@
-// Tenant allow-list rules that hide known-good findings from hunts and the ensemble queue.
+// Tenant suppression rules that hide known-good findings from hunts and the ensemble queue.
 import type { DatabaseSync } from 'node:sqlite';
 
 export interface SuppressionRule {
@@ -19,6 +19,7 @@ export interface SuppressionInput {
 export interface FilterResult<T> {
   kept: T[];
   suppressed: number;
+  byRule?: Record<number, number>;
 }
 
 const HUNT_ALIASES: Record<string, string> = { 'dns-cluster': 'dns-clusters' };
@@ -156,14 +157,17 @@ export function filterSuppressed<T>(rules: SuppressionRule[], hunt: string, rows
   const active = compile(rules.filter((r) => huntMatches(r.hunt, hunt)));
   if (!active.length || !rows.length) return { kept: [...rows], suppressed: 0 };
   const kept: T[] = [];
+  const byRule: Record<number, number> = {};
   let suppressed = 0;
   for (const row of rows) {
     const keys = findingKeys(row);
-    const hit = active.some((c) => keys.some((k) => c.re.test(k)));
-    if (hit) suppressed++;
-    else kept.push(row);
+    const hits = active.filter((c) => keys.some((k) => c.re.test(k)));
+    if (hits.length) {
+      suppressed++;
+      for (const c of hits) byRule[c.rule.id] = (byRule[c.rule.id] ?? 0) + 1;
+    } else kept.push(row);
   }
-  return { kept, suppressed };
+  return { kept, suppressed, ...(suppressed ? { byRule } : {}) };
 }
 
 export function ensembleKeys(row: { subject: string; detail: string }): string[] {
@@ -182,33 +186,40 @@ export function filterEnsembleRows<T extends { hunt: string; subject: string; de
   const active = compile(rules);
   if (!active.length || !rows.length) return { kept: [...rows], suppressed: 0 };
   const kept: T[] = [];
+  const byRule: Record<number, number> = {};
   let suppressed = 0;
   for (const row of rows) {
     const keys = ensembleKeys(row);
-    const hit = active.some((c) => huntMatches(c.rule.hunt, row.hunt, true) && keys.some((k) => c.re.test(k)));
-    if (hit) suppressed++;
-    else kept.push(row);
+    const hits = active.filter((c) => huntMatches(c.rule.hunt, row.hunt, true) && keys.some((k) => c.re.test(k)));
+    if (hits.length) {
+      suppressed++;
+      for (const c of hits) byRule[c.rule.id] = (byRule[c.rule.id] ?? 0) + 1;
+    } else kept.push(row);
   }
-  return { kept, suppressed };
+  return { kept, suppressed, ...(suppressed ? { byRule } : {}) };
 }
 
 export function filterDnsClusterResult<C, O, T extends { clusters: C[]; outliers: O[] }>(
   rules: SuppressionRule[],
   result: T,
-): { result: T; suppressed: number } {
+): { result: T; suppressed: number; byRule?: Record<number, number> } {
   const clusters = filterSuppressed(rules, 'dns-clusters', result.clusters);
   const outliers = filterSuppressed(rules, 'dns-clusters', result.outliers);
   const suppressed = clusters.suppressed + outliers.suppressed;
   if (!suppressed) return { result, suppressed: 0 };
-  return { result: { ...result, clusters: clusters.kept as C[], outliers: outliers.kept as O[] }, suppressed };
+  const byRule: Record<number, number> = {};
+  for (const counts of [clusters.byRule, outliers.byRule]) {
+    for (const [id, n] of Object.entries(counts ?? {})) byRule[Number(id)] = (byRule[Number(id)] ?? 0) + n;
+  }
+  return { result: { ...result, clusters: clusters.kept as C[], outliers: outliers.kept as O[] }, suppressed, byRule };
 }
 
 export function filterReportFindings<F, T extends { findings: F[] }>(
   rules: SuppressionRule[],
   hunt: string,
   report: T,
-): { report: T; suppressed: number } {
+): { report: T; suppressed: number; byRule?: Record<number, number> } {
   const f = filterSuppressed(rules, hunt, report.findings);
   if (!f.suppressed) return { report, suppressed: 0 };
-  return { report: { ...report, findings: f.kept }, suppressed: f.suppressed };
+  return { report: { ...report, findings: f.kept }, suppressed: f.suppressed, ...(f.byRule ? { byRule: f.byRule } : {}) };
 }

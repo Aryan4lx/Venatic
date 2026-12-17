@@ -72,6 +72,7 @@ test('filterSuppressed matches hunt scoping, globs, pairs, nested arrays and cas
   ];
   const global = filterSuppressed(rules, 'web', [rows[0]]);
   assert.equal(global.suppressed, 1);
+  assert.deepEqual(global.byRule, { 1: 1 });
   assert.deepEqual(global.kept, []);
 
   const unscoped = filterSuppressed(rules, 'web', [rows[1]]);
@@ -81,10 +82,12 @@ test('filterSuppressed matches hunt scoping, globs, pairs, nested arrays and cas
   const keepScan = { subject: 'safe.test' };
   const scan = filterSuppressed(rules, 'scan', [rows[1], rows[2], keepScan]);
   assert.equal(scan.suppressed, 2);
+  assert.deepEqual(scan.byRule, { 2: 2 });
   assert.deepEqual(scan.kept, [keepScan]);
 
   const beacon = filterSuppressed(rules, 'beaconing', [rows[3]]);
   assert.equal(beacon.suppressed, 1);
+  assert.deepEqual(beacon.byRule, { 1: 1, 3: 1 });
   assert.deepEqual(beacon.kept, []);
 
   const dga = filterSuppressed(rules, 'dga', [rows[4], { subject: 'production' }]);
@@ -93,6 +96,7 @@ test('filterSuppressed matches hunt scoping, globs, pairs, nested arrays and cas
 
   const none = filterSuppressed([], 'scan', [rows[1]]);
   assert.equal(none.suppressed, 0);
+  assert.equal(none.byRule, undefined);
   assert.deepEqual(none.kept, [rows[1]]);
 });
 
@@ -115,6 +119,7 @@ test('filterEnsembleRows respects detector slugs, dns-cluster aliases and ensemb
   const rules = [rule(1, 'dns-clusters', '*.evil.test'), rule(2, 'beaconing', '203.0.113.9'), rule(3, 'ensemble', 'routine')];
   const res = filterEnsembleRows(rules, rows);
   assert.equal(res.suppressed, 3);
+  assert.deepEqual(res.byRule, { 1: 1, 2: 1, 3: 1 });
   assert.deepEqual(res.kept, [rows[1]]);
 });
 
@@ -135,12 +140,14 @@ test('filterDnsClusterResult filters clusters and outliers by qname and keeps re
   };
   const filtered = filterDnsClusterResult(rules, result);
   assert.equal(filtered.suppressed, 2);
+  assert.deepEqual(filtered.byRule, { 1: 2 });
   assert.equal(filtered.result.uniqueQnames, 10);
   assert.deepEqual(filtered.result.clusters.map((c) => c.cluster), [2]);
   assert.deepEqual(filtered.result.outliers.map((o) => o.qname), ['ok.test']);
 
   const clean = filterDnsClusterResult([rule(2, 'scan', 'nope')], result);
   assert.equal(clean.suppressed, 0);
+  assert.equal(clean.byRule, undefined);
   assert.equal(clean.result, result);
 });
 
@@ -155,6 +162,7 @@ test('filterReportFindings keeps summary fields and does not mutate the original
   };
   const res = filterReportFindings(rules, 'inventory', report);
   assert.equal(res.suppressed, 1);
+  assert.deepEqual(res.byRule, { 1: 1 });
   assert.equal(res.report.summary.hosts, 2);
   assert.deepEqual(res.report.findings.map((f) => f.subject), ['10.0.0.6']);
   assert.equal(report.findings.length, 2);
