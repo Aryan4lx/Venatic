@@ -2,7 +2,8 @@
 // optional dataset label) plus its cadence; the local dashboard timer runs due
 // schedules and records the last result on the row.
 import type { DatabaseSync } from 'node:sqlite';
-import { HUNT_NAMES, huntPayload } from './huntpayload.js';
+import { HUNT_NAMES, getHunt } from './huntcatalog.js';
+import { huntPayload } from './huntpayload.js';
 
 export interface Schedule {
   id: number;
@@ -133,7 +134,8 @@ export function saveSchedule(db: DatabaseSync, tenant: string, input: ScheduleIn
   ensureTables(db);
   if (tenant.trim() === '') throw new Error('tenant is required');
   const hunt = input.hunt.trim();
-  if (!(HUNT_NAMES as readonly string[]).includes(hunt)) {
+  const def = getHunt(hunt);
+  if (!def || !def.supportsSchedules) {
     throw new Error(`unknown hunt '${hunt}' (one of: ${HUNT_NAMES.join(', ')})`);
   }
   const label = (input.label ?? '').trim();

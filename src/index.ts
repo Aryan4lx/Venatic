@@ -97,6 +97,7 @@ import { applyFeedbackDnsClusterResult, applyFeedbackEnsembleRows, applyFeedback
 import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
+import { HUNT_NAMES, getHunt } from './huntcatalog.js';
 
 interface CommonOpts {
   db?: string;
@@ -498,8 +499,8 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
   const db = openDb(dbPath);
   try {
     // tenant-level hunts learn across all datasets: -l/--limit must not steer (or crash) their lookup, and are not per-dataset knobs
-    const TENANT_ONLY = new Set(['gaps', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs']);
-    const isTenant = TENANT_ONLY.has(name);
+    const def = getHunt(name);
+    const isTenant = def?.tenantOnly ?? false;
     if (isTenant) {
       const skip = [o.label ? '-l' : '', o.limit ? '--limit' : ''].filter(Boolean).join(' and ');
       if (skip) console.log(c('gray', `note: ${skip} ignored for '${name}' - tenant hunts learn across all datasets and cap findings internally`));
@@ -508,12 +509,12 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
     let ds: Dataset;
     if (label) {
       ds = need(getDataset(db, tenant, label), `no dataset '${label}' for tenant '${tenant}' (see: th list -t ${tenant})`);
-    } else if (name === 'inventory') {
+    } else if (def?.dataset === 'any') {
       ds = need(
         latestDataset(db, tenant, 'events') ?? latestDataset(db, tenant, 'zeek-assets') ?? latestDataset(db, tenant),
         `tenant '${tenant}' has no datasets - import Zeek logs with 'th import-zeek' first`,
       );
-    } else if (name === 'intel') {
+    } else if (def?.dataset === 'events-or-dns') {
       ds = need(latestDataset(db, tenant, 'events') ?? latestDataset(db, tenant), `tenant '${tenant}' has no datasets - import traffic first`);
     } else {
       ds = need(latestDataset(db, tenant, 'events'), `tenant '${tenant}' has no event datasets - import Zeek logs with 'th import-zeek' first`);
@@ -1330,8 +1331,8 @@ program
 
 program
   .command('hunt')
-  .description('run a detection hunt over an events dataset (beaconing, fft-beacons, long-conns, volume, dnstunnel, dns-clusters, ml-anomaly, ml-lines, iso-forest, lateral, scan, transfer, exfil, policy, gaps, web, ddns-c2, resp-outlier, pcr, ingress, rare-uri, dga, auth-brute, fast-flux, misconfig, intel, ensemble, drift, peers, epochs)')
-  .addArgument(new Argument('<name>', 'which hunt to run').choices(['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'ml-anomaly', 'ml-lines', 'iso-forest', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ensemble']))
+  .description(`run a detection hunt over an events dataset (${HUNT_NAMES.join(', ')})`)
+  .addArgument(new Argument('<name>', 'which hunt to run').choices([...HUNT_NAMES]))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')

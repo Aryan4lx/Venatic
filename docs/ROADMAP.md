@@ -159,7 +159,7 @@ M = a few sessions, L = multi-session.
 
 ### P2 - Architecture for scale and longevity
 
-- [ ] **P2.1 Hunt catalog as single source of truth.** Add a typed hunt
+- [x] **P2.1 Hunt catalog as single source of truth.** Add a typed hunt
   registry (id, label, family, purpose, dataset kinds, options/help, required
   model, supports thresholds/suppressions/schedules, renderer key, default
   severity). Generate/validate CLI whitelist, HTTP catalog endpoint, UI lists,

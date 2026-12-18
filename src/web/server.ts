@@ -33,6 +33,7 @@ import { listFeedback, setFeedback, removeFeedback } from '../feedback.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
+import { HUNT_CATALOG } from '../huntcatalog.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
 import { generateEvidence, type EvidenceRequest } from '../evidence.js';
 import { csvRow } from '../csvout.js';
@@ -829,7 +830,10 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
           const label = url.searchParams.get('label');
-          return sendJson(res, 200, { tenant, datasetLabel: label, hunts: huntReadiness(db, dbPath, tenant, label) });
+          return sendJson(res, 200, { tenant, datasetLabel: label, hunts: huntReadiness(db, dbPath, tenant, label), catalog: HUNT_CATALOG });
+        }
+        case url.pathname === '/api/hunt-catalog': {
+          return sendJson(res, 200, { hunts: HUNT_CATALOG });
         }
         case url.pathname === '/api/hunt': {
           const tenant = url.searchParams.get('tenant');

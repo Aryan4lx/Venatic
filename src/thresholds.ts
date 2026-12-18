@@ -1,12 +1,8 @@
 // Tenant per-hunt minimum score thresholds that hide low-severity findings at output time.
 import type { DatabaseSync } from 'node:sqlite';
+import { THRESHOLD_HUNTS } from './huntcatalog.js';
 
-export const SCORED_HUNTS = [
-  'beaconing', 'fft-beacons', 'dnstunnel', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'web',
-  'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig',
-  'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest',
-  'ensemble',
-] as const;
+export const SCORED_HUNTS = THRESHOLD_HUNTS;
 
 export interface HuntThreshold {
   tenant: string;

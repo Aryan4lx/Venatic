@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { openDb, createDataset, deleteDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
 import { eventsCsv, type EventRow } from '../events.js';
 import { startServe, sweepStaleStage, callLlm, briefingEndpointAllowed } from '../web/server.js';
+import { HUNT_CATALOG, HUNT_NAMES } from '../huntcatalog.js';
 
 // fixture db: one tenant with two dns datasets and one events dataset
 const dir = mkdtempSync(join(tmpdir(), 'th-web-'));
@@ -1399,6 +1400,7 @@ test('POST /api/brief caps the prompt at 100 rows with a note', async () => {
 test('GET /api/hunts reports dataset compatibility and model readiness', async () => {
   const ready = await getJson('/api/hunts?tenant=acme&label=zeek-test');
   assert.equal(ready.status, 200);
+  assert.deepEqual(ready.body.catalog, JSON.parse(JSON.stringify(HUNT_CATALOG)));
   const byId = new Map<string, any>(ready.body.hunts.map((h: any) => [h.id, h]));
   assert.equal(byId.get('beaconing')?.ready, true);
   assert.equal(byId.get('intel')?.ready, true);
@@ -1414,6 +1416,15 @@ test('GET /api/hunts reports dataset compatibility and model readiness', async (
   assert.equal(dnsById.get('ml-anomaly')?.ready, false);
   const noTenant = await getJson('/api/hunts?label=zeek-test');
   assert.equal(noTenant.status, 400);
+});
+
+test('GET /api/hunt-catalog serves the typed registry and unknown hunts fail cleanly', async () => {
+  const catalog = await getJson('/api/hunt-catalog');
+  assert.equal(catalog.status, 200);
+  assert.deepEqual(catalog.body.hunts.map((h: any) => h.id), [...HUNT_NAMES]);
+  const unknown = await getJson('/api/hunt?tenant=acme&label=zeek-test&hunt=does-not-exist');
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.body.error, /unknown hunt/);
 });
 
 test('ml-lines training and hunt routes work over HTTP', async () => {

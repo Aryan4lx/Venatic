@@ -21,8 +21,9 @@ import { listSuppressions } from './suppressions.js';
 import { listFeedback, applyFeedbackRows, applyFeedbackEnsembleRows, applyFeedbackDnsClusterResult, feedbackImpacts } from './feedback.js';
 import { listThresholds, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
 import { listModels } from './models.js';
+import { HUNT_CATALOG, HUNT_NAMES, getHunt } from './huntcatalog.js';
 
-export const HUNT_NAMES = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'] as const;
+export { HUNT_NAMES };
 
 export interface HuntReadiness {
   id: string;
@@ -33,19 +34,17 @@ export interface HuntReadiness {
 /** Per-hunt readiness for a tenant and optional dataset label: dataset compatibility plus trained model state. */
 export function huntReadiness(db: DatabaseSync, dbPath: string, tenant: string, label: string | null): HuntReadiness[] {
   const models = new Map(listModels(db, dbPath, tenant).map((m) => [m.kind, m]));
-  return HUNT_NAMES.map((id): HuntReadiness => {
+  return HUNT_CATALOG.map((def): HuntReadiness => {
+    const id = def.id;
     try {
-      if (id === 'intel') resolveIntelDataset(db, tenant, label);
-      else if (id === 'inventory' && label === null) inventoryDataset(db, tenant);
+      if (def.dataset === 'events-or-dns') resolveIntelDataset(db, tenant, label);
+      else if (def.dataset === 'any' && label === null) inventoryDataset(db, tenant);
       else resolveEventsDataset(db, tenant, label);
     } catch (err) {
       return { id, ready: false, reason: err instanceof Error ? err.message : String(err) };
     }
-    let modelKind: 'host' | 'logline' | null = null;
-    if (id === 'ml-anomaly') modelKind = 'host';
-    else if (id === 'ml-lines') modelKind = 'logline';
-    if (modelKind) {
-      const m = models.get(modelKind);
+    if (def.requiredModel) {
+      const m = models.get(def.requiredModel);
       if (!m || !m.exists) return { id, ready: false, reason: 'model not trained - train it on the Data & models tab' };
       if (!m.valid) return { id, ready: false, reason: `model unreadable - retrain${m.error ? ` (${m.error})` : ''}` };
       if (m.stale) return { id, ready: false, reason: `model stale - retrain${m.staleReason ? ` (${m.staleReason})` : ''}` };
@@ -78,13 +77,14 @@ function resolveIntelDataset(db: DatabaseSync, tenant: string, label: string | n
 
 export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: string, q: URLSearchParams): Promise<unknown> {
   const name = q.get('hunt') ?? '';
-  if (!(HUNT_NAMES as readonly string[]).includes(name)) {
+  const def = getHunt(name);
+  if (!def) {
     throw new Error(`unknown hunt '${name}' (one of: ${HUNT_NAMES.join(', ')})`);
   }
   const label = q.get('label');
   let ds: Dataset;
-  if (name === 'intel') ds = resolveIntelDataset(db, tenant, label);
-  else if (name === 'inventory' && label === null) ds = inventoryDataset(db, tenant);
+  if (def.dataset === 'events-or-dns') ds = resolveIntelDataset(db, tenant, label);
+  else if (def.dataset === 'any' && label === null) ds = inventoryDataset(db, tenant);
   else ds = resolveEventsDataset(db, tenant, label);
   const metaOf = (d: Pick<Dataset, 'label' | 'imported_at' | 'row_count'>) => ({ label: d.label, imported_at: d.imported_at, row_count: d.row_count });
   const meta = metaOf(ds);
@@ -253,7 +253,7 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
       const kept = applyRows('intel', scan.hits);
       return { dataset: meta, indicatorCount: scan.indicatorCount, findings: kept, ...hidden(), ...impactOut() };
     }
-    default: { // 'ensemble' - name was validated above
+    case 'ensemble': {
       const res = await runEnsemble(db, ds.id, dbPath, tenant, num('limit') ?? 50);
       const er = filterEnsembleRows(rules, res.rows);
       suppressed += er.suppressed;
@@ -264,7 +264,10 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
       belowThreshold += tr.belowThreshold;
       addImpact(impact.thresholds, tr.byThreshold);
       findings = { ...res, rows: tr.kept };
+      break;
     }
+    default:
+      throw new Error(`hunt '${name}' is declared in the catalog but has no executor yet`);
   }
   return { dataset: meta, findings, ...hidden(), ...impactOut() };
 }

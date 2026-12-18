@@ -303,7 +303,7 @@
     <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
     <div class="toolbar">
       <button class="primary" id="runAll">Run all hunts</button>
-      <span class="help" tabindex="0" title="Runs every ready detector - beaconing, FFT beacons, long connections, volume, DNS tunneling, DNS clustering, lateral movement, port scans, payload transfers, exfil flows, policy, visibility gaps, web anomalies, dynamic-DNS C2, response-size outliers, PCR, external ingress, rare URIs, DGA noise, auth brute, fast-flux domains, misconfigurations, ML outliers, isolation forest host outliers, known-bad intel hits - and ranks everything into one triage queue. Detectors whose model is untrained or stale are skipped with a reason.">?</span>
+      <span class="help" tabindex="0" title="Runs every ready detector in the hunt catalog and ranks everything into one triage queue. Detectors whose model is untrained or stale are skipped with a reason.">?</span>
       <button id="brief">Briefing</button>
       <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the LLM configured on the server for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL. By default the endpoint must be loopback (localhost, 127.0.0.1, ::1) so findings stay on this machine; only set THREATHUNT_LLM_ALLOW_REMOTE=1 if you intend to send findings JSON to a remote endpoint.">?</span>
     </div>
@@ -666,7 +666,7 @@
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
-const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', section: 'import', models: null, lastRun: null, running: null };
+const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', section: 'import', models: null, lastRun: null, running: null, huntCatalog: [] };
 const WORKSPACES = {
   triage: { views: ['hunts', 'finding'], defaultTab: 'hunts' },
   investigate: { views: ['events', 'net', 'diff', 'book'], defaultTab: 'events' },
@@ -684,6 +684,31 @@ const TAB_NAMES = new Set(['overview', ...[...document.querySelectorAll('.tab')]
 // generation token: switching tenant/dataset invalidates in-flight renders from the old scope
 let renderGen = 0;
 let diffPair = null;
+
+function applyHuntCatalog(catalog) {
+  if (!Array.isArray(catalog) || !catalog.length) return;
+  state.huntCatalog = catalog;
+  const fill = (sel, opts = {}) => {
+    if (!sel) return;
+    const cur = sel.value;
+    const rows = catalog.filter((h) => !opts.scoredOnly || h.supportsThresholds);
+    const all = opts.all ? '<option value="*">all hunts (*)</option>' : '';
+    setHtml(sel, all + rows.map((h) => `<option value="${esc(h.id)}" title="${esc(h.label)} - ${esc(h.purpose)}">${esc(h.id)}</option>`).join(''));
+    if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  };
+  fill($('suppHunt'), { all: true });
+  fill($('fbHunt'), { all: true });
+  fill($('threshHunt'), { scoredOnly: true });
+  fill($('schedHunt'));
+}
+
+async function loadHuntCatalog() {
+  if (!state.tenant) return;
+  try {
+    const r = await api('/api/hunt-catalog');
+    if (Array.isArray(r.hunts)) applyHuntCatalog(r.hunts);
+  } catch { /* selectors stay empty until the catalog is reachable */ }
+}
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1251,6 +1276,7 @@ async function loadDatasets(preferredLabel = null) {
   restoreEventFilters();
   updateContextBar();
   renderOverview();
+  loadHuntCatalog();
   loadSuppressions();
   loadThresholds();
   loadFeedback();
@@ -2404,7 +2430,6 @@ async function loadBook() {
 $('refreshBook').onclick = () => loadBook();
 
 // ---------- schedules ----------
-const SCHEDULE_HUNTS = ['beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'];
 const schedules = { rows: [], expanded: new Set(), history: new Map(), tenant: '' };
 function renderScheduleLabelOptions(labels) {
   const sel = $('schedLabel');
@@ -2652,6 +2677,35 @@ function renderFastFlux(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.qname)}</b></td><td class="num">${r.lookups}</td><td class="num">${r.distinctIps}</td><td class="num">${Math.round(r.churn * 100)}%</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+const HUNT_RENDERERS = {
+  beaconing: (r) => renderBeaconing(r.findings),
+  'fft-beacons': (r) => renderFftBeacons(r.findings),
+  'long-conns': (r) => renderLongConns(r.findings),
+  volume: (r) => renderVolume(r.findings),
+  dnstunnel: (r) => renderDnsTunnel(r.findings),
+  'dns-clusters': (r) => renderDnsClusters(r.findings),
+  lateral: (r) => renderLateral(r.findings),
+  scan: (r) => renderScan(r.findings),
+  transfer: (r) => renderTransfer(r.findings),
+  exfil: (r) => renderExfil(r.findings),
+  policy: (r) => renderPolicy(r.findings),
+  gaps: (r) => renderGaps(r),
+  web: (r) => renderWeb(r.findings),
+  'ddns-c2': (r) => renderDdnsC2(r.findings),
+  'resp-outlier': (r) => renderResponseOutlier(r.findings),
+  pcr: (r) => renderPcr(r.findings),
+  ingress: (r) => renderIngress(r.findings),
+  'rare-uri': (r) => renderRareUri(r.findings),
+  dga: (r) => renderDga(r.findings),
+  'auth-brute': (r) => renderAuthBrute(r.findings),
+  'fast-flux': (r) => renderFastFlux(r.findings),
+  misconfig: (r) => renderMisconfig(r.findings),
+  intel: (r) => renderIntelHits(r.findings),
+  'ml-anomaly': (r) => renderMl(r.findings),
+  'ml-lines': (r) => renderLogLines(r.findings),
+  'iso-forest': (r) => renderIsoForest(r.findings),
+};
+
 async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
@@ -2670,6 +2724,8 @@ async function runAll() {
   try {
     const catalog = await api('/api/hunts', { label });
     if (gen !== renderGen) return;
+    const defs = Array.isArray(catalog.catalog) ? catalog.catalog : [];
+    applyHuntCatalog(defs);
     const all = Array.isArray(catalog.hunts) ? catalog.hunts : [];
     const ready = all.filter((h) => h.ready);
     const skipped = all.filter((h) => !h.ready);
@@ -2698,7 +2754,6 @@ async function runAll() {
     });
     const results = Object.values(byHunt);
     const meta = (results.find((r) => r?.dataset) ?? { dataset: null }).dataset;
-    const any = (id, fn) => (byHunt[id] ? fn(byHunt[id]) : '');
     const someFindings = results.some((r) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
     const belowThreshold = results.reduce((n, r) => n + (r?.belowThreshold ?? 0), 0);
     const ruleImpact = { suppressions: {}, thresholds: {}, feedback: {} };
@@ -2725,32 +2780,7 @@ async function runAll() {
       ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
       ${belowThreshold ? `<div class="meta">${belowThreshold} finding(s) hidden below severity thresholds</div>` : ''}
       ${byHunt.ensemble ? renderEnsemble(byHunt.ensemble.findings, byHunt.ensemble.suppressed, byHunt.ensemble.belowThreshold) : ''}
-      ${any('beaconing', (r) => renderBeaconing(r.findings))}
-      ${any('fft-beacons', (r) => renderFftBeacons(r.findings))}
-      ${any('long-conns', (r) => renderLongConns(r.findings))}
-      ${any('volume', (r) => renderVolume(r.findings))}
-      ${any('dnstunnel', (r) => renderDnsTunnel(r.findings))}
-      ${any('dns-clusters', (r) => renderDnsClusters(r.findings))}
-      ${any('lateral', (r) => renderLateral(r.findings))}
-      ${any('scan', (r) => renderScan(r.findings))}
-      ${any('transfer', (r) => renderTransfer(r.findings))}
-      ${any('exfil', (r) => renderExfil(r.findings))}
-      ${any('policy', (r) => renderPolicy(r.findings))}
-      ${any('gaps', renderGaps)}
-      ${byHunt.web ? renderWeb(byHunt.web.findings) : ''}
-      ${any('ddns-c2', (r) => renderDdnsC2(r.findings))}
-      ${any('resp-outlier', (r) => renderResponseOutlier(r.findings))}
-      ${any('pcr', (r) => renderPcr(r.findings))}
-      ${any('ingress', (r) => renderIngress(r.findings))}
-      ${any('rare-uri', (r) => renderRareUri(r.findings))}
-      ${any('dga', (r) => renderDga(r.findings))}
-      ${any('auth-brute', (r) => renderAuthBrute(r.findings))}
-      ${any('fast-flux', (r) => renderFastFlux(r.findings))}
-      ${any('iso-forest', (r) => renderIsoForest(r.findings))}
-      ${any('misconfig', (r) => renderMisconfig(r.findings))}
-      ${any('intel', (r) => renderIntelHits(r.findings))}
-      ${byHunt['ml-lines'] ? renderLogLines(byHunt['ml-lines'].findings) : ''}
-      ${byHunt['ml-anomaly'] ? renderMl(byHunt['ml-anomaly'].findings) : ''}
+      ${defs.filter((h) => h.renderer !== 'ensemble' && typeof HUNT_RENDERERS[h.renderer] === 'function' && byHunt[h.id]).map((h) => HUNT_RENDERERS[h.renderer](byHunt[h.id])).join('')}
       ${!someFindings && ready.length ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
     mountVolumeChart(byHunt.volume?.findings ?? []);
     mountClusterChart();
@@ -3843,16 +3873,6 @@ $('runIntel').onclick = runIntel;
 $('refreshIntel').onclick = () => { loadIntel(); if ($('intelDs').value) runIntel(); };
 
 // ---------- triage rules ----------
-const SUPPRESSION_HUNTS = ['*', 'beaconing', 'fft-beacons', 'long-conns', 'volume', 'dnstunnel', 'dns-clusters', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'gaps', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'];
-const suppHuntSel = $('suppHunt');
-if (suppHuntSel && !suppHuntSel.options.length) {
-  for (const h of SUPPRESSION_HUNTS) {
-    const o = document.createElement('option');
-    o.value = h;
-    o.textContent = h === '*' ? 'all hunts (*)' : h;
-    suppHuntSel.append(o);
-  }
-}
 function lastRuleImpact() {
   const lr = state.lastRun;
   return lr && lr.ruleImpact ? lr.ruleImpact : null;
@@ -3915,16 +3935,6 @@ $('suppForm').onsubmit = async (ev) => {
 $('refreshSupp').onclick = () => { loadSuppressions(); loadThresholds(); loadFeedback(); };
 
 // ---------- severity thresholds ----------
-const THRESHOLD_HUNTS = ['beaconing', 'fft-beacons', 'dnstunnel', 'lateral', 'scan', 'transfer', 'exfil', 'policy', 'web', 'ddns-c2', 'resp-outlier', 'pcr', 'ingress', 'rare-uri', 'dga', 'auth-brute', 'fast-flux', 'misconfig', 'intel', 'coverage', 'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble'];
-const threshHuntSel = $('threshHunt');
-if (threshHuntSel && !threshHuntSel.options.length) {
-  for (const h of THRESHOLD_HUNTS) {
-    const o = document.createElement('option');
-    o.value = h;
-    o.textContent = h;
-    threshHuntSel.append(o);
-  }
-}
 function renderThresholdList(thresholds) {
   const out = $('threshListOut');
   if (!thresholds.length) {
@@ -3975,15 +3985,6 @@ $('threshForm').onsubmit = async (ev) => {
   } catch (err) { showError(out, err); }
 };
 // ---------- analyst feedback ----------
-const fbHuntSel = $('fbHunt');
-if (fbHuntSel && !fbHuntSel.options.length) {
-  for (const h of SUPPRESSION_HUNTS) {
-    const o = document.createElement('option');
-    o.value = h;
-    o.textContent = h === '*' ? 'all hunts (*)' : h;
-    fbHuntSel.append(o);
-  }
-}
 function renderFeedbackList(rules) {
   const out = $('fbListOut');
   if (!out) return;
@@ -4043,12 +4044,6 @@ $('fbForm').onsubmit = async (ev) => {
     await loadFeedback();
   } catch (err) { showError(out, err); }
 };
-for (const h of SCHEDULE_HUNTS) {
-  const o = document.createElement('option');
-  o.value = h;
-  o.textContent = h;
-  $('schedHunt').appendChild(o);
-}
 let routeBusy = false;
 async function applyRoute() {
   if (!state.tenants.length) return;

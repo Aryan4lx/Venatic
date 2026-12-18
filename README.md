@@ -131,6 +131,17 @@ connection count; DNS tunneling blends unique-subdomain count, label entropy,
 NXDOMAIN ratio, and TXT share (reverse-lookup `.arpa` zones are excluded).
 Always verify a candidate before escalating.
 
+## Hunt catalog
+
+Hunt ids, labels, families, dataset requirements, model requirements,
+threshold/suppression/scheduler capabilities and UI render keys live in
+`src/huntcatalog.ts`. CLI `th hunt <name>` choices, `/api/hunts` readiness,
+`/api/hunt-catalog`, dashboard selectors and run-all section rendering all
+read from that registry, so adding a hunt does not require editing duplicated
+id lists in the CLI or app; an executor/renderer still has to exist before it
+can run. Contract tests fail if the registry, CLI choices, server catalog or
+UI render keys drift.
+
 ## Machine learning hunts
 
 Statistical hunts (`fft-beacons`, `dns-clusters`) are pure TypeScript. The
