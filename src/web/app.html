@@ -666,7 +666,7 @@
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
-const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', section: 'import', models: null, lastRun: null, running: null, huntCatalog: [] };
+const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', section: 'import', models: null, lastRun: null, running: null, huntCatalog: [], contracts: null };
 const WORKSPACES = {
   triage: { views: ['hunts', 'finding'], defaultTab: 'hunts' },
   investigate: { views: ['events', 'net', 'diff', 'book'], defaultTab: 'events' },
@@ -708,6 +708,12 @@ async function loadHuntCatalog() {
     const r = await api('/api/hunt-catalog');
     if (Array.isArray(r.hunts)) applyHuntCatalog(r.hunts);
   } catch { /* selectors stay empty until the catalog is reachable */ }
+}
+
+async function loadContracts() {
+  const r = await api('/api/contracts');
+  state.contracts = r;
+  return r;
 }
 
 function esc(s) {
@@ -1884,19 +1890,26 @@ function renderQueue() {
       : '<div class="empty">no findings match the current filters</div>'}
     <div class="meta">showing ${view.length.toLocaleString()} ${scope} - all returned rows shown${capNote}</div>`);
 }
-function exportQueue() {
-  const rows = queueFiltered();
-  // cells that could parse as formulas (=, +, -, @) get a leading apostrophe
-  const cell = (s) => {
-    const v = String(s);
-    return `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`;
-  };
-  const csv = '\uFEFFscore,detector,subject,why\r\n' + rows.map((r) => [r.score, r.hunt, r.subject ?? (r.subjects ?? []).join(' '), r.detail].map(cell).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = `venatic-${queue.datasetLabel || 'triage'}.csv`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+async function exportQueue() {
+  try {
+    if (!state.contracts) await loadContracts();
+    const cols = state.contracts.csv.queue;
+    const rows = queueFiltered();
+    // cells that could parse as formulas (=, +, -, @) get a leading apostrophe
+    const cell = (s) => {
+      const v = String(s);
+      return `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`;
+    };
+    const value = (r, col) => col === 'score' ? r.score : col === 'detector' ? r.hunt : col === 'subject' ? (r.subject ?? (r.subjects ?? []).join(' ')) : col === 'why' ? r.detail : '';
+    const csv = '\uFEFF' + cols.join(',') + '\r\n' + rows.map((r) => cols.map((c) => cell(value(r, c))).join(',')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `venatic-${queue.datasetLabel || 'triage'}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) {
+    showError($('qEvidenceMsg'), err);
+  }
 }
 async function exportQueueEvidence() {
   const msg = $('qEvidenceMsg');
@@ -4076,6 +4089,7 @@ async function restoreRouteView() {
   syncRoute('replace');
 }
 async function boot() {
+  try { await loadContracts(); } catch { /* exportQueue retries lazily */ }
   await loadTenants();
   await restoreRouteView();
 }

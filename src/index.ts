@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 import { createWriteStream, readFileSync, writeFileSync } from 'node:fs';
 import { resolveDbPath } from './config.js';
 import { csvRow } from './csvout.js';
+import { diffCsvColumns, diffCsvRow, toFinding } from './contracts.js';
 import { readHosts, type CsvParseOptions } from './csv.js';
 import {
   openDb,
@@ -224,10 +225,10 @@ async function writeCsvExport(path: string, db: import('node:sqlite').DatabaseSy
     n++;
   };
 
-  await writeAsync(csvRow(['type', kind === 'events' ? 'destination' : 'hostname', 'count_baseline', 'count_incoming']));
-  for (const r of iterAdded(db, baselineId, incomingId, kind)) await writeAsync(csvRow(['new', r.hostname, null, r.count ?? null]));
-  for (const r of iterRemoved(db, baselineId, incomingId, kind)) await writeAsync(csvRow(['removed', r.hostname, r.count ?? null, null]));
-  for (const r of iterChanged(db, baselineId, incomingId, kind)) await writeAsync(csvRow(['changed', r.hostname, r.oldCount, r.newCount]));
+  await writeAsync(csvRow(diffCsvColumns(kind)));
+  for (const r of iterAdded(db, baselineId, incomingId, kind)) await writeAsync(csvRow(diffCsvRow('new', r)));
+  for (const r of iterRemoved(db, baselineId, incomingId, kind)) await writeAsync(csvRow(diffCsvRow('removed', r)));
+  for (const r of iterChanged(db, baselineId, incomingId, kind)) await writeAsync(csvRow(diffCsvRow('changed', r)));
   await new Promise<void>((res) => out.end(res));
   console.log(`wrote ${n} rows (header + ${n - 1} diff entries) to ${path}`);
 }
@@ -809,7 +810,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         const { rows: allRows, notes } = await runEnsemble(db, ds.id, dbPath, tenant, limit);
         const er = filterEnsembleRows(rules, allRows);
         const tr = filterEnsembleByThresholds(thresholds, applyFeedbackEnsembleRows(feedback, er.kept));
-        const rows = tr.kept;
+        const rows = tr.kept.map((r) => toFinding(r, ds));
         noteHidden('ensemble', er.suppressed, tr.belowThreshold);
         if (o.json) return void console.log(JSON.stringify(withHidden({ dataset: ds.label, rows, notes }, er.suppressed, tr.belowThreshold), null, 2));
         for (const n of notes) console.log(c('gray', `note: ${n}`));

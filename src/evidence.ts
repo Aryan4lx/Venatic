@@ -6,6 +6,7 @@ import { applyFeedbackEnsembleRows, listFeedback } from './feedback.js';
 import { huntPayload, resolveEventsDataset } from './huntpayload.js';
 import { listThresholds } from './thresholds.js';
 import { huntMatches } from './suppressions.js';
+import type { FindingEvidenceRef } from './contracts.js';
 
 export const EVIDENCE_FORMATS = ['md', 'html', 'json'] as const;
 export type EvidenceFormat = (typeof EVIDENCE_FORMATS)[number];
@@ -39,6 +40,8 @@ export interface EvidenceItem {
   baseScore?: number;
   feedback?: string;
   feedbackPattern?: string;
+  detectorVersion?: string;
+  evidence?: FindingEvidenceRef[];
   note?: EvidenceNote;
 }
 
@@ -114,7 +117,23 @@ function subjectQuery(subject: string): string {
   return target.trim();
 }
 
-function parseFinding(raw: unknown): Required<Pick<EvidenceFindingInput, 'hunt' | 'subject' | 'detail' | 'score'>> {
+function parseEvidenceRefs(value: unknown): FindingEvidenceRef[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw new Error('finding.evidence must be an array');
+  if (value.length > 20) throw new Error('finding.evidence allows at most 20 references');
+  return value.map((raw, i) => {
+    if (raw === null || typeof raw !== 'object') throw new Error(`finding.evidence[${i}] must be an object`);
+    const r = raw as Record<string, unknown>;
+    return {
+      dataset: requireText(r.dataset, `finding.evidence[${i}].dataset`, 200),
+      datasetKind: requireText(r.datasetKind, `finding.evidence[${i}].datasetKind`, 64),
+      hunt: requireText(r.hunt, `finding.evidence[${i}].hunt`, 64),
+      subject: requireText(r.subject, `finding.evidence[${i}].subject`, 512),
+    };
+  });
+}
+
+function parseFinding(raw: unknown): Required<Pick<EvidenceFindingInput, 'hunt' | 'subject' | 'detail' | 'score'>> & Pick<EvidenceItem, 'detectorVersion' | 'evidence'> {
   if (raw === null || typeof raw !== 'object') throw new Error('finding is required');
   const f = raw as Record<string, unknown>;
   const hunt = requireText(f.hunt, 'finding.hunt', 64);
@@ -122,7 +141,9 @@ function parseFinding(raw: unknown): Required<Pick<EvidenceFindingInput, 'hunt' 
   const detail = optionalText(f.detail, 'finding.detail', 4000) ?? '';
   const score = Number(f.score);
   if (!Number.isFinite(score)) throw new Error('finding.score must be a number');
-  return { hunt, subject, detail, score };
+  const detectorVersion = optionalText(f.detectorVersion, 'finding.detectorVersion', 100);
+  const evidence = parseEvidenceRefs(f.evidence);
+  return { hunt, subject, detail, score, ...(detectorVersion ? { detectorVersion } : {}), ...(evidence ? { evidence } : {}) };
 }
 
 function noteKey(hunt: string, subject: string): string {
@@ -151,6 +172,8 @@ function normalizeItem(row: Record<string, unknown>, notes: Map<string, Evidence
   if (Number.isFinite(Number(row.baseScore))) item.baseScore = Number(row.baseScore);
   if (typeof row.feedback === 'string') item.feedback = row.feedback;
   if (typeof row.feedbackPattern === 'string') item.feedbackPattern = row.feedbackPattern;
+  if (typeof row.detectorVersion === 'string') item.detectorVersion = row.detectorVersion;
+  if (Array.isArray(row.evidence)) item.evidence = row.evidence as FindingEvidenceRef[];
   const note = notes.get(noteKey(hunt, subject));
   if (note) item.note = note;
   return item;
@@ -166,7 +189,7 @@ async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceReques
   const ds = resolveEventsDataset(db, tenant, req.label ?? null);
   const input = parseFinding(req.finding);
   const notes = notesMap(db, tenant);
-  const row = { hunt: input.hunt, subject: input.subject, detail: input.detail, score: input.score };
+  const row = { hunt: input.hunt, subject: input.subject, detail: input.detail, score: input.score, detectorVersion: input.detectorVersion, evidence: input.evidence };
   const [annotated] = applyFeedbackEnsembleRows(listFeedback(db, tenant), [row]);
   const annotatedRow: Record<string, unknown> = { ...annotated };
   const item = normalizeItem(annotatedRow, notes);
@@ -286,6 +309,7 @@ function findingsMd(findings: EvidenceItem[]): string {
     parts.push(`### ${i + 1}. ${mdCell(f.hunt)} - ${mdCell(f.subject)} (score ${f.score})`);
     parts.push('');
     parts.push(`- detail: ${f.detail || '-'}`);
+    if (f.detectorVersion) parts.push(`- detector version: ${f.detectorVersion}`);
     if (f.baseScore !== undefined) parts.push(`- base score: ${f.baseScore}`);
     if (f.feedback) parts.push(`- disposition: ${f.feedback}${f.feedbackPattern ? ` (pattern: ${f.feedbackPattern})` : ''}`);
     if (f.note) parts.push(`- note (${f.note.updatedAt}): ${f.note.text.replace(/\r?\n/g, ' ')}`);
@@ -344,6 +368,7 @@ function findingsHtml(findings: EvidenceItem[]): string {
   if (!findings.length) return '<p>No findings.</p>';
   return findings.map((f, i) => {
     const bits = [`<p>${esc(f.detail || '-')}</p>`];
+    if (f.detectorVersion) bits.push(`<p>Detector version: ${esc(f.detectorVersion)}</p>`);
     if (f.baseScore !== undefined) bits.push(`<p>Base score: ${f.baseScore}</p>`);
     if (f.feedback) bits.push(`<p>Disposition: ${esc(f.feedback)}${f.feedbackPattern ? ` (pattern: ${esc(f.feedbackPattern)})` : ''}</p>`);
     if (f.note) bits.push(`<p>Note (${esc(f.note.updatedAt)}): ${esc(f.note.text)}</p>`);

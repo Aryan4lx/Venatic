@@ -166,11 +166,12 @@ M = a few sessions, L = multi-session.
   and selectors from it. Remove hardcoded duplicated hunt arrays and index
   coupling in `app.html`. Acceptance: adding a test hunt appears in CLI/API/UI
   from one registry edit; contract test fails on drift.
-- [ ] **P2.2 Shared API and finding contracts.** Typed request/response shapes
+- [x] **P2.2 Shared API and finding contracts.** Typed request/response shapes
   and a uniform `{ error, code, details? }` envelope; one Finding shape with
   evidence references and detector version. Share CSV column lists between
   server, CLI, and UI instead of duplicating them. Acceptance: typecheck plus
-  contract tests for every route; no drift test failures.
+  contract tests for every route; no drift test failures. Shipped in
+  `src/contracts.ts` with route drift/probe tests in `src/test/contracts.test.ts`.
 - [ ] **P2.3 Background jobs and persistent scheduler.** DB-backed job table
   plus a worker/child process for imports, training, run-all, and scheduled
   hunts; progress, cancel, retry, timeout, and restart recovery. Catch-up policy

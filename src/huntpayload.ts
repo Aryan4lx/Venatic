@@ -22,6 +22,7 @@ import { listFeedback, applyFeedbackRows, applyFeedbackEnsembleRows, applyFeedba
 import { listThresholds, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
 import { listModels } from './models.js';
 import { HUNT_CATALOG, HUNT_NAMES, getHunt } from './huntcatalog.js';
+import { toFinding } from './contracts.js';
 
 export { HUNT_NAMES };
 
@@ -263,7 +264,7 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
       const tr = filterEnsembleByThresholds(thresholds, fb);
       belowThreshold += tr.belowThreshold;
       addImpact(impact.thresholds, tr.byThreshold);
-      findings = { ...res, rows: tr.kept };
+      findings = { ...res, rows: tr.kept.map((r) => toFinding(r, ds)) };
       break;
     }
     default:

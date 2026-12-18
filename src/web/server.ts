@@ -37,6 +37,7 @@ import { HUNT_CATALOG } from '../huntcatalog.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
 import { generateEvidence, type EvidenceRequest } from '../evidence.js';
 import { csvRow } from '../csvout.js';
+import { apiContracts, apiErrorBody, diffCsvColumns, diffCsvRow, errorCodeForStatus, isApiErrorCode, type ApiErrorCode } from '../contracts.js';
 import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanProtoAnomalies } from '../prefixes.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns } from '../schedules.js';
 import { seedDemoTenant, seedSampleDataset, type DemoResult } from '../sample.js';
@@ -72,6 +73,10 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const buf = Buffer.from(JSON.stringify(body));
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': buf.length });
   res.end(buf);
+}
+
+function sendError(res: ServerResponse, status: number, message: string, code?: ApiErrorCode, details?: unknown): void {
+  sendJson(res, status, apiErrorBody(status, message, code, details));
 }
 
 function sendDownload(res: ServerResponse, type: string, filename: string, body: string): void {
@@ -389,7 +394,7 @@ function sendFile(res: ServerResponse, path: string, type: string): void {
     res.writeHead(200, { 'content-type': type, 'content-length': buf.length });
     res.end(buf);
   } catch (err) {
-    sendJson(res, 500, { error: `cannot read ${path}: ${err instanceof Error ? err.message : String(err)}` });
+    sendError(res, 500, `cannot read ${path}: ${err instanceof Error ? err.message : String(err)}`, 'internal_error');
   }
 }
 
@@ -451,10 +456,10 @@ async function streamDiffCsv(res: ServerResponse, db: DatabaseSync, from: Datase
     'content-type': 'text/csv; charset=utf-8',
     'content-disposition': `attachment; filename="venatic-${csvFileSlug(from.label)}-vs-${csvFileSlug(to.label)}.csv"`,
   });
-  await writeCsvLine(res, `\uFEFF${csvRow(['type', kind === 'events' ? 'destination' : 'hostname', 'count_baseline', 'count_incoming'])}`);
-  for (const r of iterAdded(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(['new', r.hostname, null, r.count ?? null]));
-  for (const r of iterRemoved(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(['removed', r.hostname, r.count ?? null, null]));
-  for (const r of iterChanged(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(['changed', r.hostname, r.oldCount, r.newCount]));
+  await writeCsvLine(res, `\uFEFF${csvRow(diffCsvColumns(kind))}`);
+  for (const r of iterAdded(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(diffCsvRow('new', r)));
+  for (const r of iterRemoved(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(diffCsvRow('removed', r)));
+  for (const r of iterChanged(db, from.id, to.id, kind)) await writeCsvLine(res, csvRow(diffCsvRow('changed', r)));
   res.end();
 }
 
@@ -555,7 +560,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
       const host = (req.headers.host ?? '').toLowerCase();
       // Browsers omit a default :80 from Host - accept the bare names on port 80.
       if (host !== `127.0.0.1:${addr.port}` && host !== `localhost:${addr.port}` && !(addr.port === 80 && (host === '127.0.0.1' || host === 'localhost'))) {
-        return sendJson(res, 403, { error: 'forbidden - the dashboard is local-only' });
+        return sendError(res, 403, 'forbidden - the dashboard is local-only', 'forbidden');
       }
       // optional shared-password auth: the app shell loads, then the UI prompts
       const password = o.password ?? process.env.VENATIC_PASSWORD ?? '';
@@ -564,13 +569,13 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         const given = createHash('sha256').update(String(req.headers['x-venatic-token'] ?? ''), 'utf8').digest();
         const want = createHash('sha256').update(password, 'utf8').digest();
         if (!timingSafeEqual(given, want)) {
-          return sendJson(res, 401, { error: 'unauthorized - set the x-venatic-token header to the dashboard password' });
+          return sendError(res, 401, 'unauthorized - set the x-venatic-token header to the dashboard password', 'unauthorized');
         }
       }
       switch (true) {
         case req.method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site':
           // a webpage can silently POST here (no preflight); nothing legitimate does it
-          return sendJson(res, 403, { error: 'cross-site requests are not accepted' });
+          return sendError(res, 403, 'cross-site requests are not accepted', 'forbidden');
         case req.method === 'POST' && url.pathname === '/api/stage':
           return sendJson(res, 200, await handleStage(req, o, url));
         case req.method === 'POST' && url.pathname === '/api/import':
@@ -835,6 +840,9 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         case url.pathname === '/api/hunt-catalog': {
           return sendJson(res, 200, { hunts: HUNT_CATALOG });
         }
+        case url.pathname === '/api/contracts': {
+          return sendJson(res, 200, apiContracts());
+        }
         case url.pathname === '/api/hunt': {
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
@@ -889,7 +897,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const hp = tenantProfile(db, tenant).get(ip);
           const za = hostZeekAssets(db, tenant, ip);
           if (!hp && !za.hostnames.length && !za.macs.length && !za.services.length && !za.software.length) {
-            return sendJson(res, 404, { error: `unknown host '${ip}' for tenant '${tenant}'` });
+            return sendError(res, 404, `unknown host '${ip}' for tenant '${tenant}'`, 'not_found');
           }
           return sendJson(res, 200, {
             ip,
@@ -934,10 +942,13 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           }));
         }
         default:
-          return sendJson(res, 404, { error: 'not found' });
+          return sendError(res, 404, 'not found', 'not_found');
       }
     } catch (err) {
-      return sendJson(res, statusOf(err), { error: err instanceof Error ? err.message : String(err) });
+      const status = statusOf(err);
+      const e = err as { code?: unknown; details?: unknown } | null;
+      const code = isApiErrorCode(e?.code) ? e.code : errorCodeForStatus(status);
+      return sendError(res, status, err instanceof Error ? err.message : String(err), code, e?.details);
     }
   });
   const requested = o.port ?? 8422;
