@@ -112,7 +112,7 @@
   .prev-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; padding: 4px 0; }
   .prev-row strong { color: var(--fg); }
   h3 { font-size: 12px; margin: 18px 0 4px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
-  input[type="text"], input[type="number"], input[type="password"], input:not([type]) {
+  input[type="text"], input[type="search"], input[type="number"], input[type="password"], input:not([type]) {
     background: var(--panel); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 10px; font: inherit; width: 100%;
   }
@@ -237,4 +237,9 @@
     .wstab, .tab { padding: 8px 12px; }
     .inv-btn, .note-btn, .ev-btn, #evClose, #evExport, .data-nav button { min-height: 32px; padding: 4px 10px; }
     .scopebar { padding: 8px 0; position: static; }
-  }
+  }
+.corr-card { border: 1px solid var(--border); border-radius: 6px; background: var(--panel); padding: 10px 14px; margin: 12px 0; }
+.corr-card h3 { font-size: 14px; margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.corr-card h3 .meta { margin: 0; }
+.corr-card table { display: block; overflow-x: auto; }
+.corr-card details { margin-top: 8px; }

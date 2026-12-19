@@ -120,6 +120,7 @@ const probes: Record<string, Probe> = {
     status: 200,
     run: (ctx) => jsonPost('/api/suppressions/delete', { tenant: 'contract-x', id: ctx.suppressionId }),
   },
+  'GET /api/correlation': { status: 200, run: () => get('/api/correlation?tenant=acme&label=zeek-test') },
   'GET /api/quality': { status: 200, run: () => get('/api/quality?tenant=contract-x') },
   'GET /api/feedback': { status: 200, run: () => get('/api/feedback?tenant=contract-x') },
   'POST /api/feedback': {

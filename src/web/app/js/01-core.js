@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const state = { tenant: null, tenants: [], datasets: [], datasetLabel: '', tab: 'hunts', section: 'import', models: null, lastRun: null, running: null, huntCatalog: [], contracts: null };
 const WORKSPACES = {
   triage: { views: ['hunts', 'finding'], defaultTab: 'hunts' },
-  investigate: { views: ['events', 'net', 'diff', 'book'], defaultTab: 'events' },
+  investigate: { views: ['events', 'correlation', 'net', 'diff', 'book'], defaultTab: 'events' },
   environment: { views: ['baseline', 'coverage', 'intel', 'allow'], defaultTab: 'baseline' },
   operations: { views: ['data', 'schedules', 'diagnostics'], defaultTab: 'data' },
 };

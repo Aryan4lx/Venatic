@@ -29,6 +29,7 @@ function showTab(name, opts = {}) {
   for (const p of document.querySelectorAll('.tabpane')) p.hidden = p.id !== `tab-${name}`;
   if (name === 'overview') renderOverview();
   if (name === 'finding') renderFindingView();
+  if (name === 'correlation') loadCorrelation();
   if (name === 'allow') { loadSuppressions(); loadThresholds(); loadFeedback(); }
   if (name === 'book') loadBook();
   if (name === 'schedules') { loadSchedules(); loadJobs(); }

@@ -110,6 +110,10 @@ th feedback-remove --id 1 -t acme
 th quality -t acme
 th quality -t acme --days 30 --json
 
+# cross-detector correlation: entities flagged by 2+ independent detectors in one dataset, with event activity timeline
+th correlate -t acme -l zeek-test
+th correlate -t acme --entity 10.0.0.5 --json
+
 # scheduled hunts (same table the dashboard timer runs)
 th schedule-add beaconing --every 60 -l zeek-test -t acme
 th schedule-list -t acme
@@ -342,7 +346,11 @@ back to it
   focuses the same investigate button; both the queue and Finding evidence
   view export Markdown/HTML/JSON evidence packs (`export evidence`) with
   counts, thresholds, dispositions, notes and only the selected raw rows (up
-  to 50 per finding, queue total 100 - never the whole log); the Hunting book tab keeps tenant-scoped notes on findings
+  to 50 per finding, queue total 100 - never the whole log); Investigate ->
+  Correlation merges findings across detectors by explicit IP/domain entity
+  within the active dataset, showing each detector's independent vote and the
+  entity's event activity timeline (no combined score, never merged across
+  datasets); the Hunting book tab keeps tenant-scoped notes on findings
   and saved triage queue views for the next shift; the Schedules tab saves
   recurring hunt assignments and shows each run's last result plus recent run
   history; a DB-backed background worker runs imports, training, run-all hunts,
@@ -364,6 +372,7 @@ back to it
   readiness), `/api/ml-proto-train`, `POST /api/ml-train`, `POST /api/ml-lines-train`,
   `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`, `/api/models?tenant=X`,
   `/api/quality?tenant=X[&days=N]`,
+  `/api/correlation?tenant=X[&label=Y&minDetectors=N&entity=Z&limit=N]`,
   `/api/diagnostics`, `/api/activity?tenant=X[&kind=import|hunt|schedule&limit=&offset=]`,
   `/api/schedules`, `POST /api/schedules/run`,
   `/api/schedule-runs?tenant=X&scheduleId=Y[&limit=&offset=]`,

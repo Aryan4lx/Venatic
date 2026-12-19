@@ -29,6 +29,7 @@ import { listSuppressions, addSuppression, removeSuppression } from '../suppress
 import { listThresholds, setThreshold, removeThreshold } from '../thresholds.js';
 import { listFeedback, setFeedback, removeFeedback } from '../feedback.js';
 import { qualityReport } from '../quality.js';
+import { correlateFindings } from '../correlation.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
@@ -700,6 +701,19 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const days = rawDays == null || rawDays === '' ? undefined : Number(rawDays);
           if (days !== undefined && (!Number.isFinite(days) || days <= 0)) throw new Error('days must be a positive number');
           return sendJson(res, 200, qualityReport(db, tenant, { days }));
+        }
+        case req.method === 'GET' && url.pathname === '/api/correlation': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const rawMin = url.searchParams.get('minDetectors');
+          const rawLimit = url.searchParams.get('limit');
+          const report = await correlateFindings(db, dbPath, tenant, {
+            dataset: url.searchParams.get('label'),
+            minDetectors: rawMin == null || rawMin === '' ? undefined : Number(rawMin),
+            entity: url.searchParams.get('entity'),
+            limit: rawLimit == null || rawLimit === '' ? undefined : Number(rawLimit),
+          });
+          return sendJson(res, 200, report);
         }
         case req.method === 'GET' && url.pathname === '/api/feedback': {
           const tenant = url.searchParams.get('tenant');

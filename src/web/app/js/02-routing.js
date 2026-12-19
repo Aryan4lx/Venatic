@@ -72,6 +72,8 @@ function selectActiveDataset(label, opts = {}) {
     setHtml($('diffOut'), '');
     setHtml($('huntOut'), '<div class="empty">run all hunts to triage the selected dataset, or open <button type="button" class="link-btn" data-goto="overview">Overview</button> for a guided start</div>');
     setHtml($('briefOut'), '');
+    corrLoadedKey = '';
+    if (state.tab === 'correlation') loadCorrelation(true);
     renderOverview();
     setHtml($('evOut'), '');
     restoreEventFilters();

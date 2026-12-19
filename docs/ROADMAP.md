@@ -251,9 +251,13 @@ M = a few sessions, L = multi-session.
   [-t tenant] [--days N] [--json]`, and the Disposition quality section in
   Triage rules (rates by hunt and subject/pattern, advisory suppression and
   threshold suggestions, trailing digest with open follow-ups).
-- [ ] **P3.3 Cross-detector correlation and timeline.** Merge findings by
+- [x] **P3.3 Cross-detector correlation and timeline.** Merge findings by
   subject/entity/time into an incident timeline; identity is explicit and
   dataset-scoped; show independent detector votes rather than one giant score.
+  Shipped with `src/correlation.ts` (`correlateFindings`, `extractEntities`),
+  `GET /api/correlation`, CLI `th correlate`, and Investigate -> Correlation
+  (per-entity detector votes plus event activity timeline; tenant-scoped hunts
+  excluded, no combined score).
 - [ ] **P3.4 Attack coverage map.** Map hunts to MITRE ATT&CK techniques and
   required data sources; show what is covered, untested, or blind due to absent
   logs. Keep Coverage honest about inference vs evidence.

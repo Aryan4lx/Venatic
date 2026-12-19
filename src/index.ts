@@ -100,6 +100,7 @@ import { listSuppressions, addSuppression, removeSuppression, filterSuppressed, 
 import { listThresholds, setThreshold, removeThreshold, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
 import { applyFeedbackDnsClusterResult, applyFeedbackEnsembleRows, applyFeedbackRows, listFeedback, setFeedback, removeFeedback } from './feedback.js';
 import { qualityReport } from './quality.js';
+import { correlateFindings } from './correlation.js';
 import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
@@ -1200,6 +1201,31 @@ function cmdQuality(o: { tenant?: string; days?: string; db?: string; json?: boo
   }
 }
 
+async function cmdCorrelate(o: { tenant?: string; label?: string; minDetectors?: string; entity?: string; limit?: string; json?: boolean; db?: string }): Promise<void> {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const minDetectors = o.minDetectors === undefined ? undefined : Number(o.minDetectors);
+  const limit = o.limit === undefined ? undefined : Number(o.limit);
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const report = await correlateFindings(db, dbPath, tenant, { dataset: o.label, minDetectors, entity: o.entity, limit });
+    if (o.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log(`correlation for '${tenant}' on dataset '${report.dataset.label}' (${report.entities.length} of ${report.totalEntities} entities, min ${report.minDetectors} detectors):\n`);
+    if (!report.entities.length) console.log('  no entity was flagged by enough independent detectors');
+    for (const e of report.entities) {
+      const seen = e.firstSeen && e.lastSeen ? `${e.firstSeen} .. ${e.lastSeen}` : 'no timed events';
+      console.log(`  ${e.entity.kind}:${e.entity.value}  [${e.detectors.join(', ')}]  events=${e.eventCount}  ${seen}`);
+      for (const v of e.votes) console.log(`    ${v.hunt.padEnd(14)} ${String(v.score).padStart(3)}  ${v.subject}  - ${v.detail}`);
+    }
+    for (const n of report.notes) console.log(`\nnote: ${n}`);
+  } finally {
+    db.close();
+  }
+}
+
 function scheduleLine(s: Schedule): string {
   const last = s.lastRunAt ? `${s.lastRunAt} ${s.lastStatus ?? ''}: ${s.lastMessage ?? ''}` : 'never run';
   return `  #${s.id}  ${s.hunt.padEnd(14)} ${(s.label || '(latest)').padEnd(16)} every ${String(s.everyMinutes).padStart(4)}m  ${s.enabled ? 'enabled' : 'disabled'}  ${last}`;
@@ -1805,6 +1831,18 @@ program
   .option('--json', 'print the report as JSON to stdout', false)
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; days?: string; db?: string; json?: boolean }) => cmdQuality(o));
+
+program
+  .command('correlate')
+  .description('merge findings across detectors by explicit entity within one dataset, with event activity timeline')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--min-detectors <n>', 'minimum independent detectors per entity', '2')
+  .option('--entity <ip|domain>', 'return one entity even if fewer detectors flagged it')
+  .option('--limit <n>', 'maximum entities to return', '20')
+  .option('--json', 'print the report as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; label?: string; minDetectors?: string; entity?: string; limit?: string; json?: boolean; db?: string }) => cmdCorrelate(o));
 
 program
   .command('models')

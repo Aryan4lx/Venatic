@@ -20,12 +20,12 @@ test('assembled UI has unique IDs, matched tabs and a parseable inline script', 
   }
 
   const panes = [...markup.matchAll(/<section id="tab-([^"]+)" class="tabpane"[^>]*aria-labelledby="([^"]+)"/g)];
-  assert.equal(panes.length, 14, 'all fourteen tab panes are present');
+  assert.equal(panes.length, 15, 'all fifteen tab panes are present');
   const paneIds = new Set(panes.map((m) => `tab-${m[1]}`));
   for (const pane of panes) assert.ok(ids.includes(pane[2]), `pane ${pane[1]} aria-labelledby exists`);
 
   const tabButtons = [...markup.matchAll(/<button class="tab"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(tabButtons.length, 13, 'thirteen workspace tab buttons plus overview');
+  assert.equal(tabButtons.length, 14, 'fourteen workspace tab buttons plus overview');
   for (const btn of tabButtons) {
     const tab = /data-tab="([^"]+)"/.exec(btn)?.[1];
     const controls = /aria-controls="([^"]+)"/.exec(btn)?.[1];

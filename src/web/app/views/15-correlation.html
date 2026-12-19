@@ -1,0 +1,12 @@
+  <section id="tab-correlation" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-correlation" hidden>
+    <p class="purpose">Cross-detector correlation: entities flagged by independent detectors in the active dataset, with each detector's own vote and the entity's raw event activity over time. Identity is dataset-scoped - nothing merges across datasets, and no single combined score is computed.</p>
+    <div class="toolbar">
+      <button id="corrRefresh" class="primary">Refresh correlation</button>
+      <span class="help" tabindex="0" title="Re-runs the ready detectors on the active dataset and groups their findings by explicit IP/domain entities. An entity appears when at least the minimum number of distinct detectors flag it.">?</span>
+      <label class="lbl" for="corrMin">min detectors</label>
+      <input id="corrMin" type="number" min="1" max="10" step="1" value="2" style="width:4.5em">
+      <label class="lbl" for="corrEntity">entity</label>
+      <input id="corrEntity" type="search" placeholder="ip or domain" autocomplete="off">
+    </div>
+    <div id="corrOut" aria-live="polite"><div class="empty">open this tab after a hunt run to correlate entities across detectors</div></div>
+  </section>
