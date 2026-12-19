@@ -14,18 +14,17 @@ function jobFailure(j) {
   return new Error(j.error || `${jobKindLabel(j.kind)} job #${j.id} ${j.status}: ${j.message || 'no detail'}`);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function pollJob(id, onUpdate) {
-  let job = await api('/api/job', { id });
+async function pollJob(id, tenant, onUpdate) {
+  let job = await api('/api/job', { id, tenant });
   for (;;) {
     if (onUpdate) onUpdate(job);
     if (!JOB_ACTIVE.has(job.status)) return job;
     await sleep(500);
-    job = await api('/api/job', { id });
+    job = await api('/api/job', { id, tenant });
   }
 }
-async function trackJob(job, out) {
+async function trackJob(job, out, tenant = state.tenant) {
   const gen = renderGen;
-  const tenant = state.tenant;
   let cur = job;
   const draw = () => {
     if (gen !== renderGen) return;
@@ -43,7 +42,7 @@ async function trackJob(job, out) {
   draw();
   while (JOB_ACTIVE.has(cur.status) && gen === renderGen) {
     await sleep(500);
-    cur = await api('/api/job', { id: cur.id });
+    cur = await api('/api/job', { id: cur.id, tenant });
     draw();
   }
   if (state.tab === 'schedules') void loadJobs();

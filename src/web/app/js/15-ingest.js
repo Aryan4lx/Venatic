@@ -124,7 +124,7 @@ async function previewImportTargets(tenant, targets, notes) {
       const body = { tenant, path: t.path };
       if (t.label) body.label = t.label;
       const submitted = await apiPost('/api/import-preview', body);
-      const job = await pollJob(submitted.job.id);
+      const job = await pollJob(submitted.job.id, tenant);
       if (job.status !== 'ok') throw jobFailure(job);
       const p = job.result;
       previews.push({ ...t, ...p, path: t.path, cleanup: t.cleanup });
@@ -201,7 +201,7 @@ $('importForm').onsubmit = async (ev) => {
         if (t.label) body.label = t.label;
         setHtml(out, lines.join('') + `<div class="hint">queuing import of ${esc(t.label || t.path)}...</div>`);
         const submitted = await apiPost('/api/import', body);
-        const job = await trackJob(submitted.job, out);
+        const job = await trackJob(submitted.job, out, tenant);
         if (job.status === 'cancelled') {
           lines.push(`<div class="warn">import cancelled: ${esc(t.label || t.path)}</div>`);
           setHtml(out, lines.join(''));
