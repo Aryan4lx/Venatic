@@ -28,6 +28,7 @@ import { hostZeekAssets, listZeekAssets } from '../zeekassets.js';
 import { listSuppressions, addSuppression, removeSuppression } from '../suppressions.js';
 import { listThresholds, setThreshold, removeThreshold } from '../thresholds.js';
 import { listFeedback, setFeedback, removeFeedback } from '../feedback.js';
+import { qualityReport } from '../quality.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
@@ -691,6 +692,14 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const id = typeof b.id === 'number' ? b.id : Number(b.id);
           if (!removeSuppression(db, b.tenant.trim(), id)) throw new Error(`no suppression #${id}`);
           return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/quality': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          const rawDays = url.searchParams.get('days');
+          const days = rawDays == null || rawDays === '' ? undefined : Number(rawDays);
+          if (days !== undefined && (!Number.isFinite(days) || days <= 0)) throw new Error('days must be a positive number');
+          return sendJson(res, 200, qualityReport(db, tenant, { days }));
         }
         case req.method === 'GET' && url.pathname === '/api/feedback': {
           const tenant = url.searchParams.get('tenant');

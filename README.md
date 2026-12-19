@@ -106,6 +106,10 @@ th feedback-set 203.0.113.66 -t acme --hunt beaconing --verdict confirmed --note
 th feedback -t acme
 th feedback-remove --id 1 -t acme
 
+# local disposition quality: confirm/false-positive rates, advisory tuning suggestions and weekly digest
+th quality -t acme
+th quality -t acme --days 30 --json
+
 # scheduled hunts (same table the dashboard timer runs)
 th schedule-add beaconing --every 60 -l zeek-test -t acme
 th schedule-list -t acme
@@ -327,7 +331,10 @@ back to it
   analyst feedback rules (confirmed, false positive, or needs follow-up)
   re-score matching findings without hiding them (needs follow-up leaves the
   score unchanged) and are managed from the same tab or the finding evidence
-  view; destructive rule, saved-view, note and dataset actions require an
+  view; the same tab shows a local disposition quality section (confirm and
+  false-positive rates per hunt and subject/pattern, advisory suppression or
+  threshold suggestions that are never auto-applied, and a trailing weekly
+  digest with open follow-ups); destructive rule, saved-view, note and dataset actions require an
   inline confirmation; clicking investigate on a queue row opens Finding
   evidence with score explanation, matched fields, raw event rows, related
   host context,
@@ -356,6 +363,7 @@ back to it
   `/api/hunts?tenant=X&label=Y` (per-hunt dataset compatibility and model
   readiness), `/api/ml-proto-train`, `POST /api/ml-train`, `POST /api/ml-lines-train`,
   `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`, `/api/models?tenant=X`,
+  `/api/quality?tenant=X[&days=N]`,
   `/api/diagnostics`, `/api/activity?tenant=X[&kind=import|hunt|schedule&limit=&offset=]`,
   `/api/schedules`, `POST /api/schedules/run`,
   `/api/schedule-runs?tenant=X&scheduleId=Y[&limit=&offset=]`,

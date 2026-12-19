@@ -99,6 +99,7 @@ import { runEnsemble, type EnsembleRow } from './ensemble.js';
 import { listSuppressions, addSuppression, removeSuppression, filterSuppressed, filterEnsembleRows, filterDnsClusterResult, filterReportFindings } from './suppressions.js';
 import { listThresholds, setThreshold, removeThreshold, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
 import { applyFeedbackDnsClusterResult, applyFeedbackEnsembleRows, applyFeedbackRows, listFeedback, setFeedback, removeFeedback } from './feedback.js';
+import { qualityReport } from './quality.js';
 import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
@@ -1170,6 +1171,35 @@ function cmdFeedbackRemove(o: { tenant?: string; id?: string; db?: string }): vo
   }
 }
 
+function cmdQuality(o: { tenant?: string; days?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const days = o.days === undefined ? undefined : Number(o.days);
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const report = qualityReport(db, tenant, { days });
+    if (o.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log(`disposition quality for '${tenant}' (${report.totals.total} total):\n`);
+    if (!report.byHunt.length) console.log('  no feedback rules yet');
+    for (const h of report.byHunt) {
+      const fp = h.falsePositiveRate === null ? '-' : `${h.falsePositiveRate}%`;
+      const cf = h.confirmRate === null ? '-' : `${h.confirmRate}%`;
+      console.log(`  ${h.hunt.padEnd(14)} confirmed=${h.confirmed} false-positive=${h.falsePositive} follow-up=${h.needsFollowUp} fp-rate=${fp} confirm-rate=${cf}`);
+    }
+    if (report.suggestions.length) {
+      console.log('\nsuggestions (not applied):');
+      for (const s of report.suggestions) console.log(`  [${s.kind}] ${s.reason}`);
+    }
+    const d = report.digest;
+    console.log(`\nlast ${d.days} days: ${d.counts.total} dispositions (${d.counts.confirmed} confirmed, ${d.counts.falsePositive} false positive, ${d.counts.needsFollowUp} needs follow-up)`);
+    for (const f of d.needsFollowUp) console.log(`  follow-up: ${f.hunt} ${f.pattern}${f.note ? ` - ${f.note}` : ''}`);
+  } finally {
+    db.close();
+  }
+}
+
 function scheduleLine(s: Schedule): string {
   const last = s.lastRunAt ? `${s.lastRunAt} ${s.lastStatus ?? ''}: ${s.lastMessage ?? ''}` : 'never run';
   return `  #${s.id}  ${s.hunt.padEnd(14)} ${(s.label || '(latest)').padEnd(16)} every ${String(s.everyMinutes).padStart(4)}m  ${s.enabled ? 'enabled' : 'disabled'}  ${last}`;
@@ -1766,6 +1796,15 @@ program
   .requiredOption('--id <n>', 'feedback rule id')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; id?: string; db?: string }) => cmdFeedbackRemove(o));
+
+program
+  .command('quality')
+  .description('show disposition quality rates, tuning suggestions (never applied) and the trailing weekly digest')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--days <n>', 'digest window in days', '7')
+  .option('--json', 'print the report as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; days?: string; db?: string; json?: boolean }) => cmdQuality(o));
 
 program
   .command('models')

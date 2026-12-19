@@ -29,6 +29,7 @@ function renderSuppressionList(rules) {
       await apiPost('/api/suppressions/delete', { tenant: state.tenant, id: Number(b.dataset.id) });
       setHtml($('suppOut'), `<div class="ok">suppression #${b.dataset.id} removed</div>`);
       await loadSuppressions();
+      await loadQuality();
     } catch (err) { showError($('suppOut'), err); }
   };
 }
@@ -56,9 +57,10 @@ $('suppForm').onsubmit = async (ev) => {
     $('suppNote').value = '';
     setHtml(out, `<div class="ok">rule #${r.rule.id} added: ${esc(r.rule.pattern)} (${esc(r.rule.hunt)}) - re-run hunts to apply it</div>`);
     await loadSuppressions();
+    await loadQuality();
   } catch (err) { showError(out, err); }
 };
-$('refreshSupp').onclick = () => { loadSuppressions(); loadThresholds(); loadFeedback(); };
+$('refreshSupp').onclick = () => { loadSuppressions(); loadThresholds(); loadFeedback(); loadQuality(); };
 
 // ---------- severity thresholds ----------
 function renderThresholdList(thresholds) {
@@ -83,6 +85,7 @@ function renderThresholdList(thresholds) {
       await apiPost('/api/thresholds/delete', { tenant: state.tenant, hunt: b.dataset.hunt });
       setHtml($('threshOut'), '<div class="ok">threshold removed</div>');
       await loadThresholds();
+      await loadQuality();
     } catch (err) { showError($('threshOut'), err); }
   };
 }
@@ -108,6 +111,7 @@ $('threshForm').onsubmit = async (ev) => {
     $('threshScore').value = '';
     setHtml(out, `<div class="ok">threshold set: ${esc(r.threshold.hunt)} &ge; ${r.threshold.minScore} - re-run hunts to apply it</div>`);
     await loadThresholds();
+    await loadQuality();
   } catch (err) { showError(out, err); }
 };
 // ---------- analyst feedback ----------
@@ -141,6 +145,7 @@ async function loadFeedback() {
   if (!state.tenant) {
     feedback.rules = [];
     renderFeedbackList([]);
+    loadQuality();
     return;
   }
   const gen = renderGen;
@@ -150,7 +155,48 @@ async function loadFeedback() {
     feedback.rules = rules;
     renderFeedbackList(rules);
     if ($('queueBody') && queue.rows.length) renderQueue();
+    loadQuality();
   } catch (err) { if (gen === renderGen) showError($('fbOut'), err); }
+}
+// ---------- disposition quality ----------
+function renderQuality(r) {
+  const out = $('qualityOut');
+  if (!out) return;
+  if (!r || !r.totals || !r.totals.total) {
+    setHtml(out, '<div class="empty">no dispositions yet - set confirmed / false-positive feedback on findings to see quality rates</div>');
+    return;
+  }
+  const pctText = (v) => (v === null || v === undefined ? '-' : `${v}%`);
+  const hunts = r.byHunt || [];
+  const suggestions = r.suggestions || [];
+  const digest = r.digest || { days: 7, counts: { confirmed: 0, falsePositive: 0, needsFollowUp: 0, total: 0 }, needsFollowUp: [] };
+  const dc = digest.counts;
+  setHtml(out, `
+    <h3>By hunt</h3>
+    ${hunts.length ? `<div class="supp-scroll"><table>
+      <thead><tr><th>hunt</th><th class="num">confirmed</th><th class="num">false positive</th><th class="num">needs follow-up</th><th class="num">total</th><th class="num">FP rate</th><th class="num">confirm rate</th></tr></thead>
+      <tbody>${hunts.map((h) => `<tr><td>${esc(h.hunt)}</td><td class="num">${h.confirmed}</td><td class="num">${h.falsePositive}</td><td class="num">${h.needsFollowUp}</td><td class="num">${h.total}</td><td class="num">${pctText(h.falsePositiveRate)}</td><td class="num">${pctText(h.confirmRate)}</td></tr>`).join('')}</tbody>
+    </table></div>` : '<div class="empty">no hunt groups</div>'}
+    <h3>Tuning suggestions (advisory, not applied)</h3>
+    ${suggestions.length ? `<ul class="quality-suggestions">${suggestions.map((s) => `<li><b>${esc(s.kind === 'suppress' ? 'suppression' : 'threshold')}</b> - ${esc(s.reason)}</li>`).join('')}</ul>` : '<div class="empty">no tuning suggestions from current feedback</div>'}
+    <h3>Last ${digest.days} days digest</h3>
+    <p class="hint">${dc.total} dispositions: ${dc.confirmed} confirmed, ${dc.falsePositive} false positive, ${dc.needsFollowUp} needs follow-up.</p>
+    ${digest.needsFollowUp.length ? `<ul>${digest.needsFollowUp.map((f) => `<li>needs follow-up: <code>${esc(f.hunt)}</code> ${esc(f.pattern)}${f.note ? ` - ${esc(f.note)}` : ''}</li>`).join('')}</ul>` : '<p class="hint">no open follow-ups updated in this window</p>'}
+  `);
+}
+async function loadQuality() {
+  const out = $('qualityOut');
+  if (!out) return;
+  if (!state.tenant) {
+    setHtml(out, '<div class="empty">select a tenant to see disposition quality</div>');
+    return;
+  }
+  const gen = renderGen;
+  try {
+    const report = await api('/api/quality');
+    if (gen !== renderGen) return;
+    renderQuality(report);
+  } catch (err) { if (gen === renderGen) showError(out, err); }
 }
 $('fbForm').onsubmit = async (ev) => {
   ev.preventDefault();

@@ -244,9 +244,13 @@ M = a few sessions, L = multi-session.
   `src/test/evals/golden.json` pins output, and `src/test/evals.test.ts`
   enforces catalog coverage, marker recall, benign-marker absence, FP budgets
   and golden regressions.
-- [ ] **P3.2 Feedback-driven quality dashboard.** Use local feedback and
+- [x] **P3.2 Feedback-driven quality dashboard.** Use local feedback and
   dispositions to show confirm/FP rates per hunt, subject, and pattern; suggest
-  threshold/suppression tuning (never auto-apply). Weekly local digest.
+  threshold/suppression tuning (never auto-apply). Weekly local digest. Shipped
+  with `src/quality.ts` (`qualityReport`), `GET /api/quality`, CLI `th quality
+  [-t tenant] [--days N] [--json]`, and the Disposition quality section in
+  Triage rules (rates by hunt and subject/pattern, advisory suppression and
+  threshold suggestions, trailing digest with open follow-ups).
 - [ ] **P3.3 Cross-detector correlation and timeline.** Merge findings by
   subject/entity/time into an incident timeline; identity is explicit and
   dataset-scoped; show independent detector votes rather than one giant score.

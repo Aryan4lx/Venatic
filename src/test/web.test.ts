@@ -1288,7 +1288,7 @@ test('cleanup removes the whole staged dir even when importing a single staged f
   const s = await postRaw('/api/stage?name=conn.log', bytes);
   assert.equal(s.status, 200);
   // per-file importers get dir/file - cleanup must still remove the dir
-  const imp = await postJson('/api/import', { kind: 'zeek', path: `${s.body.dir}\\conn.log`, tenant: 'stage-test', label: 'staged-single', cleanup: true });
+  const imp = await postJson('/api/import', { kind: 'zeek', path: join(s.body.dir, 'conn.log'), tenant: 'stage-test', label: 'staged-single', cleanup: true });
   assert.equal(imp.status, 202);
   assert.equal((await waitJob(imp.body.job.id, 'stage-test')).status, 'ok');
   assert.equal(existsSync(s.body.dir), false, 'upload dir removed, not just the file');
