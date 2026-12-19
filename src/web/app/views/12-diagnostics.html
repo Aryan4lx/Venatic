@@ -1,0 +1,15 @@
+  <section id="tab-diagnostics" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-diagnostics" hidden>
+    <p class="purpose">Read-only health checks for this database: schema version, SQLite integrity, row counts, model inventory, disk usage, recent local activity and staged-upload cleanup. Use the CLI for backup, restore and cleanup-stage.</p>
+    <div class="toolbar">
+      <button id="refreshDiagnostics" type="button">Refresh diagnostics</button>
+      <span class="help" tabindex="0" title="Re-run integrity, counts, model, disk and activity checks. Nothing on this panel modifies data.">?</span>
+    </div>
+    <p class="hint">Backup, restore and staging cleanup are local CLI commands: <code>venatic backup &lt;file&gt;</code>, <code>venatic restore &lt;file&gt;</code>, <code>venatic cleanup-stage</code>. Stop the dashboard server before restoring.</p>
+    <div id="diagMsg" aria-live="polite"></div>
+    <div id="diagOut" aria-live="polite"></div>
+    <h2>Activity</h2>
+    <p class="hint">Local journal of imports, hunts and scheduled runs for the selected tenant. Durations, row counts, skipped rows and errors stay in this database - nothing is sent off this machine.</p>
+    <div id="activityMsg" aria-live="polite"></div>
+    <div id="activityOut" aria-live="polite"></div>
+  </section>
+

@@ -1,0 +1,108 @@
+  <section id="tab-data" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-data" hidden>
+    <p class="purpose">Bring logs in, preview source detection before importing, manage stored datasets, and train or inspect the ML models.</p>
+    <nav class="data-nav" aria-label="Data sections">
+      <button type="button" class="data-sec active" data-data-section="import" aria-current="true">Import</button>
+      <button type="button" class="data-sec" data-data-section="search">Search</button>
+      <button type="button" class="data-sec" data-data-section="models">Models</button>
+      <button type="button" class="data-sec" data-data-section="datasets">Datasets</button>
+    </nav>
+    <h2 id="data-import">Import data</h2>
+    <form id="importForm" class="form">
+      <label for="ingTenant">tenant</label>
+      <div><input id="ingTenant" list="tenantOpts" autocomplete="off" required>
+        <span class="help" tabindex="0" title="A customer or environment name. Type a new name to create a tenant on first import.">?</span>
+        <datalist id="tenantOpts"></datalist></div>
+      <label for="ingPath">server path</label>
+      <div><input id="ingPath" type="text" placeholder="C:\logs\zeek (optional if files are chosen below)">
+        <span class="help" tabindex="0" title="A folder or file on the machine running venatic serve. The source type is detected from the path contents. Leave empty if choosing browser files or a folder below.">?</span></div>
+      <label for="upFiles">browser files</label>
+      <div><input id="upFiles" type="file" multiple>
+        <span class="help" tabindex="0" title="Pick one or more logs. Each file is detected by its content: Zeek (# headers), SIEM key=value exports, protocol prefixes, or DNS baseline CSVs.">?</span></div>
+      <label for="upFolder">or a folder</label>
+      <div><input id="upFolder" type="file" webkitdirectory>
+        <span class="help" tabindex="0" title="Pick a whole folder - e.g. a Zeek log directory. The Zeek logs inside are imported as one dataset named after the folder.">?</span></div>
+      <label for="ingLabel">label</label>
+      <div><input id="ingLabel" type="text" placeholder="optional - defaults to the folder/file name">
+        <span class="help" tabindex="0" title="Display name for the imported dataset. Used when the import produces a single dataset; mixed uploads get per-file names.">?</span></div>
+      <label for="ingReplace">replace</label>
+      <div><input id="ingReplace" type="checkbox"> <span class="hint">re-import over an existing label</span>
+        <span class="help" tabindex="0" title="Deletes the dataset stored under this label and replaces it. Off = a duplicate label errors instead.">?</span></div>
+      <div></div>
+      <div class="toolbar"><button id="importPreviewBtn" type="button">Preview</button>
+        <button class="primary" id="importBtn" type="submit">Import</button>
+        <button type="button" id="sampleImport">Try a sample dataset</button>
+        <button type="button" id="demoTenant">Load demo tenant</button>
+        <span class="help" tabindex="0" title="Preview parses into a temporary database and reports detected type, row/skip counts and whether the dataset label already exists. Try a sample dataset creates a synthetic events dataset for the tenant above. Load demo tenant creates the offline demo tenant with events and two DNS baselines.">?</span></div>
+    </form>
+    <p class="hint">The source type is detected from the path or file contents (Zeek logs, SIEM/FortiGate/IIS exports, protocol prefixes, or DNS baseline CSV). Browser files are staged in a temp folder on this machine, imported into the local database, and the staging copy is deleted. Nothing leaves the machine.</p>
+    <div id="importPreviewOut" aria-live="polite"></div>
+    <div id="ingestOut" aria-live="polite"></div>
+
+    <h2 id="data-search">Search</h2>
+    <p class="hint">Raw event search with all filters and CSV export lives in Investigate &rarr; Events.</p>
+    <div class="toolbar"><button type="button" data-goto="events">Open raw event search</button></div>
+
+    <h2 id="data-models">Models</h2>
+    <p class="hint">Models are saved per tenant next to the database. Stale means the dataset a model learned from was deleted or re-imported after training - retrain before trusting its hunts.</p>
+    <div id="modelStatusOut" aria-live="polite"></div>
+
+    <h3>Train the ML model</h3>
+    <form id="trainForm" class="form">
+      <label for="trainDs">events dataset</label>
+      <div><select id="trainDs"></select>
+        <span class="help" tabindex="0" title="The model learns what normal looks like across this tenant's hosts.">?</span></div>
+      <label for="trainEpochs">training passes</label>
+      <div><input id="trainEpochs" type="number" value="60" min="1" max="500">
+        <span class="help" tabindex="0" title="ML training passes over the host profiles - 60 is plenty; more is slower, not better.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Train</button>
+        <span class="help" tabindex="0" title="Needs at least 30 hosts with traffic. Once trained, the population-outliers hunt runs for this tenant.">?</span></div>
+    </form>
+    <div id="trainOut"></div>
+
+    <h3>Train the log-line model</h3>
+    <form id="linesTrainForm" class="form">
+      <label for="linesTrainDs">events dataset</label>
+      <div><select id="linesTrainDs"></select>
+        <span class="help" tabindex="0" title="Learns the normal structure of each event's retained SIEM raw log line (needs 20+ lines).">?</span></div>
+      <label for="linesTrainEpochs">training passes</label>
+      <div><input id="linesTrainEpochs" type="number" value="20" min="1" max="200">
+        <span class="help" tabindex="0" title="ML training passes over token sequences - 20 is plenty; more is slower.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Train</button>
+        <span class="help" tabindex="0" title="BPE tokenizer plus Conv1D autoencoder on retained SIEM raw log lines. Once trained, the log-line outliers hunt runs for this tenant.">?</span></div>
+    </form>
+    <div id="linesTrainOut"></div>
+
+    <h3>Protocol classifier</h3>
+    <form id="protoTrainForm" class="form">
+      <label for="protoTrainDs">prefix dataset</label>
+      <div><select id="protoTrainDs"></select>
+        <span class="help" tabindex="0" title="A prefix dataset with at least 12 labeled samples across 2+ protocols. Use a CSV with prefix,label columns to train.">?</span></div>
+      <label for="protoTrainEpochs">training passes</label>
+      <div><input id="protoTrainEpochs" type="number" value="20" min="1" max="200">
+        <span class="help" tabindex="0" title="Dense network training passes over the 128-bit prefix features - 20 is plenty.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Train protocol model</button>
+        <span class="help" tabindex="0" title="Trains the first-16-bytes protocol classifier on labeled prefix samples.">?</span></div>
+    </form>
+    <div id="protoTrainOut"></div>
+
+    <h3>Scan protocol prefixes</h3>
+    <form id="protoScanForm" class="form">
+      <label for="protoScanDs">prefix dataset</label>
+      <div><select id="protoScanDs"></select>
+        <span class="help" tabindex="0" title="Sensor prefix log to score against the trained protocol classifier.">?</span></div>
+      <label for="protoScanThreshold">min confidence</label>
+      <div><input id="protoScanThreshold" type="number" value="0.95" min="0" max="1" step="0.01">
+        <span class="help" tabindex="0" title="Flag scans whose highest protocol confidence is below this value (0-1). Default 0.95 from the protocol classifier research.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" disabled>Scan prefixes</button>
+        <span class="help" tabindex="0" title="Scores up to 20,000 prefix samples and lists the least confident scans.">?</span></div>
+    </form>
+    <div id="protoScanOut" aria-live="polite"></div>
+
+    <h2 id="data-datasets">Datasets</h2>
+    <div id="dsMsg" aria-live="polite"></div>
+    <div id="dsListOut"></div>
+  </section>

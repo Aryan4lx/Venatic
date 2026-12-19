@@ -1,0 +1,33 @@
+  <section id="tab-intel" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-intel" hidden>
+    <p class="purpose">Known-bad domains, IPs and CIDRs for this tenant - cross-checked against DNS baselines and event traffic (hostnames, destinations, sources and DNS answers).</p>
+    <h2>Add indicator</h2>
+    <form id="intelForm" class="form">
+      <label for="intelValue">indicator</label>
+      <div><input id="intelValue" type="text" required placeholder="evil.example, 198.51.100.7 or 198.51.100.0/24">
+        <span class="help" tabindex="0" title="A domain, IP address or CIDR. Domains match the exact hostname and all subdomains (a leading *. is accepted). One indicator per add; use intel-import on the CLI for bulk files.">?</span></div>
+      <label for="intelKind">kind</label>
+      <div><select id="intelKind">
+        <option value="">auto-detect</option>
+        <option value="domain">domain</option>
+        <option value="ip">ip</option>
+        <option value="cidr">cidr</option>
+      </select>
+        <span class="help" tabindex="0" title="Auto-detect covers domains, IPv4/IPv6 and CIDR. Choose a kind explicitly only when the value is ambiguous - a mismatch is rejected rather than guessed.">?</span></div>
+      <label for="intelNote">note</label>
+      <div><input id="intelNote" type="text" placeholder="source, ticket or why this is known-bad">
+        <span class="help" tabindex="0" title="Optional note stored with the indicator - cite the feed, ticket or incident so the next analyst knows why it is here.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Add indicator</button></div>
+    </form>
+    <div id="intelOut" aria-live="polite"></div>
+    <div class="toolbar">
+      <label class="lbl" for="intelDs">scan dataset</label>
+      <select id="intelDs"></select>
+      <button id="runIntel" class="primary" type="button">Scan indicators</button>
+      <span class="help" tabindex="0" title="Scans the selected dataset: DNS baselines match hostnames; event datasets match dst_host, dst_ip, src_ip and DNS answer records. Subdomains match a domain indicator.">?</span>
+      <button id="refreshIntel" type="button">Refresh indicators</button>
+    </div>
+    <div id="intelScanOut" aria-live="polite"></div>
+    <div id="intelListOut"></div>
+  </section>
+

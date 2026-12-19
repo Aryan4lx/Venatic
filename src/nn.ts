@@ -114,7 +114,7 @@ export function unb64(s: string): ArrayBuffer {
  * Train the autoencoder on a tenant's host population and persist it next to
  * the database. Deterministic-enough for triage; scores are comparative.
  */
-export async function trainAutoencoder(db: DatabaseSync, datasetId: number, dbPath: string, tenant: string, datasetLabel: string, epochs = 60): Promise<TrainResult> {
+export async function trainAutoencoder(db: DatabaseSync, datasetId: number, dbPath: string, tenant: string, datasetLabel: string, epochs = 60, onEpoch?: (epoch: number, total: number) => void): Promise<TrainResult> {
   const tf = await loadTf();
   const profiles = extractHostProfiles(db, datasetId);
   if (profiles.length < 30) throw new Error(`only ${profiles.length} hosts with source IPs - need at least 30 to train a population model`);
@@ -128,7 +128,10 @@ export async function trainAutoencoder(db: DatabaseSync, datasetId: number, dbPa
     tf.layers.dense({ units: dims }), // linear reconstruction
   ] });
   model.compile({ optimizer: tf.train.adam(0.01), loss: 'meanSquaredError' });
-  const history = await model.fit(xs, xs, { epochs, batchSize: 32, shuffle: true, verbose: 0 });
+  const history = await model.fit(xs, xs, {
+    epochs, batchSize: 32, shuffle: true, verbose: 0,
+    callbacks: onEpoch ? { onEpochEnd: async (epoch) => { onEpoch(epoch + 1, epochs); } } : undefined,
+  });
   const finalLoss = history.history.loss ? Number(history.history.loss[history.history.loss.length - 1]) : NaN;
   interface SavedArtifacts {
     modelTopology: unknown;
@@ -206,7 +209,8 @@ export function renderMl(f: MlFinding[], o: { json?: boolean }): void {
   const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR;
   for (let i = 0; i < f.length; i++) {
     const x = f[i];
-    const rank = i < 3 && x.score >= (f[0]?.score ?? 0) * 0.5 ? (useColor ? styleText('red', '!!') : '!!') : '  ';
+    let rank = '  ';
+    if (i < 3 && x.score >= (f[0]?.score ?? 0) * 0.5) rank = useColor ? styleText('red', '!!') : '!!';
     console.log(`${rank} ${x.ip.padEnd(18)} err ${x.score.toFixed(3)}  ${x.topDeviations.map((d) => `${d.feature}=${d.z}`).join(', ')}`);
   }
 }

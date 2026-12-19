@@ -157,29 +157,48 @@ test('schedule API routes create, list, run and remove; timer runs due schedules
     assert.equal(listed[0].id, id);
 
     const ran = await post('/api/schedules/run', { tenant: 'acme', id });
-    assert.equal(ran.status, 200);
+    assert.equal(ran.status, 202);
     assert.equal(ran.body.ok, true);
-    assert.ok(ran.body.schedule.lastTotal > 0);
+    const runJob = ran.body.job;
+    assert.equal(runJob.kind, 'schedule');
+    let finished: any = runJob;
+    const runDeadline = Date.now() + 30000;
+    while (finished.status === 'queued' || finished.status === 'running') {
+      if (Date.now() > runDeadline) throw new Error('schedule job timed out');
+      await new Promise((r) => setTimeout(r, 40));
+      finished = await (await fetch(`${base}/api/job?tenant=acme&id=${runJob.id}`)).json() as any;
+    }
+    assert.equal(finished.status, 'ok', finished.error);
 
     const historyRes = await fetch(`${base}/api/schedule-runs?tenant=acme&scheduleId=${id}`);
     assert.equal(historyRes.status, 200);
-    const history = await historyRes.json() as any[];
+    const page = await historyRes.json() as any;
+    const history = page.rows as any[];
     assert.equal(history.length, 1);
     assert.equal(history[0].scheduleId, id);
     assert.equal(history[0].status, 'ok');
     assert.equal(history[0].dataset, 'zeek-test');
-    assert.equal(history[0].total, ran.body.schedule.lastTotal);
+    assert.ok(history[0].total > 0);
+    assert.equal(page.total, 1);
+    assert.equal(page.limit, 20);
+    assert.equal(page.offset, 0);
+    const secondPage = await (await fetch(`${base}/api/schedule-runs?tenant=acme&scheduleId=${id}&limit=1&offset=1`)).json() as any;
+    assert.equal(secondPage.total, 1);
+    assert.equal(secondPage.offset, 1);
+    assert.deepEqual(secondPage.rows, []);
     assert.equal((await fetch(`${base}/api/schedule-runs`)).status, 400);
     assert.equal((await fetch(`${base}/api/schedule-runs?tenant=acme&scheduleId=abc`)).status, 400);
     assert.equal((await fetch(`${base}/api/schedule-runs?tenant=acme&limit=nope`)).status, 400);
-    assert.deepEqual(await (await fetch(`${base}/api/schedule-runs?tenant=acme&scheduleId=99999`)).json(), []);
-    assert.deepEqual(await (await fetch(`${base}/api/schedule-runs?tenant=other`)).json(), []);
+    assert.equal((await fetch(`${base}/api/schedule-runs?tenant=acme&offset=abc`)).status, 400);
+    assert.equal((await fetch(`${base}/api/schedule-runs?tenant=acme&offset=-1`)).status, 400);
+    assert.deepEqual(await (await fetch(`${base}/api/schedule-runs?tenant=acme&scheduleId=99999`)).json(), { rows: [], total: 0, limit: 20, offset: 0 });
+    assert.deepEqual(await (await fetch(`${base}/api/schedule-runs?tenant=other`)).json(), { rows: [], total: 0, limit: 20, offset: 0 });
 
     const del = await post('/api/schedules/delete', { tenant: 'acme', id });
     assert.equal(del.status, 200);
     const after = await (await fetch(`${base}/api/schedules?tenant=acme`)).json() as any[];
     assert.ok(!after.some((r) => r.id === id));
-    assert.deepEqual(await (await fetch(`${base}/api/schedule-runs?tenant=acme&scheduleId=${id}`)).json(), []);
+    assert.deepEqual(await (await fetch(`${base}/api/schedule-runs?tenant=acme&scheduleId=${id}`)).json(), { rows: [], total: 0, limit: 20, offset: 0 });
     assert.equal((await post('/api/schedules/delete', { tenant: 'acme', id })).status, 400);
     assert.equal((await post('/api/schedules/run', { tenant: 'acme', id })).status, 400);
 
@@ -193,7 +212,7 @@ test('schedule API routes create, list, run and remove; timer runs due schedules
       body: JSON.stringify({ tenant: 'acme', hunt: 'beaconing', label: '', everyMinutes: 60 }),
     })).json() as any;
     const secondId = second.schedule.id as number;
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 10000;
     let auto: any = null;
     while (Date.now() < deadline) {
       const rows = await (await fetch(`${timerBase}/api/schedules?tenant=acme`)).json() as any[];
@@ -203,9 +222,9 @@ test('schedule API routes create, list, run and remove; timer runs due schedules
     }
     assert.ok(auto?.lastRunAt, 'timer should run the due schedule');
     assert.equal(auto.lastStatus, 'ok');
-    const secondRuns = await (await fetch(`${timerBase}/api/schedule-runs?tenant=acme&scheduleId=${secondId}`)).json() as any[];
-    assert.equal(secondRuns.length, 1);
-    assert.equal(secondRuns[0].status, 'ok');
+    const secondRuns = await (await fetch(`${timerBase}/api/schedule-runs?tenant=acme&scheduleId=${secondId}`)).json() as any;
+    assert.equal(secondRuns.rows.length, 1);
+    assert.equal(secondRuns.rows[0].status, 'ok');
   } finally {
     server?.close();
     timerServer?.close();

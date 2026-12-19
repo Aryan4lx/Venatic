@@ -1,0 +1,64 @@
+  <section id="tab-allow" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-allow" hidden>
+    <p class="purpose">Tenant triage rules: suppressions hide known-good findings, severity thresholds hide findings below a per-hunt floor, and analyst feedback keeps findings visible while adjusting scores. Hidden findings are skipped at output time, never deleted from the database.</p>
+    <p class="hint"><b>Precedence on every run:</b> 1. suppressions hide matching findings, 2. analyst feedback adjusts the remaining scores, 3. severity thresholds hide rows below the floor using the adjusted score. Affected counts below reflect the last Run all hunts on the active dataset.</p>
+    <h2>Suppressions</h2>
+    <p class="hint">Hide known-good findings matching a case-insensitive glob. Suppressions run first and take precedence over feedback and thresholds.</p>
+    <form id="suppForm" class="form">
+      <label for="suppHunt">hunt</label>
+      <div><select id="suppHunt" required></select>
+        <span class="help" tabindex="0" title="Scope the rule to one detector or all hunts. Ensemble queue rows use the same detector names (dns-clusters also covers dns-cluster rows).">?</span></div>
+      <label for="suppPattern">pattern</label>
+      <div><input id="suppPattern" type="text" required placeholder="e.g. 10.0.0.5 or *.corp.example">
+        <span class="help" tabindex="0" title="Case-insensitive glob matched against finding fields (subject, IPs, host, domain, qname, URI, range, kind, and src -> dst:port pairs). * and ? wildcards supported.">?</span></div>
+      <label for="suppNote">note</label>
+      <div><input id="suppNote" type="text" placeholder="why this is suppressed">
+        <span class="help" tabindex="0" title="Optional note stored with the rule - document the owner or ticket so the next analyst knows why it exists.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Add suppression</button></div>
+    </form>
+    <div id="suppOut" aria-live="polite"></div>
+    <div class="toolbar">
+      <button id="refreshSupp" type="button">Refresh rules, thresholds &amp; feedback</button>
+      <span class="help" tabindex="0" title="Reload the tenant's suppression, threshold and feedback rules from the server.">?</span>
+    </div>
+    <div id="suppListOut"></div>
+    <h2>Severity thresholds</h2>
+    <p class="hint">Hide findings scored below a per-hunt minimum (0-100). Runs after suppressions and feedback against the adjusted score. Applies to scored hunts and ensemble rows; unscored hunts (long-conns, volume, dns-clusters, gaps) are unaffected.</p>
+    <form id="threshForm" class="form">
+      <label for="threshHunt">hunt</label>
+      <div><select id="threshHunt" required></select>
+        <span class="help" tabindex="0" title="Detector whose scored findings should be filtered. Choose ensemble to set a floor across all ensemble queue rows.">?</span></div>
+      <label for="threshScore">minimum score</label>
+      <div><input id="threshScore" type="number" min="0" max="100" step="1" required placeholder="e.g. 60">
+        <span class="help" tabindex="0" title="Findings with a numeric score below this value are hidden from this hunt and from matching ensemble queue rows.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Set threshold</button></div>
+    </form>
+    <div id="threshOut" aria-live="polite"></div>
+    <div id="threshListOut"></div>
+    <h2>Analyst feedback</h2>
+    <p class="hint">Dispositions adjust scores on the next hunt run after suppressions and before thresholds: confirmed adds 10 (cap 100), false-positive halves the score (rounded), and needs follow-up leaves the score unchanged. Findings stay visible and carry their verdict instead of being hidden.</p>
+    <form id="fbForm" class="form">
+      <label for="fbHunt">hunt</label>
+      <div><select id="fbHunt" required></select>
+        <span class="help" tabindex="0" title="Scope the disposition to one detector or all hunts.">?</span></div>
+      <label for="fbPattern">pattern</label>
+      <div><input id="fbPattern" type="text" required placeholder="e.g. 10.0.0.5 -> 203.0.113.66">
+        <span class="help" tabindex="0" title="Case-insensitive glob matched against finding fields, same syntax as suppressions.">?</span></div>
+      <label for="fbVerdict">verdict</label>
+      <div><select id="fbVerdict" required>
+          <option value="confirmed">confirmed</option>
+          <option value="false-positive">false positive</option>
+          <option value="needs-follow-up">needs follow-up</option>
+        </select>
+        <span class="help" tabindex="0" title="Confirmed raises the score; false-positive lowers it; needs follow-up leaves the score unchanged. The finding remains in the output.">?</span></div>
+      <label for="fbNote">note</label>
+      <div><input id="fbNote" type="text" placeholder="why this disposition applies">
+        <span class="help" tabindex="0" title="Optional note stored with the rule.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Save feedback</button></div>
+    </form>
+    <div id="fbOut" aria-live="polite"></div>
+    <div id="fbListOut"></div>
+  </section>
+

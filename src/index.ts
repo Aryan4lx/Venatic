@@ -3,6 +3,7 @@ import { Command, Argument } from 'commander';
 import { basename } from 'node:path';
 import { createWriteStream, readFileSync, writeFileSync } from 'node:fs';
 import { resolveDbPath } from './config.js';
+import { recordActivity, runActivity } from './activity.js';
 import { csvRow } from './csvout.js';
 import { diffCsvColumns, diffCsvRow, toFinding } from './contracts.js';
 import { readHosts, type CsvParseOptions } from './csv.js';
@@ -12,6 +13,7 @@ import {
   latestDataset,
   createDataset,
   deleteDataset,
+  cleanupDatasets,
   listDatasets,
   listTenants,
   refreshRowCount,
@@ -28,6 +30,8 @@ import {
 import { renderDiffTerminal } from './report.js';
 import { generateEvidence } from './evidence.js';
 import { listModels, formatModelStatus } from './models.js';
+import { backupDatabase, restoreDatabase, doctorReport } from './operability.js';
+import { cleanupStage, STAGE_ROOT } from './staging.js';
 import { startServe } from './web/server.js';
 import {
   huntBeaconing,
@@ -139,7 +143,12 @@ async function importCsv(file: string, o: ImportOpts): Promise<void> {
   const tenant = requireTenant(o.tenant);
   const db = openDb(resolveDbPath(o.db));
   try {
-    const r = await ingestCsvDataset(db, { target: file, tenant, label: o.label, replace: o.replace, hostCol: o.hostCol, countCol: o.countCol, noHeader: o.header === false });
+    const r = await runActivity(
+      db,
+      { tenant, kind: 'import', name: 'dns-csv' },
+      () => ingestCsvDataset(db, { target: file, tenant, label: o.label, replace: o.replace, hostCol: o.hostCol, countCol: o.countCol, noHeader: o.header === false }),
+      (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+    );
     for (const line of r.summary) console.log(line);
   } finally {
     db.close();
@@ -244,7 +253,12 @@ async function importZeek(target: string, o: ImportOpts): Promise<void> {
   const tenant = requireTenant(o.tenant);
   const db = openDb(resolveDbPath(o.db));
   try {
-    const r = await ingestZeekDataset(db, { target, tenant, label: o.label, replace: o.replace });
+    const r = await runActivity(
+      db,
+      { tenant, kind: 'import', name: 'zeek' },
+      () => ingestZeekDataset(db, { target, tenant, label: o.label, replace: o.replace }),
+      (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+    );
     for (const line of r.summary) console.log(line);
   } finally {
     db.close();
@@ -256,7 +270,12 @@ async function importPcap(file: string, o: ImportOpts): Promise<void> {
   const db = openDb(resolveDbPath(o.db));
   try {
     console.log(`running zeek over ${file}...`);
-    const r = await ingestPcapDataset(db, { target: file, tenant, label: o.label, replace: o.replace, zeek: o.zeek });
+    const r = await runActivity(
+      db,
+      { tenant, kind: 'import', name: 'pcap' },
+      () => ingestPcapDataset(db, { target: file, tenant, label: o.label, replace: o.replace, zeek: o.zeek }),
+      (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+    );
     for (const line of r.summary) console.log(line);
   } finally {
     db.close();
@@ -267,7 +286,12 @@ async function importSiem(file: string, o: ImportOpts): Promise<void> {
   const tenant = requireTenant(o.tenant);
   const db = openDb(resolveDbPath(o.db));
   try {
-    const r = await ingestSiemDataset(db, { target: file, tenant, label: o.label, replace: o.replace });
+    const r = await runActivity(
+      db,
+      { tenant, kind: 'import', name: 'siem' },
+      () => ingestSiemDataset(db, { target: file, tenant, label: o.label, replace: o.replace }),
+      (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+    );
     for (const line of r.summary) console.log(line);
   } finally {
     db.close();
@@ -498,7 +522,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
   const tenant = need(o.tenant, '--tenant <name> is required');
   const dbPath = resolveDbPath(o.db);
   const db = openDb(dbPath);
+  const startedAtMs = Date.now();
   try {
+    await (async () => {
     // tenant-level hunts learn across all datasets: -l/--limit must not steer (or crash) their lookup, and are not per-dataset knobs
     const def = getHunt(name);
     const isTenant = def?.tenantOnly ?? false;
@@ -826,6 +852,12 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
       default:
         throw new Error(`unknown hunt '${name}'`);
     }
+    })();
+    recordActivity(db, { tenant, kind: 'hunt', name, dataset: o.label ?? null, status: 'ok', startedAtMs, message: 'completed' });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    recordActivity(db, { tenant, kind: 'hunt', name, dataset: o.label ?? null, status: 'error', startedAtMs, error: message, message });
+    throw err;
   } finally {
     db.close();
   }
@@ -898,6 +930,31 @@ function cmdDeleteDataset(o: { tenant?: string; label?: string; db?: string }): 
     const ds = need(getDataset(db, tenant, label), `no dataset '${label}' for tenant '${tenant}' (see: th list -t ${tenant})`);
     deleteDataset(db, ds.id);
     console.log(`deleted dataset '${ds.label}' for tenant '${tenant}' (${ds.row_count.toLocaleString()} rows, kind ${ds.kind})`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdCleanup(o: { tenant?: string; olderThan?: string; keepLatest?: string; dryRun?: boolean; json?: boolean; db?: string }): void {
+  const olderThanDays = Number(o.olderThan);
+  if (!Number.isFinite(olderThanDays) || olderThanDays < 0) throw new Error('invalid --older-than - expected a non-negative number of days');
+  const keepLatest = o.keepLatest === undefined ? 1 : Number(o.keepLatest);
+  if (!Number.isInteger(keepLatest) || keepLatest < 0) throw new Error('invalid --keep-latest - expected a non-negative integer');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const result = cleanupDatasets(db, { tenant: o.tenant, olderThanDays, keepLatest, dryRun: o.dryRun });
+    if (o.json) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    const verb = o.dryRun ? 'would delete' : 'deleted';
+    if (!result.deleted.length) {
+      console.log(`no datasets older than ${result.cutoff} (keeping newest ${keepLatest} per tenant/kind)`);
+      return;
+    }
+    console.log(`${verb} ${result.deleted.length} dataset(s) older than ${result.cutoff} (keeping newest ${keepLatest} per tenant/kind):`);
+    for (const d of result.deleted) console.log(`  ${d.tenant}/${d.label} (${d.kind}, ${d.row_count.toLocaleString()} rows, imported ${d.imported_at})`);
+    if (!o.dryRun) db.exec('VACUUM');
   } finally {
     db.close();
   }
@@ -1275,6 +1332,89 @@ async function cmdEvidence(o: { tenant?: string; label?: string; kind?: string; 
   }
 }
 
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+function cmdBackup(file: string, o: { force?: boolean; json?: boolean; db?: string }): void {
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const result = backupDatabase(db, dbPath, file, { force: o.force });
+    if (o.json) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    console.log(`backed up ${dbPath} to ${result.backupPath} (${fmtBytes(result.bytes)}, schema v${result.schemaVersion})`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdRestore(file: string, o: { force?: boolean; json?: boolean; db?: string }): void {
+  const dbPath = resolveDbPath(o.db);
+  const result = restoreDatabase(file, dbPath, { force: o.force });
+  const db = openDb(dbPath);
+  try {
+    const report = doctorReport(db, dbPath);
+    if (!report.integrityOk) throw new Error(`restored database failed integrity check: ${report.integrity}`);
+    if (o.json) {
+      console.log(JSON.stringify({ ...result, doctor: report }, null, 2));
+      return;
+    }
+    console.log(`restored ${result.restoredFrom} to ${result.targetPath} (${fmtBytes(result.bytes)}, schema v${report.schemaVersion})`);
+    console.log(`smoke check: integrity ${report.integrity}; ${report.counts.datasets} datasets, ${report.counts.events} events`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdDoctor(o: { json?: boolean; db?: string }): void {
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const report = doctorReport(db, dbPath);
+    if (o.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log(`db:        ${report.dbPath}`);
+    console.log(`schema:    v${report.schemaVersion} (expected v${report.expectedSchemaVersion})`);
+    console.log(`integrity: ${report.integrity}`);
+    console.log(`data:      ${report.counts.tenants} tenants, ${report.counts.datasets} datasets (dns ${report.counts.dnsDatasets}, events ${report.counts.eventsDatasets}, prefixes ${report.counts.prefixesDatasets}), ${report.counts.events} events, ${report.counts.hosts} hosts, ${report.counts.assets} assets, ${report.counts.schedules} schedules, ${report.counts.jobs} jobs`);
+    console.log(`disk:      db ${fmtBytes(report.disk.databaseBytes)} (wal ${fmtBytes(report.disk.walBytes)}, shm ${fmtBytes(report.disk.shmBytes)}), models ${fmtBytes(report.disk.modelsBytes)}, staging ${fmtBytes(report.disk.stagingBytes)}`);
+    console.log(`staging:   ${report.staging.root} - ${report.staging.uploads} uploads (${fmtBytes(report.staging.bytes)}), ${report.staging.staleUploads} stale (${fmtBytes(report.staging.staleBytes)})`);
+    if (!report.models.length) {
+      console.log('models:    no tenants/datasets yet');
+    } else {
+      console.log('models:');
+      for (const m of report.models) console.log(`  ${m.tenant.padEnd(20)} ${formatModelStatus(m)}`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdCleanupStage(o: { olderThan?: string; dryRun?: boolean; json?: boolean }): void {
+  const hours = o.olderThan === undefined ? 24 : Number(o.olderThan);
+  if (!Number.isFinite(hours) || hours < 0) throw new Error('invalid --older-than - expected a non-negative number of hours');
+  const result = cleanupStage(STAGE_ROOT, hours * 3600 * 1000, { dryRun: o.dryRun });
+  if (o.json) {
+    console.log(JSON.stringify({ root: STAGE_ROOT, olderThanHours: hours, dryRun: Boolean(o.dryRun), ...result }, null, 2));
+    return;
+  }
+  if (!result.removed.length) {
+    console.log(`no staged uploads older than ${hours}h in ${STAGE_ROOT}`);
+    return;
+  }
+  const verb = o.dryRun ? 'would remove' : 'removed';
+  console.log(`${verb} ${result.removed.length} staged upload(s) (${fmtBytes(result.freedBytes)}) from ${STAGE_ROOT}:`);
+  for (const path of result.removed) console.log(`  ${path}`);
+}
+
 const program = new Command();
 program.name('venatic').description('venatic - threat hunting for SOC teams; DNS hostname baseline diffing').version('0.1.0');
 
@@ -1435,7 +1575,12 @@ program
     const tenant = requireTenant(o.tenant);
     const db = openDb(resolveDbPath(o.db));
     try {
-      const r = await ingestPrefixDataset(db, { target: file, tenant, label: o.label, replace: o.replace });
+      const r = await runActivity(
+        db,
+        { tenant, kind: 'import', name: 'prefixes' },
+        () => ingestPrefixDataset(db, { target: file, tenant, label: o.label, replace: o.replace }),
+        (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+      );
       console.log(`imported ${r.rows} prefix samples as '${r.label}'`);
       for (const line of r.summary) console.log(c('gray', line));
     } finally {
@@ -1690,6 +1835,17 @@ program
   .action((o: { tenant?: string; label?: string; db?: string }) => cmdDeleteDataset(o));
 
 program
+  .command('cleanup')
+  .description('delete expired datasets (keeps newest N per tenant/kind) and reclaim disk')
+  .option('-t, --tenant <name>', 'filter by tenant')
+  .requiredOption('--older-than <days>', 'delete datasets imported at least this many days ago')
+  .option('--keep-latest <n>', 'keep newest N datasets per tenant/kind (default 1)', '1')
+  .option('--dry-run', 'show what would be deleted without deleting', false)
+  .option('--json', 'print result as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; olderThan?: string; keepLatest?: string; dryRun?: boolean; json?: boolean; db?: string }) => cmdCleanup(o));
+
+program
   .command('tenants')
   .description('list tenants and their dataset totals')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
@@ -1710,6 +1866,39 @@ program
   .option('--out <file>', 'write the pack to a file instead of stdout')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; label?: string; kind?: string; format?: string; hunt?: string; subject?: string; detail?: string; score?: string; raw?: string; out?: string; db?: string }) => cmdEvidence(o));
+
+program
+  .command('backup')
+  .description('write a consistent, verified backup of the database (VACUUM INTO)')
+  .argument('<file>', 'backup file to write')
+  .option('--force', 'overwrite an existing backup file', false)
+  .option('--json', 'print backup details as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: { force?: boolean; json?: boolean; db?: string }) => cmdBackup(file, o));
+
+program
+  .command('restore')
+  .description('restore a backup over the database path (stop the dashboard server first)')
+  .argument('<file>', 'backup file to restore')
+  .option('--force', 'overwrite the existing database', false)
+  .option('--json', 'print restore details as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: { force?: boolean; json?: boolean; db?: string }) => cmdRestore(file, o));
+
+program
+  .command('doctor')
+  .description('check database integrity, schema, model inventory, disk and staging usage')
+  .option('--json', 'print full diagnostics as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { json?: boolean; db?: string }) => cmdDoctor(o));
+
+program
+  .command('cleanup-stage')
+  .description('remove abandoned staged uploads from the temp staging directory')
+  .option('--older-than <hours>', 'only remove uploads older than this many hours (default 24)', '24')
+  .option('--dry-run', 'show what would be removed without deleting', false)
+  .option('--json', 'print cleanup result as JSON to stdout', false)
+  .action((o: { olderThan?: string; dryRun?: boolean; json?: boolean }) => cmdCleanupStage(o));
 
 program
   .command('serve')

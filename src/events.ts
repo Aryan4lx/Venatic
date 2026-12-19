@@ -12,6 +12,7 @@ export interface EventQueryOptions {
   from?: string | null;
   to?: string | null;
   limit?: number;
+  offset?: number;
 }
 
 export interface EventRow {
@@ -43,6 +44,9 @@ export interface EventRow {
 export interface EventQueryResult {
   dataset: { label: string; imported_at: string; row_count: number };
   events: EventRow[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 function parseWhen(raw: string, field: 'from' | 'to'): number {
@@ -96,6 +100,7 @@ export function eventsCsv(events: readonly EventRow[]): string {
 interface EventQueryShape {
   dataset: EventQueryResult['dataset'];
   sql: string;
+  countSql: string;
   params: (string | number)[];
 }
 
@@ -115,8 +120,17 @@ function buildEventQuery(db: DatabaseSync, tenant: string, o: EventQueryOptions)
   const to = o.to && o.to.trim() ? parseWhen(o.to, 'to') : undefined;
   if (from !== undefined && to !== undefined && from > to) throw new Error('from must not be after to');
 
-  let sql = 'SELECT * FROM events WHERE dataset_id = ?';
-  const params: (string | number)[] = [ds.id];
+  const useFts = q.length >= 3;
+  let sql = 'SELECT events.* FROM ';
+  const params: (string | number)[] = [];
+  if (useFts) {
+    sql += '(SELECT rowid AS event_id FROM events_fts WHERE events_fts MATCH ?) f CROSS JOIN events ON events.id = f.event_id';
+    params.push(`"${q.replace(/"/g, '""')}"`);
+  } else {
+    sql += 'events';
+  }
+  sql += ' WHERE events.dataset_id = ?';
+  params.push(ds.id);
   if (o.src !== null && o.src !== undefined) {
     sql += ' AND src_ip = ?';
     params.push(o.src);
@@ -130,8 +144,8 @@ function buildEventQuery(db: DatabaseSync, tenant: string, o: EventQueryOptions)
     params.push(port);
   }
   if (proto) {
-    sql += ' AND lower(proto) = lower(?)';
-    params.push(proto);
+    sql += ' AND lower(proto) = ?';
+    params.push(proto.toLowerCase());
   }
   if (from !== undefined) {
     sql += ' AND ts >= ?';
@@ -141,28 +155,40 @@ function buildEventQuery(db: DatabaseSync, tenant: string, o: EventQueryOptions)
     sql += ' AND ts <= ?';
     params.push(to);
   }
-  if (q) {
-    // escape LIKE metacharacters so a literal % or _ searches for itself
+  if (q && !useFts) {
+    // escape LIKE metacharacters so a literal % or _ searches for itself; trigram FTS needs at least 3 chars
     const pattern = `%${q.replace(/[!%_]/g, '!$&')}%`;
     sql += " AND (src_ip LIKE ? ESCAPE '!' OR dst_ip LIKE ? ESCAPE '!' OR dst_host LIKE ? ESCAPE '!' OR uri LIKE ? ESCAPE '!' OR user_agent LIKE ? ESCAPE '!' OR dns_answers LIKE ? ESCAPE '!' OR raw_line LIKE ? ESCAPE '!')";
     params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
   }
+  const countSql = sql.replace('SELECT events.* FROM', 'SELECT COUNT(*) AS n FROM');
   sql += ' ORDER BY ts DESC';
   return {
     dataset: { label: ds.label, imported_at: ds.imported_at, row_count: ds.row_count },
     sql,
+    countSql,
     params,
   };
+}
+
+/** Query plan for the raw event search, used by tests and the benchmark fixture. */
+export function eventQueryPlan(db: DatabaseSync, tenant: string, o: EventQueryOptions = {}): string[] {
+  const q = buildEventQuery(db, tenant, o);
+  const rows = db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params) as { detail?: unknown }[];
+  return rows.map((r) => String(r.detail ?? ''));
 }
 
 /** Raw event search shared by `/api/events` and `th events`: exact filters, time window and safe substring search. */
 export function queryEvents(db: DatabaseSync, tenant: string, o: EventQueryOptions = {}): EventQueryResult {
   const limit = o.limit ?? 50;
+  const offset = o.offset ?? 0;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer between 1 and 200');
+  if (!Number.isInteger(offset) || offset < 0) throw new Error('offset must be an integer >= 0');
   const q = buildEventQuery(db, tenant, o);
+  const count = db.prepare(q.countSql).get(...q.params) as { n?: number } | undefined;
   // SAFETY: SELECT * FROM events returns the columns declared in EventRow (nullability mirrors the events schema).
-  const events = db.prepare(`${q.sql} LIMIT ?`).all(...q.params, limit) as unknown as EventRow[];
-  return { dataset: q.dataset, events };
+  const events = db.prepare(`${q.sql} LIMIT ? OFFSET ?`).all(...q.params, limit, offset) as unknown as EventRow[];
+  return { dataset: q.dataset, events, total: Number(count?.n ?? 0), limit, offset };
 }
 
 /** All rows matching the event filters, streamed oldest query order (newest first) for complete CSV exports. */

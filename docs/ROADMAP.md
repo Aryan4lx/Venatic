@@ -172,44 +172,78 @@ M = a few sessions, L = multi-session.
   server, CLI, and UI instead of duplicating them. Acceptance: typecheck plus
   contract tests for every route; no drift test failures. Shipped in
   `src/contracts.ts` with route drift/probe tests in `src/test/contracts.test.ts`.
-- [ ] **P2.3 Background jobs and persistent scheduler.** DB-backed job table
+- [x] **P2.3 Background jobs and persistent scheduler.** DB-backed job table
   plus a worker/child process for imports, training, run-all, and scheduled
   hunts; progress, cancel, retry, timeout, and restart recovery. Catch-up policy
   for missed schedules. Acceptance: a long training/import never blocks HTTP;
-  server restart resumes or reports jobs honestly.
-- [ ] **P2.4 Storage search and query plan.** Add schema version migrations,
+  server restart resumes or reports jobs honestly. Shipped in `src/jobs.ts`,
+  `src/jobmanager.ts`, `src/jobops.ts`, `src/jobworker.ts`; the dashboard
+  Schedules tab shows background job progress, cancel/retry, and run history.
+- [x] **P2.4 Storage search and query plan.** Add schema version migrations,
   FTS5 (or equivalent SQLite search index) for raw event text, indexes for
   dst-only queries and common filters, and dataset retention/cleanup. Add
   100k/1M-row fixtures and measure query plans. Acceptance: raw search does
-  not full-scan for normal words; benchmarks recorded.
-- [ ] **P2.5 Server-side pagination/streaming everywhere.** Raw events, diffs,
+  not full-scan for normal words; benchmarks recorded. Shipped with
+  `PRAGMA user_version` migrations (`SCHEMA_VERSION = 2`), FTS5 trigram index
+  `events_fts` with sync triggers and migration rebuild, dst/src/port/proto
+  indexes, `th cleanup` / `cleanupDatasets`, `scripts/bench-events.ts`, and
+  recorded 100k/1M results in `docs/BENCHMARKS.md`.
+- [x] **P2.5 Server-side pagination/streaming everywhere.** Raw events, diffs,
   findings, and history return bounded pages with total counts; UI uses paging
   or virtual lists; exports stream without loading everything into browser
-  memory. Keep CLI `--json/--csv` full where documented.
-- [ ] **P2.6 Operability: backup, restore, doctor.** CLI commands for DB
+  memory. Keep CLI `--json/--csv` full where documented. Shipped with paged
+  `/api/events`, `/api/diff`, `/api/hunt` ensemble findings, `/api/jobs`, and
+  `/api/schedule-runs`; UI paging for queue, events, diffs, job/schedule
+  history, and streamed CSV downloads via File System Access with Blob fallback.
+- [x] **P2.6 Operability: backup, restore, doctor.** CLI commands for DB
   backup/restore, integrity check, model inventory, disk usage, and staging
   cleanup; dashboard diagnostics panel. Acceptance: restore of a backup passes
   smoke checks; doctor reports schema version, DB path, model status, counts.
-- [ ] **P2.7 Frontend source split without a framework.** Split the 2878-line
+  Shipped with `venatic backup <file>`, `restore <file>`, `doctor`, and
+  `cleanup-stage` in `src/index.ts` over `src/operability.ts` +
+  `src/staging.ts`, `GET /api/diagnostics` (contract-listed), and the
+  Operations -> Diagnostics panel; restore validates the file, swaps safely
+  with `--force`, and opens the restored DB through `openDb` +
+  `doctorReport` as its smoke check.
+- [x] **P2.7 Frontend source split without a framework.** Split the 2878-line
   `app.html` source into view modules/partials compiled by the existing plain
   Node asset script into the same single served HTML (or a tiny static module
   loader) and add DOM smoke tests. No new runtime framework; preserve one-file
-  air-gapped deployment and design tokens.
-- [ ] **P2.8 Local metrics and observability.** Record hunt/import durations,
+  air-gapped deployment and design tokens. Shipped as 14 HTML view partials
+  and 19 ordered JS source files under `src/web/app/` assembled by
+  `src/web/app-assembler.ts`; the server serves the assembled page in dev and
+  `scripts/web-assets.mjs` writes the same single `dist/web/app.html` for
+  deployment; `src/test/dom-smoke.test.ts` guards unique IDs, tab/pane wiring,
+  script parsing, and the assembled route.
+- [x] **P2.8 Local metrics and observability.** Record hunt/import durations,
   row counts, skipped rows, errors, and schedule outcomes locally; surface a
   Diagnostics/Activity view. Never send telemetry. Acceptance: every failure
-  has a visible path and actionable message.
-- [ ] **P2.9 Security hardening review.** Threat model localhost server:
+  has a visible path and actionable message. Shipped with the local
+  `activity_log` journal (`src/activity.ts`, capped at 1000 rows per tenant),
+  instrumentation for CLI/web imports, `huntPayload`, schedules and external
+  schedule failures, `GET /api/activity` (contract-listed, tenant/kind filters
+  and paging), structured skipped row counts across CSV/SIEM/Zeek/prefix
+  imports, and the Activity table under Operations -> Diagnostics.
+- [x] **P2.9 Security hardening review.** Threat model localhost server:
   password/token flow, CSP/security headers, upload limits, path handling,
   CSRF, request size caps, dependency audit. Acceptance: written threat model
-  and tests for auth/host/size boundaries.
+  and tests for auth/host/size boundaries. Done: `docs/SECURITY.md`, Host and
+  Origin/Sec-Fetch-Site write guards, hashed-script CSP + security headers,
+  2 MB JSON cap, bounded streaming request bodies, 50 MB inventory file cap,
+  staging name/cap checks, `csv-parse` 7.0.3 (npm audit clean), and tests for
+  header/CSP, origin/port, body-size, inventory-size and control-character
+  boundaries.
 
 ### P3 - Detection quality and R&D bets
 
-- [ ] **P3.1 Evaluation harness for every hunt.** Synthetic labeled fixtures
+- [x] **P3.1 Evaluation harness for every hunt.** Synthetic labeled fixtures
   (benign + adversarial) per hunt, golden outputs, precision/recall or
   true-positive/false-positive budget, and regression checks when thresholds
-  change. New hunts cannot merge without a fixture and an explanation.
+  change. New hunts cannot merge without a fixture and an explanation. Done:
+  `src/test/evals/fixtures.ts` has one labeled fixture for every catalog hunt,
+  `src/test/evals/golden.json` pins output, and `src/test/evals.test.ts`
+  enforces catalog coverage, marker recall, benign-marker absence, FP budgets
+  and golden regressions.
 - [ ] **P3.2 Feedback-driven quality dashboard.** Use local feedback and
   dispositions to show confirm/FP rates per hunt, subject, and pattern; suggest
   threshold/suppression tuning (never auto-apply). Weekly local digest.

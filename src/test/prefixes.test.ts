@@ -142,12 +142,25 @@ test('proto classifier API routes and dashboard controls are wired', async (t) =
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* windows may hold sqlite briefly */ }
   });
   const post = (path: string, body: unknown) => fetch(`${srv.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const waitJob = async (id: number) => {
+    const deadline = Date.now() + 30000;
+    for (;;) {
+      const job = await (await fetch(`${srv.url}/api/job?tenant=acme&id=${id}`)).json() as any;
+      if (job.status !== 'queued' && job.status !== 'running') return job;
+      if (Date.now() > deadline) throw new Error(`job ${id} timed out`);
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  };
   const imp = await post('/api/import', { kind: 'prefixes', path: csv, tenant: 'acme', label: 'api-lab' });
-  assert.equal(imp.status, 200);
-  assert.equal((await imp.json() as { rows: number }).rows, 18);
+  assert.equal(imp.status, 202);
+  const impJob = await waitJob(((await imp.json()) as any).job.id);
+  assert.equal(impJob.status, 'ok', impJob.error);
+  assert.equal(impJob.result.rows, 18);
   const tr = await post('/api/ml-proto-train', { tenant: 'acme', label: 'api-lab', epochs: 3 });
-  assert.equal(tr.status, 200);
-  const trained = await tr.json() as { classes: string[]; samples: number };
+  assert.equal(tr.status, 202);
+  const trJob = await waitJob(((await tr.json()) as any).job.id);
+  assert.equal(trJob.status, 'ok', trJob.error);
+  const trained = trJob.result as { classes: string[]; samples: number };
   assert.deepEqual(trained.classes, ['http', 'ssh', 'tls']);
   assert.equal(trained.samples, 18);
   const scan = await fetch(`${srv.url}/api/proto-scan?tenant=acme&label=api-lab&threshold=1&limit=5`);

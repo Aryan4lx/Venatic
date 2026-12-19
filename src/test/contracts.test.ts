@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
 import { startServe } from '../web/server.js';
+import { assembleAppHtml } from '../web/app-assembler.js';
 import {
   API_ERROR_CODES, API_ROUTES, QUEUE_CSV_COLUMNS, apiContracts, diffCsvColumns,
   errorCodeForStatus, toFinding, type ApiErrorCode, type ApiRoute,
@@ -159,6 +160,13 @@ const probes: Record<string, Probe> = {
     run: (ctx) => jsonPost('/api/schedules/delete', { tenant: 'acme', id: ctx.scheduleId }),
   },
   'POST /api/schedules/run': { status: 400, code: 'bad_request', run: () => jsonPost('/api/schedules/run', { tenant: 'acme', id: 999999 }) },
+  'POST /api/run-all': { status: 400, code: 'bad_request', run: () => jsonPost('/api/run-all', {}) },
+  'GET /api/diagnostics': { status: 200, run: () => get('/api/diagnostics') },
+  'GET /api/activity': { status: 200, run: () => get('/api/activity?tenant=acme&limit=5') },
+  'GET /api/jobs': { status: 400, code: 'bad_request', run: () => get('/api/jobs') },
+  'GET /api/job': { status: 400, code: 'bad_request', run: () => get('/api/job') },
+  'POST /api/jobs/cancel': { status: 400, code: 'bad_request', run: () => jsonPost('/api/jobs/cancel', {}) },
+  'POST /api/jobs/retry': { status: 400, code: 'bad_request', run: () => jsonPost('/api/jobs/retry', {}) },
   'GET /api/hunts': { status: 200, run: () => get('/api/hunts?tenant=acme') },
   'GET /api/hunt-catalog': { status: 200, run: () => get('/api/hunt-catalog') },
   'GET /api/contracts': { status: 200, run: () => get('/api/contracts') },
@@ -178,13 +186,14 @@ test('API_ROUTES registry matches every route in server.ts', () => {
   const src = readFileSync(join(root, 'src', 'web', 'server.ts'), 'utf8');
   const found: { method: string; path: string }[] = [];
   const re = /url\.pathname === '([^']+)'/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src))) {
+  let m = re.exec(src);
+  while (m) {
     const lineStart = src.lastIndexOf('\n', m.index) + 1;
     const next = src.indexOf('\n', m.index);
     const line = src.slice(lineStart, next < 0 ? undefined : next);
     const method = /req\.method === '(GET|POST)' &&/.exec(line);
     found.push({ method: method ? method[1] : 'ANY', path: m[1] });
+    m = re.exec(src);
   }
   assert.deepEqual(API_ROUTES.map((r) => ({ method: r.method, path: r.path })), found);
 });
@@ -268,7 +277,7 @@ test('CSV columns are shared by contracts, server, CLI and UI', async () => {
   assert.equal(served.status, 200);
   assert.deepEqual(await served.json(), JSON.parse(JSON.stringify(contracts)));
 
-  const app = readFileSync(join(root, 'src', 'web', 'app.html'), 'utf8');
+  const app = assembleAppHtml();
   assert.equal(app.includes('score,detector,subject,why'), false, 'queue CSV header is not hardcoded in the UI');
   assert.ok(app.includes('state.contracts.csv.queue'), 'UI reads queue columns from /api/contracts');
   const serverSrc = readFileSync(join(root, 'src', 'web', 'server.ts'), 'utf8');

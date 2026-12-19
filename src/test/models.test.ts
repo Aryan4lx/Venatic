@@ -82,7 +82,17 @@ test('GET /api/models reports model status and marks deleted training data stale
   const srv = await startServe({ db: join(dir, 'api.db'), port: 0, open: false });
   t.after(() => { srv.close(); cleanupDir(dir); });
   const post = (path: string, body: unknown) => fetch(`${srv.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  assert.equal((await post('/api/import', { kind: 'prefixes', path: csv, tenant: 'acme', label: 'api-lab' })).status, 200);
+  const imp = await post('/api/import', { kind: 'prefixes', path: csv, tenant: 'acme', label: 'api-lab' });
+  assert.equal(imp.status, 202);
+  const jobId = ((await imp.json()) as any).job.id as number;
+  for (let tries = 0; tries < 500; tries++) {
+    const job = await (await fetch(`${srv.url}/api/job?tenant=acme&id=${jobId}`)).json() as any;
+    if (job.status !== 'queued' && job.status !== 'running') {
+      assert.equal(job.status, 'ok', job.error);
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
   writeModel(dir, 'acme-proto.json', { meta: { kind: 'proto-v1', classes: ['http', 'ssh'], samples: 18, epochs: 3, trainedOn: 'api-lab', savedAt: farFuture() } });
   const res = await fetch(`${srv.url}/api/models?tenant=acme`);
   assert.equal(res.status, 200);

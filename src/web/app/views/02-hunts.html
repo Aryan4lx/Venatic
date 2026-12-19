@@ -1,0 +1,12 @@
+  <section id="tab-hunts" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-hunts" hidden>
+    <p class="purpose">Every detector, one ranked queue: triage here with filters and export, then read the specialist sections below for each detector's full table.</p>
+    <div class="toolbar">
+      <button class="primary" id="runAll">Run all hunts</button>
+      <span class="help" tabindex="0" title="Runs every ready detector in the hunt catalog and ranks everything into one triage queue. Detectors whose model is untrained or stale are skipped with a reason.">?</span>
+      <button id="brief">Briefing</button>
+      <span class="help" tabindex="0" title="Sends the current triage queue (the ranked findings from Run all hunts) to the LLM configured on the server for a written first-read: summary, likely real threats, likely noise, and what to open first. Requires THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL. By default the endpoint must be loopback (localhost, 127.0.0.1, ::1) so findings stay on this machine; only set THREATHUNT_LLM_ALLOW_REMOTE=1 if you intend to send findings JSON to a remote endpoint.">?</span>
+    </div>
+    <div id="huntOut" aria-live="polite"><div class="empty">nothing here yet - run all hunts to triage the selected dataset, or open <button type="button" class="link-btn" data-goto="overview">Overview</button> for a guided start</div></div>
+    <div id="briefOut" aria-live="polite"></div>
+  </section>
+

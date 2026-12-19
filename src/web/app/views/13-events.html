@@ -1,0 +1,29 @@
+  <section id="tab-events" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-events" hidden>
+    <p class="purpose">Search raw event rows from a Zeek or SIEM import by exact fields, time window or free text, then inspect matched rows or export the full match set as CSV.</p>
+    <h2>Search raw events</h2>
+    <form id="evForm" class="form">
+      <label for="evDs">events dataset</label>
+      <div><select id="evDs"></select>
+        <span class="help" tabindex="0" title="Raw event rows come from events datasets imported from Zeek or SIEM logs.">?</span></div>
+      <label for="evSrc">source IP</label>
+      <div><input id="evSrc" type="text" placeholder="exact match, e.g. 10.0.0.5"></div>
+      <label for="evDst">destination IP</label>
+      <div><input id="evDst" type="text" placeholder="exact match, e.g. 203.0.113.66"></div>
+      <label for="evPort">destination port</label>
+      <div><input id="evPort" type="number" min="1" max="65535" placeholder="e.g. 445"></div>
+      <label for="evProto">protocol</label>
+      <div><input id="evProto" type="text" placeholder="tcp, udp, ..."></div>
+      <label for="evFrom">from (local)</label>
+      <div><input id="evFrom" type="datetime-local" step="1"></div>
+      <label for="evTo">to (local)</label>
+      <div><input id="evTo" type="datetime-local" step="1">
+        <span class="help" tabindex="0" title="Optional inclusive time window entered in your local timezone. Result times are displayed in UTC.">?</span></div>
+      <label for="evQ">text search</label>
+      <div><input id="evQ" type="text" maxlength="200" placeholder="IP, host, URI, user agent, DNS answer or raw log text">
+        <span class="help" tabindex="0" title="Case-insensitive substring across source/destination IP, destination host, URI, user agent, DNS answers and the original SIEM log line when retained. Port numbers are not searched by text - use destination port above; the newest 200 matches are shown.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Search</button></div>
+    </form>
+    <div id="evOut" aria-live="polite"></div>
+  </section>
+

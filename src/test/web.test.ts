@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync, mkdirSync, utimesSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync, mkdirSync, utimesSync, openSync, ftruncateSync, closeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, deleteDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
@@ -77,6 +77,109 @@ test('server serves the dashboard html and chart.js asset', async () => {
   assert.match(js.headers.get('content-type') ?? '', /javascript/);
 });
 
+test('security headers and hashed CSP protect HTML and API responses', async () => {
+  const page = await fetch(`${base}/`);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+  const html = await page.text();
+  const csp = page.headers.get('content-security-policy') ?? '';
+  const inline = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi)]
+    .filter((m) => !/\bsrc\s*=/i.test(m[1]))
+    .map((m) => m[2]);
+  assert.equal(inline.length, 1, 'one inline script to hash');
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256').update(inline[0].replace(/\r\n?/g, '\n'), 'utf8').digest('base64');
+  assert.ok(csp.includes(`'sha256-${hash}'`), 'CSP carries the inline script hash');
+  assert.match(csp, /script-src 'self' 'sha256-/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /object-src 'none'/);
+  const api = await fetch(`${base}/api/tenants`);
+  assert.equal(api.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(api.headers.get('x-frame-options'), 'DENY');
+  assert.equal(api.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(api.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+});
+
+test('writes reject foreign origins, other localhost ports and same-site metadata', async () => {
+  const statusFor = async (headers: Record<string, string>): Promise<number> => {
+    const res = await fetch(`${base}/api/import-sample`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: '{}',
+    });
+    return res.status;
+  };
+  assert.equal(await statusFor({ origin: 'http://evil.example' }), 403);
+  assert.equal(await statusFor({ origin: 'http://127.0.0.1:9' }), 403);
+  assert.equal(await statusFor({ origin: 'null' }), 403);
+  assert.equal(await statusFor({ 'sec-fetch-site': 'same-site', origin: `http://localhost:${server.port}` }), 403);
+  // same-origin passes the guard and reaches the handler (which rejects the missing tenant)
+  assert.equal(await statusFor({ origin: `http://127.0.0.1:${server.port}`, 'sec-fetch-site': 'same-origin' }), 400);
+});
+
+test('JSON request bodies over the cap are rejected with 413', async () => {
+  const body = JSON.stringify({ tenant: 'acme', pad: 'x'.repeat(2 * 1024 * 1024) });
+  const res = await fetch(`${base}/api/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+  });
+  assert.equal(res.status, 413);
+  assert.equal((await res.json() as { code?: string }).code, 'payload_too_large');
+  const invalid = await fetch(`${base}/api/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{bad',
+  });
+  assert.equal(invalid.status, 400);
+});
+
+test('streamed JSON bodies over the cap are rejected without a Content-Length', async () => {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(enc.encode('{"tenant":"acme","pad":"'));
+      c.enqueue(enc.encode('x'.repeat(2 * 1024 * 1024)));
+      c.enqueue(enc.encode('"}'));
+      c.close();
+    },
+  });
+  const res = await fetch(`${base}/api/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: stream,
+    duplex: 'half',
+  } as RequestInit);
+  assert.equal(res.status, 413);
+  assert.equal((await res.json() as { code?: string }).code, 'payload_too_large');
+});
+
+test('inventory import rejects directories and oversized files', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'th-inv-cap-'));
+  const big = join(tmp, 'big.xlsx');
+  const fd = openSync(big, 'w');
+  ftruncateSync(fd, 50 * 1024 * 1024 + 1);
+  closeSync(fd);
+  try {
+    const over = await postJson('/api/import-inventory', { tenant: 'acme', path: big });
+    assert.equal(over.status, 413);
+    assert.match(over.body.error, /50 MB/);
+    const dirRes = await postJson('/api/import-inventory', { tenant: 'acme', path: tmp });
+    assert.equal(dirRes.status, 400);
+    assert.match(dirRes.body.error, /regular file/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('stage rejects control characters in names', async () => {
+  const s = await postRaw('/api/stage?name=bad%00.log', 'x');
+  assert.equal(s.status, 400);
+  assert.match(s.body.error, /control characters/);
+});
+
 test('GET /api/tenants lists tenants with distinct host counts from events', async () => {
   const { body } = await getJson('/api/tenants');
   assert.deepEqual(body, [
@@ -125,6 +228,18 @@ test('GET /api/diff returns counts and sorted sections', async () => {
   assert.deepEqual([body.changed[0].oldCount, body.changed[0].newCount, body.changed[0].delta], [10, 30, 20]);
   assert.equal(body.baseline.label, 'week1');
   assert.equal(body.incoming.label, 'week2');
+  assert.equal(body.limit, 100);
+  assert.equal(body.offset, 0);
+  const next = await getJson('/api/diff?tenant=acme&from=week1&to=week2&limit=1&offset=1');
+  assert.equal(next.status, 200);
+  assert.deepEqual(next.body.counts, body.counts);
+  assert.equal(next.body.limit, 1);
+  assert.equal(next.body.offset, 1);
+  assert.deepEqual([next.body.added.length, next.body.removed.length, next.body.changed.length], [0, 0, 0]);
+  for (const bad of ['limit=0', 'limit=501', 'limit=abc', 'offset=-1', 'offset=abc']) {
+    const res = await getJson(`/api/diff?tenant=acme&from=week1&to=week2&${bad}`);
+    assert.equal(res.status, 400, bad);
+  }
 });
 
 test('GET /api/diff errors are clean 400s', async () => {
@@ -343,6 +458,13 @@ test('severity thresholds hide low-scoring findings and are managed over the API
     assert.ok(ens.body.belowThreshold >= 1);
     assert.ok(ens.body.ruleImpact.thresholds.beaconing >= 1);
     assert.ok(!ens.body.findings.rows.some((r: any) => r.hunt === 'beaconing'));
+    assert.ok(ens.body.findings.total >= ens.body.findings.rows.length);
+    const ensPage = await getJson('/api/hunt?tenant=acme&hunt=ensemble&limit=1&offset=1');
+    assert.equal(ensPage.status, 200);
+    assert.equal(ensPage.body.findings.total, ens.body.findings.total);
+    assert.equal(ensPage.body.findings.limit, 1);
+    assert.equal(ensPage.body.findings.offset, 1);
+    assert.ok(ensPage.body.findings.rows.length <= 1);
 
     const otherHunt = await getJson('/api/hunt?tenant=acme&hunt=long-conns');
     assert.equal(otherHunt.body.findings.length, 1);
@@ -437,11 +559,25 @@ async function postJson(path: string, body: unknown, host?: string): Promise<{ s
   return { status: res.status, body: await res.json() };
 }
 
+async function waitJob(id: number, tenant: string, timeoutMs = 30000): Promise<any> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const { status, body } = await getJson(`/api/job?tenant=${encodeURIComponent(tenant)}&id=${id}`);
+    if (status !== 200) throw new Error(`job ${id}: HTTP ${status} ${JSON.stringify(body)}`);
+    if (body.status !== 'queued' && body.status !== 'running') return body;
+    if (Date.now() > until) throw new Error(`job ${id} did not finish (last ${body.status} ${body.progress}%)`);
+    await new Promise((r) => setTimeout(r, 40));
+  }
+}
+
 const zeekFixture = join(import.meta.dirname, '..', '..', 'fixtures', 'zeek');
 
 test('POST /api/import ingests a zeek directory', async () => {
-  const { status, body } = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek' });
-  assert.equal(status, 200);
+  const r = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek' });
+  assert.equal(r.status, 202);
+  const job = await waitJob(r.body.job.id, 'gui-test');
+  assert.equal(job.status, 'ok', job.error);
+  const body = job.result;
   assert.equal(body.ok, true);
   assert.equal(body.label, 'gui-zeek');
   assert.ok(body.rows > 0);
@@ -453,33 +589,45 @@ test('POST /api/import ingests a zeek directory', async () => {
 });
 
 test('POST /api/import rejects duplicate label without replace', async () => {
-  const { status, body } = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek' });
-  assert.equal(status, 400);
-  assert.match(body.error, /already exists/);
+  const r = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek' });
+  assert.equal(r.status, 202);
+  const dup = await waitJob(r.body.job.id, 'gui-test');
+  assert.equal(dup.status, 'error');
+  assert.match(dup.error, /already exists/);
   const ok = await postJson('/api/import', { kind: 'zeek', path: zeekFixture, tenant: 'gui-test', label: 'gui-zeek', replace: true });
-  assert.equal(ok.status, 200);
+  assert.equal(ok.status, 202);
+  assert.equal((await waitJob(ok.body.job.id, 'gui-test')).status, 'ok');
 });
 
 test('POST /api/import errors are clean 400s', async () => {
   const badKind = await postJson('/api/import', { kind: 'tar', path: zeekFixture, tenant: 'gui-test' });
-  assert.equal(badKind.status, 400);
-  assert.match(badKind.body.error, /unknown ingest kind/);
+  assert.equal(badKind.status, 202);
+  const badJob = await waitJob(badKind.body.job.id, 'gui-test');
+  assert.equal(badJob.status, 'error');
+  assert.match(badJob.error, /unknown ingest kind/);
   const noPath = await postJson('/api/import', { kind: 'zeek', tenant: 'gui-test' });
   assert.equal(noPath.status, 400);
   const missing = await postJson('/api/import', { kind: 'zeek', path: join(zeekFixture, 'nope'), tenant: 'gui-test' });
-  assert.equal(missing.status, 400);
-  assert.ok(String(missing.body.error).length > 0);
+  assert.equal(missing.status, 202);
+  const missJob = await waitJob(missing.body.job.id, 'gui-test');
+  assert.equal(missJob.status, 'error');
+  assert.ok(String(missJob.error).length > 0);
 });
 
 test('POST /api/ml-train trains on the tenant events dataset', async () => {
-  const { status, body } = await postJson('/api/ml-train', { tenant: 'ml-gui', epochs: 2 });
-  assert.equal(status, 200);
+  const r = await postJson('/api/ml-train', { tenant: 'ml-gui', epochs: 2 });
+  assert.equal(r.status, 202);
+  const job = await waitJob(r.body.job.id, 'ml-gui');
+  assert.equal(job.status, 'ok', job.error);
+  const body = job.result;
   assert.equal(body.hosts, 30);
   assert.equal(body.epochs, 2);
   assert.equal(typeof body.finalLoss, 'number');
   const bad = await postJson('/api/ml-train', { tenant: 'gui-test', label: 'missing' });
-  assert.equal(bad.status, 400);
-  assert.match(bad.body.error, /no dataset 'missing'/);
+  assert.equal(bad.status, 202);
+  const badJob = await waitJob(bad.body.job.id, 'gui-test');
+  assert.equal(badJob.status, 'error');
+  assert.match(badJob.error, /no dataset 'missing'/);
   const coerced = await postJson('/api/ml-train', { tenant: 'ml-gui', epochs: '40' });
   assert.equal(coerced.status, 400);
   assert.match(coerced.body.error, /epochs must be an integer/);
@@ -577,6 +725,20 @@ test('GET /api/events drills down into raw rows', async () => {
   assert.equal(all.status, 200);
   assert.equal(all.body.dataset.label, 'prof-w2');
   assert.equal(all.body.events.length, 3);
+  assert.equal(all.body.total, 3);
+  assert.equal(all.body.limit, 50);
+  assert.equal(all.body.offset, 0);
+  const page = await getJson('/api/events?tenant=prof-test&label=prof-w2&limit=2&offset=1');
+  assert.equal(page.status, 200);
+  assert.equal(page.body.total, 3);
+  assert.equal(page.body.limit, 2);
+  assert.equal(page.body.offset, 1);
+  assert.deepEqual(page.body.events.map((e: any) => e.ts), [2500, 2000]);
+  for (const bad of ['offset=abc', 'offset=-1', 'offset=1.5']) {
+    const res = await getJson(`/api/events?tenant=prof-test&label=prof-w2&${bad}`);
+    assert.equal(res.status, 400, bad);
+    assert.match(res.body.error, /offset must be a non-negative integer/);
+  }
   assert.equal(all.body.events[0].ts, 2600); // newest first
   assert.equal(all.body.events[0].src_ip, '10.5.0.7');
   assert.equal(all.body.events[2].dst_port, 445);
@@ -1072,7 +1234,8 @@ test('POST /api/stage stages a file, then import with cleanup removes the staged
   assert.match(s.body.dir, /venatic-stage[\\/]upload-/);
   assert.ok(existsSync(join(s.body.dir, 'conn.log')));
   const imp = await postJson('/api/import', { kind: 'zeek', path: s.body.dir, tenant: 'stage-test', label: 'staged-1', cleanup: true });
-  assert.equal(imp.status, 200);
+  assert.equal(imp.status, 202);
+  assert.equal((await waitJob(imp.body.job.id, 'stage-test')).status, 'ok');
   const ds = await getJson('/api/datasets?tenant=stage-test');
   assert.ok(ds.body.some((d: any) => d.label === 'staged-1'));
   assert.equal(existsSync(s.body.dir), false, 'cleanup removed the staged dir');
@@ -1102,7 +1265,8 @@ test('cleanup on a non-staged path leaves the file alone', async () => {
   const file = join(mkdtempSync(join(tmpdir(), 'th-noclean-')), 'conn.log');
   writeFileSync(file, readFileSync(join(zeekFixture, 'conn.log')));
   const imp = await postJson('/api/import', { kind: 'zeek', path: file, tenant: 'noclean', label: 'noclean-1', cleanup: true });
-  assert.equal(imp.status, 200);
+  assert.equal(imp.status, 202);
+  assert.equal((await waitJob(imp.body.job.id, 'noclean')).status, 'ok');
   assert.equal(existsSync(file), true, 'only staged targets are cleaned');
 });
 
@@ -1125,7 +1289,8 @@ test('cleanup removes the whole staged dir even when importing a single staged f
   assert.equal(s.status, 200);
   // per-file importers get dir/file - cleanup must still remove the dir
   const imp = await postJson('/api/import', { kind: 'zeek', path: `${s.body.dir}\\conn.log`, tenant: 'stage-test', label: 'staged-single', cleanup: true });
-  assert.equal(imp.status, 200);
+  assert.equal(imp.status, 202);
+  assert.equal((await waitJob(imp.body.job.id, 'stage-test')).status, 'ok');
   assert.equal(existsSync(s.body.dir), false, 'upload dir removed, not just the file');
 });
 
@@ -1156,8 +1321,10 @@ test('failed staged import (unknown kind) removes the staged dir', async () => {
   const s = await postRaw('/api/stage?name=conn.log', readFileSync(join(zeekFixture, 'conn.log')));
   assert.equal(s.status, 200);
   const imp = await postJson('/api/import', { kind: 'nope', path: s.body.dir, tenant: 'stage-test', cleanup: true });
-  assert.equal(imp.status, 400);
-  assert.match(imp.body.error, /unknown ingest kind/);
+  assert.equal(imp.status, 202);
+  const job = await waitJob(imp.body.job.id, 'stage-test');
+  assert.equal(job.status, 'error');
+  assert.match(job.error, /unknown ingest kind/);
   assert.equal(existsSync(s.body.dir), false, 'failure path cleaned the staged dir');
 });
 
@@ -1436,9 +1603,11 @@ test('ml-lines training and hunt routes work over HTTP', async () => {
   assert.equal(bad.status, 400);
   assert.match(bad.body.error, /tenant is required/);
   const trained = await postJson('/api/ml-lines-train', { tenant: 'lines-gui', label: 'lines-events', epochs: 2 });
-  assert.equal(trained.status, 200, trained.body.error);
-  assert.equal(trained.body.lines, 21);
-  assert.ok(trained.body.vocab > 2);
+  assert.equal(trained.status, 202);
+  const job = await waitJob(trained.body.job.id, 'lines-gui');
+  assert.equal(job.status, 'ok', job.error);
+  assert.equal(job.result.lines, 21);
+  assert.ok(job.result.vocab > 2);
   const hunt = await getJson('/api/hunt?tenant=lines-gui&hunt=ml-lines&limit=3');
   assert.equal(hunt.status, 200, hunt.body.error);
   assert.equal(hunt.body.findings.length, 3);
@@ -1485,42 +1654,57 @@ test('POST /api/evidence returns Markdown and JSON evidence packs', async () => 
 test('POST /api/import-preview detects sources, reports counts and existing labels', async () => {
   const csvPath = join(dir, 'dns-preview.csv');
   writeFileSync(csvPath, 'host,count\nalpha.example,3\nbeta.example,2\n');
-  const fresh = await postJson('/api/import-preview', { tenant: 'onboard-test', path: csvPath });
-  assert.equal(fresh.status, 200);
-  assert.equal(fresh.body.kind, 'dns-csv');
-  assert.equal(fresh.body.label, 'dns-preview');
-  assert.equal(fresh.body.rows, 2);
-  assert.equal(fresh.body.exists, false);
-  assert.equal(fresh.body.importedAt, null);
-  assert.ok(Array.isArray(fresh.body.summary) && fresh.body.summary.length > 0);
+  const freshRes = await postJson('/api/import-preview', { tenant: 'onboard-test', path: csvPath });
+  assert.equal(freshRes.status, 202);
+  const freshJob = await waitJob(freshRes.body.job.id, 'onboard-test');
+  assert.equal(freshJob.status, 'ok', freshJob.error);
+  const fresh = freshJob.result;
+  assert.equal(fresh.kind, 'dns-csv');
+  assert.equal(fresh.label, 'dns-preview');
+  assert.equal(fresh.rows, 2);
+  assert.equal(fresh.exists, false);
+  assert.equal(fresh.importedAt, null);
+  assert.ok(Array.isArray(fresh.summary) && fresh.summary.length > 0);
 
-  const zeekPreview = await postJson('/api/import-preview', { tenant: 'onboard-test', path: zeekFixture, label: 'preview-zeek' });
-  assert.equal(zeekPreview.status, 200);
-  assert.equal(zeekPreview.body.kind, 'zeek');
-  assert.equal(zeekPreview.body.label, 'preview-zeek');
-  assert.ok(zeekPreview.body.rows > 0);
-  assert.equal(zeekPreview.body.exists, false);
+  const zeekPreviewRes = await postJson('/api/import-preview', { tenant: 'onboard-test', path: zeekFixture, label: 'preview-zeek' });
+  assert.equal(zeekPreviewRes.status, 202);
+  const zeekPreviewJob = await waitJob(zeekPreviewRes.body.job.id, 'onboard-test');
+  assert.equal(zeekPreviewJob.status, 'ok', zeekPreviewJob.error);
+  const zeekPreview = zeekPreviewJob.result;
+  assert.equal(zeekPreview.kind, 'zeek');
+  assert.equal(zeekPreview.label, 'preview-zeek');
+  assert.ok(zeekPreview.rows > 0);
+  assert.equal(zeekPreview.exists, false);
 
-  const imported = await postJson('/api/import', { path: csvPath, tenant: 'onboard-test' });
-  assert.equal(imported.status, 200);
-  assert.equal(imported.body.label, 'dns-preview');
-  assert.equal(imported.body.rows, 2);
-  const existing = await postJson('/api/import-preview', { tenant: 'onboard-test', path: csvPath });
-  assert.equal(existing.status, 200);
-  assert.equal(existing.body.exists, true);
-  assert.equal(typeof existing.body.importedAt, 'string');
+  const importedRes = await postJson('/api/import', { path: csvPath, tenant: 'onboard-test' });
+  assert.equal(importedRes.status, 202);
+  const importedJob = await waitJob(importedRes.body.job.id, 'onboard-test');
+  assert.equal(importedJob.status, 'ok', importedJob.error);
+  assert.equal(importedJob.result.label, 'dns-preview');
+  assert.equal(importedJob.result.rows, 2);
+  const existingRes = await postJson('/api/import-preview', { tenant: 'onboard-test', path: csvPath });
+  assert.equal(existingRes.status, 202);
+  const existingJob = await waitJob(existingRes.body.job.id, 'onboard-test');
+  assert.equal(existingJob.status, 'ok', existingJob.error);
+  const existing = existingJob.result;
+  assert.equal(existing.exists, true);
+  assert.equal(typeof existing.importedAt, 'string');
 
   const unknownPath = join(dir, 'unknown.txt');
   writeFileSync(unknownPath, 'hello world\n');
   const unknown = await postJson('/api/import-preview', { tenant: 'onboard-test', path: unknownPath });
-  assert.equal(unknown.status, 400);
-  assert.match(unknown.body.error, /could not detect source kind/);
+  assert.equal(unknown.status, 202);
+  const unknownJob = await waitJob(unknown.body.job.id, 'onboard-test');
+  assert.equal(unknownJob.status, 'error');
+  assert.match(unknownJob.error, /could not detect source kind/);
   const missingPath = await postJson('/api/import-preview', { tenant: 'onboard-test' });
   assert.equal(missingPath.status, 400);
   assert.match(missingPath.body.error, /path is required/);
   const notFound = await postJson('/api/import-preview', { tenant: 'onboard-test', path: join(dir, 'nope') });
-  assert.equal(notFound.status, 400);
-  assert.match(notFound.body.error, /path not found/);
+  assert.equal(notFound.status, 202);
+  const notFoundJob = await waitJob(notFound.body.job.id, 'onboard-test');
+  assert.equal(notFoundJob.status, 'error');
+  assert.match(notFoundJob.error, /path not found/);
 });
 
 test('POST /api/import-sample creates and replaces the synthetic sample dataset', async () => {

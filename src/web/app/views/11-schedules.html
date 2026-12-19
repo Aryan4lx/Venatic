@@ -1,0 +1,32 @@
+  <section id="tab-schedules" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-schedules" hidden>
+    <p class="purpose">Scheduled hunts run on a recurring cadence in the background. Schedules persist in the database; due runs are queued as worker jobs, missed schedules catch up once on startup, and recent run history is kept per schedule.</p>
+    <form id="schedForm" class="form">
+      <label for="schedHunt">hunt</label>
+      <div><select id="schedHunt" required></select>
+        <span class="help" tabindex="0" title="Which detection hunt to run on schedule.">?</span></div>
+      <label for="schedLabel">dataset</label>
+      <div><select id="schedLabel"><option value="">latest events dataset</option></select>
+        <span class="help" tabindex="0" title="Pin the schedule to a dataset label, or leave it on the latest events dataset.">?</span></div>
+      <label for="schedEvery">every (minutes)</label>
+      <div><input id="schedEvery" type="number" min="1" max="10080" value="60" required>
+        <span class="help" tabindex="0" title="How often the schedule is due (1 minute to 7 days). Saving an existing hunt and dataset updates its interval.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Save schedule</button></div>
+    </form>
+    <div id="schedMsg" aria-live="polite"></div>
+    <div class="toolbar">
+      <button id="refreshSchedules" type="button">Refresh schedules</button>
+      <span class="help" tabindex="0" title="Reload this tenant's scheduled hunts and their last results from the server.">?</span>
+    </div>
+    <div id="schedOut"></div>
+
+    <h2>Background jobs</h2>
+    <p class="hint">Imports, previews, model training, run-all hunts and scheduled runs execute in a background worker with progress, cancel, retry, timeouts and restart recovery. A job interrupted by a server restart is reported as failed honestly, while queued jobs resume and missed schedules are queued once (catch-up).</p>
+    <div class="toolbar">
+      <button id="refreshJobs" type="button">Refresh jobs</button>
+      <span class="help" tabindex="0" title="Reload this tenant's recent background jobs. Progress updates while the Schedules tab is open.">?</span>
+    </div>
+    <div id="jobsMsg" aria-live="polite"></div>
+    <div id="jobsOut" aria-live="polite"></div>
+  </section>
+

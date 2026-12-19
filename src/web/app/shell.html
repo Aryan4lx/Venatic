@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>venatic - threat hunting</title>
+<link rel="icon" href="data:,">
+<script src="/chart.umd.js"></script>
+<style>
+@@STYLES@@
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header>
+  <h1>venatic<span>.</span></h1>
+  <div class="sub">threat hunting for SOC teams</div>
+</header>
+<nav class="tabbar" aria-label="workspaces">
+  <button class="wstab active" data-ws="overview" id="wsbtn-overview" aria-current="page">Overview</button>
+  <button class="wstab" data-ws="triage">Triage</button>
+  <button class="wstab" data-ws="investigate">Investigate</button>
+  <button class="wstab" data-ws="environment">Environment</button>
+  <button class="wstab" data-ws="operations">Operations</button>
+</nav>
+<nav class="subnav" id="subnav" aria-label="views" hidden>
+<div class="subnav-list" role="tablist">
+  <button class="tab" data-tab="hunts" role="tab" aria-selected="false" aria-controls="tab-hunts" id="tabbtn-hunts" tabindex="-1">Hunts &amp; queue</button>
+  <button class="tab" data-tab="finding" role="tab" aria-selected="false" aria-controls="tab-finding" id="tabbtn-finding" tabindex="-1">Finding evidence</button>
+  <button class="tab" data-tab="events" role="tab" aria-selected="false" aria-controls="tab-events" id="tabbtn-events" tabindex="-1">Events</button>
+  <button class="tab" data-tab="net" role="tab" aria-selected="false" aria-controls="tab-net" id="tabbtn-net" tabindex="-1">Network &amp; hosts</button>
+  <button class="tab" data-tab="diff" role="tab" aria-selected="false" aria-controls="tab-diff" id="tabbtn-diff" tabindex="-1">Baseline diff</button>
+  <button class="tab" data-tab="book" role="tab" aria-selected="false" aria-controls="tab-book" id="tabbtn-book" tabindex="-1">Hunting book</button>
+  <button class="tab" data-tab="baseline" role="tab" aria-selected="false" aria-controls="tab-baseline" id="tabbtn-baseline" tabindex="-1">Learning</button>
+  <button class="tab" data-tab="coverage" role="tab" aria-selected="false" aria-controls="tab-coverage" id="tabbtn-coverage" tabindex="-1">Coverage &amp; inventory</button>
+  <button class="tab" data-tab="intel" role="tab" aria-selected="false" aria-controls="tab-intel" id="tabbtn-intel" tabindex="-1">Intel</button>
+  <button class="tab" data-tab="allow" role="tab" aria-selected="false" aria-controls="tab-allow" id="tabbtn-allow" tabindex="-1">Triage rules</button>
+  <button class="tab" data-tab="data" role="tab" aria-selected="false" aria-controls="tab-data" id="tabbtn-data" tabindex="-1">Data &amp; models</button>
+  <button class="tab" data-tab="schedules" role="tab" aria-selected="false" aria-controls="tab-schedules" id="tabbtn-schedules" tabindex="-1">Schedules</button>
+  <button class="tab" data-tab="diagnostics" role="tab" aria-selected="false" aria-controls="tab-diagnostics" id="tabbtn-diagnostics" tabindex="-1">Diagnostics</button>
+</div>
+</nav>
+<main id="main" tabindex="-1">
+  <div class="scopebar" id="scopebar" aria-label="active context">
+    <span class="ctx-field">
+      <label class="lbl" for="tenant">tenant</label>
+      <select id="tenant"></select>
+      <span class="help" tabindex="0" title="A customer or environment - all imports, hunts and ML models are scoped to one tenant.">?</span>
+    </span>
+    <span class="ctx-field">
+      <label class="lbl" for="huntDs">dataset</label>
+      <select id="huntDs"></select>
+      <span class="help" tabindex="0" title="The active events dataset for hunts, triage, network map, event search and exports. Changing it here updates the event dataset pickers in other tabs.">?</span>
+    </span>
+    <span class="ctx-chip" id="ctxModels">models: -</span>
+    <span class="ctx-chip" id="ctxLast">last run: -</span>
+    <span class="ctx-chip" id="ctxSched">schedules: -</span>
+  </div>
+
+@@VIEWS@@
+</main>
+<div id="evModal" hidden>
+<div id="evPanel" role="dialog" aria-modal="true" aria-labelledby="evTitle">
+<div id="evHead"><span id="evTitle"></span><button id="evClose">close</button></div>
+<div id="evBody"></div>
+</div>
+</div>
+<div id="lock" hidden>
+  <form id="lockForm">
+    <h2>Dashboard locked</h2>
+    <p class="hint">this dashboard is password protected</p>
+    <div id="lockErr" class="bad" aria-live="assertive" role="alert"></div>
+    <label for="lockPw">password</label>
+    <input id="lockPw" type="password" autocomplete="current-password" required>
+    <button class="primary" type="submit">unlock</button>
+  </form>
+</div>
+
+<script>
+@@SCRIPTS@@
+</script>
+</body>
+</html>

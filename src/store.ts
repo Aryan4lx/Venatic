@@ -59,122 +59,179 @@ export function diffKindOf(ds: Dataset): DiffKind {
   throw new Error(`dataset '${ds.label}' is kind=${ds.kind} - only dns baselines and events datasets can be diffed`);
 }
 
+export const SCHEMA_VERSION = 2;
+
+const BASE_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS datasets (
+    id INTEGER PRIMARY KEY,
+    tenant TEXT NOT NULL,
+    label TEXT NOT NULL,
+    imported_at TEXT NOT NULL,
+    row_count INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(tenant, label)
+  );
+  CREATE TABLE IF NOT EXISTS hosts (
+    dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    hostname TEXT NOT NULL,
+    count INTEGER,
+    PRIMARY KEY (dataset_id, hostname)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS assets (
+    id INTEGER PRIMARY KEY,
+    tenant TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT,
+    cidr TEXT,
+    ip TEXT,
+    ip_start INTEGER,
+    ip_end INTEGER,
+    site TEXT,
+    role TEXT,
+    owner TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_assets_tenant ON assets(tenant, kind);
+  CREATE TABLE IF NOT EXISTS netbase (
+    tenant TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+    stats TEXT NOT NULL, first_ts INTEGER, last_ts INTEGER, updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant, kind, key)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS netbase_datasets (
+    tenant TEXT NOT NULL, dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    folded_at TEXT NOT NULL, PRIMARY KEY (tenant, dataset_id)
+  );
+  CREATE TABLE IF NOT EXISTS netbase_epochs (
+    tenant TEXT NOT NULL, week TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+    stats TEXT NOT NULL, PRIMARY KEY (tenant, week, kind, key)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    ts INTEGER,
+    src_ip TEXT,
+    src_port INTEGER,
+    dst_ip TEXT,
+    dst_port INTEGER,
+    dst_host TEXT,
+    proto TEXT,
+    duration_ms INTEGER,
+    bytes_sent INTEGER,
+    bytes_recv INTEGER,
+    rcode TEXT,
+    qtype TEXT,
+    dns_answers TEXT,
+    method TEXT,
+    uri TEXT,
+    status INTEGER,
+    user_agent TEXT,
+    src_zone TEXT,
+    dst_zone TEXT,
+    raw_line TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_events_pair ON events(dataset_id, src_ip, dst_ip);
+  CREATE INDEX IF NOT EXISTS idx_events_host ON events(dataset_id, dst_host);
+  CREATE INDEX IF NOT EXISTS idx_events_ts ON events(dataset_id, ts);
+  CREATE TABLE IF NOT EXISTS prefix_samples (
+    id INTEGER PRIMARY KEY,
+    dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    ts INTEGER,
+    src_ip TEXT,
+    src_port INTEGER,
+    dst_ip TEXT,
+    dst_port INTEGER,
+    proto TEXT,
+    prefix TEXT NOT NULL,
+    label TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_prefix_samples_dataset ON prefix_samples(dataset_id);
+  CREATE TABLE IF NOT EXISTS zeek_hosts (
+    dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL, hostnames TEXT NOT NULL, macs TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, ip)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS zeek_services (
+    dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL, port INTEGER NOT NULL, proto TEXT NOT NULL, service TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, ip, port, proto, service)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS zeek_software (
+    dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, software_type TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, ip, name, version, software_type)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_zeek_hosts_ip ON zeek_hosts(ip);
+  CREATE INDEX IF NOT EXISTS idx_zeek_services_ip ON zeek_services(ip);
+  CREATE INDEX IF NOT EXISTS idx_zeek_software_ip ON zeek_software(ip);
+`;
+
+const EVENT_SEARCH_SCHEMA = `
+  CREATE INDEX IF NOT EXISTS idx_events_src_ts ON events(dataset_id, src_ip, ts);
+  CREATE INDEX IF NOT EXISTS idx_events_dst_ts ON events(dataset_id, dst_ip, ts);
+  CREATE INDEX IF NOT EXISTS idx_events_port_ts ON events(dataset_id, dst_port, ts);
+  CREATE INDEX IF NOT EXISTS idx_events_proto_lower_ts ON events(dataset_id, lower(proto), ts);
+  CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, raw_line,
+    content='events', content_rowid='id', tokenize='trigram'
+  );
+  CREATE TRIGGER IF NOT EXISTS events_fts_ai AFTER INSERT ON events BEGIN
+    INSERT INTO events_fts(rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, raw_line)
+    VALUES (new.id, new.src_ip, new.dst_ip, new.dst_host, new.uri, new.user_agent, new.dns_answers, new.raw_line);
+  END;
+  CREATE TRIGGER IF NOT EXISTS events_fts_ad AFTER DELETE ON events BEGIN
+    INSERT INTO events_fts(events_fts, rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, raw_line)
+    VALUES ('delete', old.id, old.src_ip, old.dst_ip, old.dst_host, old.uri, old.user_agent, old.dns_answers, old.raw_line);
+  END;
+  CREATE TRIGGER IF NOT EXISTS events_fts_au AFTER UPDATE OF src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, raw_line ON events BEGIN
+    INSERT INTO events_fts(events_fts, rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, raw_line)
+    VALUES ('delete', old.id, old.src_ip, old.dst_ip, old.dst_host, old.uri, old.user_agent, old.dns_answers, old.raw_line);
+    INSERT INTO events_fts(rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, raw_line)
+    VALUES (new.id, new.src_ip, new.dst_ip, new.dst_host, new.uri, new.user_agent, new.dns_answers, new.raw_line);
+  END;
+`;
+
+function migrateDb(db: DatabaseSync): void {
+  const versionRow = db.prepare('PRAGMA user_version').get() as Row | undefined;
+  let version = num(versionRow, 'user_version');
+  if (version < 1) {
+    db.exec('BEGIN');
+    try {
+      db.exec(BASE_SCHEMA);
+      const cols = db.prepare('PRAGMA table_info(datasets)').all() as Row[];
+      if (!cols.some((col) => col.name === 'kind')) {
+        db.exec("ALTER TABLE datasets ADD COLUMN kind TEXT NOT NULL DEFAULT 'dns'");
+      }
+      const ecols = db.prepare('PRAGMA table_info(events)').all() as Row[];
+      if (!ecols.some((col) => col.name === 'src_zone')) db.exec('ALTER TABLE events ADD COLUMN src_zone TEXT');
+      if (!ecols.some((col) => col.name === 'dst_zone')) db.exec('ALTER TABLE events ADD COLUMN dst_zone TEXT');
+      if (!ecols.some((col) => col.name === 'dns_answers')) db.exec('ALTER TABLE events ADD COLUMN dns_answers TEXT');
+      if (!ecols.some((col) => col.name === 'raw_line')) db.exec('ALTER TABLE events ADD COLUMN raw_line TEXT');
+      db.exec('PRAGMA user_version = 1');
+      db.exec('COMMIT');
+      version = 1;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  if (version < SCHEMA_VERSION) {
+    db.exec('BEGIN');
+    try {
+      db.exec(EVENT_SEARCH_SCHEMA);
+      db.exec("INSERT INTO events_fts(events_fts) VALUES('rebuild')");
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}
+
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS datasets (
-      id INTEGER PRIMARY KEY,
-      tenant TEXT NOT NULL,
-      label TEXT NOT NULL,
-      imported_at TEXT NOT NULL,
-      row_count INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(tenant, label)
-    );
-    CREATE TABLE IF NOT EXISTS hosts (
-      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
-      hostname TEXT NOT NULL,
-      count INTEGER,
-      PRIMARY KEY (dataset_id, hostname)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS assets (
-      id INTEGER PRIMARY KEY,
-      tenant TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      name TEXT,
-      cidr TEXT,
-      ip TEXT,
-      ip_start INTEGER,
-      ip_end INTEGER,
-      site TEXT,
-      role TEXT,
-      owner TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_assets_tenant ON assets(tenant, kind);
-    CREATE TABLE IF NOT EXISTS netbase (
-      tenant TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
-      stats TEXT NOT NULL, first_ts INTEGER, last_ts INTEGER, updated_at TEXT NOT NULL,
-      PRIMARY KEY (tenant, kind, key)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS netbase_datasets (
-      tenant TEXT NOT NULL, dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
-      folded_at TEXT NOT NULL, PRIMARY KEY (tenant, dataset_id)
-    );
-    CREATE TABLE IF NOT EXISTS netbase_epochs (
-      tenant TEXT NOT NULL, week TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
-      stats TEXT NOT NULL, PRIMARY KEY (tenant, week, kind, key)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS events (
-      id INTEGER PRIMARY KEY,
-      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
-      ts INTEGER,
-      src_ip TEXT,
-      src_port INTEGER,
-      dst_ip TEXT,
-      dst_port INTEGER,
-      dst_host TEXT,
-      proto TEXT,
-      duration_ms INTEGER,
-      bytes_sent INTEGER,
-      bytes_recv INTEGER,
-      rcode TEXT,
-      qtype TEXT,
-      dns_answers TEXT,
-      method TEXT,
-      uri TEXT,
-      status INTEGER,
-      user_agent TEXT,
-      src_zone TEXT,
-      dst_zone TEXT,
-      raw_line TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_events_pair ON events(dataset_id, src_ip, dst_ip);
-    CREATE INDEX IF NOT EXISTS idx_events_host ON events(dataset_id, dst_host);
-    CREATE INDEX IF NOT EXISTS idx_events_ts ON events(dataset_id, ts);
-    CREATE TABLE IF NOT EXISTS prefix_samples (
-      id INTEGER PRIMARY KEY,
-      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
-      ts INTEGER,
-      src_ip TEXT,
-      src_port INTEGER,
-      dst_ip TEXT,
-      dst_port INTEGER,
-      proto TEXT,
-      prefix TEXT NOT NULL,
-      label TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_prefix_samples_dataset ON prefix_samples(dataset_id);
-    CREATE TABLE IF NOT EXISTS zeek_hosts (
-      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
-      ip TEXT NOT NULL, hostnames TEXT NOT NULL, macs TEXT NOT NULL,
-      PRIMARY KEY (dataset_id, ip)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS zeek_services (
-      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
-      ip TEXT NOT NULL, port INTEGER NOT NULL, proto TEXT NOT NULL, service TEXT NOT NULL,
-      PRIMARY KEY (dataset_id, ip, port, proto, service)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS zeek_software (
-      dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
-      ip TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, software_type TEXT NOT NULL,
-      PRIMARY KEY (dataset_id, ip, name, version, software_type)
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS idx_zeek_hosts_ip ON zeek_hosts(ip);
-    CREATE INDEX IF NOT EXISTS idx_zeek_services_ip ON zeek_services(ip);
-    CREATE INDEX IF NOT EXISTS idx_zeek_software_ip ON zeek_software(ip);
-  `);
-  // migration for pre-Phase2 databases: datasets.kind
-  const cols = db.prepare('PRAGMA table_info(datasets)').all() as Row[];
-  if (!cols.some((col) => col.name === 'kind')) {
-    db.exec("ALTER TABLE datasets ADD COLUMN kind TEXT NOT NULL DEFAULT 'dns'");
-  }
-  // migration for pre-netmap databases: events.src_zone/dst_zone
-  const ecols = db.prepare('PRAGMA table_info(events)').all() as Row[];
-  if (!ecols.some((col) => col.name === 'src_zone')) db.exec('ALTER TABLE events ADD COLUMN src_zone TEXT');
-  if (!ecols.some((col) => col.name === 'dst_zone')) db.exec('ALTER TABLE events ADD COLUMN dst_zone TEXT');
-  if (!ecols.some((col) => col.name === 'dns_answers')) db.exec('ALTER TABLE events ADD COLUMN dns_answers TEXT');
-  if (!ecols.some((col) => col.name === 'raw_line')) db.exec('ALTER TABLE events ADD COLUMN raw_line TEXT');
+  db.exec('PRAGMA busy_timeout = 5000;');
+  migrateDb(db);
   return db;
 }
 
@@ -242,6 +299,46 @@ export function listDatasets(db: DatabaseSync, tenant?: string): Dataset[] {
   const sql = `SELECT ${datasetCols()} FROM datasets${tenant ? ' WHERE tenant = ?' : ''} ORDER BY tenant, imported_at DESC, id DESC`;
   const rows = (tenant ? db.prepare(sql).all(tenant) : db.prepare(sql).all()) as Row[];
   return rows.map((r) => toDataset(r)!);
+}
+
+export interface CleanupDatasetsOptions {
+  tenant?: string;
+  olderThanDays: number;
+  keepLatest?: number;
+  now?: number;
+  dryRun?: boolean;
+}
+
+export interface CleanupDatasetsResult {
+  cutoff: string;
+  deleted: Dataset[];
+}
+
+/** Deletes expired datasets while keeping the newest N per tenant/kind; dryRun reports what would go. */
+export function cleanupDatasets(db: DatabaseSync, opts: CleanupDatasetsOptions): CleanupDatasetsResult {
+  if (!Number.isFinite(opts.olderThanDays) || opts.olderThanDays < 0) throw new Error('olderThanDays must be a non-negative number');
+  const keepLatest = opts.keepLatest ?? 1;
+  if (!Number.isInteger(keepLatest) || keepLatest < 0) throw new Error('keepLatest must be a non-negative integer');
+  const now = opts.now ?? Date.now();
+  const cutoff = now - opts.olderThanDays * 86400000;
+  const all = listDatasets(db, opts.tenant);
+  const groups = new Map<string, Dataset[]>();
+  for (const ds of all) {
+    const key = `${ds.tenant}\u0000${ds.kind}`;
+    const group = groups.get(key) ?? [];
+    group.push(ds);
+    groups.set(key, group);
+  }
+  const protectedIds = new Set<number>();
+  for (const group of groups.values()) {
+    group.sort((a, b) => Date.parse(b.imported_at) - Date.parse(a.imported_at) || b.id - a.id);
+    for (const ds of group.slice(0, keepLatest)) protectedIds.add(ds.id);
+  }
+  const expired = all
+    .filter((ds) => Date.parse(ds.imported_at) <= cutoff && !protectedIds.has(ds.id))
+    .sort((a, b) => a.tenant.localeCompare(b.tenant) || Date.parse(a.imported_at) - Date.parse(b.imported_at) || a.id - b.id);
+  if (!opts.dryRun) for (const ds of expired) deleteDataset(db, ds.id);
+  return { cutoff: new Date(cutoff).toISOString(), deleted: expired };
 }
 
 export function listTenants(db: DatabaseSync): { tenant: string; datasets: number; hosts: number }[] {
@@ -388,37 +485,44 @@ export function diffCounts(db: DatabaseSync, baselineId: number, incomingId: num
 }
 
 /** Hostnames in the incoming set but not in the baseline. */
-export function iterAdded(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns'): IterableIterator<HostCounts> {
+export function iterAdded(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns', page?: { limit: number; offset: number }): IterableIterator<HostCounts> {
+  const tail = page ? ' ORDER BY {count} DESC, {name} ASC LIMIT ? OFFSET ?' : '';
+  const args = page ? [page.limit, page.offset] : [];
   if (kind === 'events') {
     return db
-      .prepare(`${EVENT_DIFF_CTES}SELECT i.dest AS hostname, i.count AS count FROM inc i WHERE NOT EXISTS (SELECT 1 FROM base b WHERE b.dest = i.dest)`)
-      .iterate(baselineId, incomingId) as IterableIterator<HostCounts>;
+      .prepare(`${EVENT_DIFF_CTES}SELECT i.dest AS hostname, i.count AS count FROM inc i WHERE NOT EXISTS (SELECT 1 FROM base b WHERE b.dest = i.dest)${tail.replace('{count}', 'i.count').replace('{name}', 'i.dest')}`)
+      .iterate(baselineId, incomingId, ...args) as IterableIterator<HostCounts>;
   }
-  return db.prepare(NOT_IN_OTHER).iterate(incomingId, baselineId) as IterableIterator<HostCounts>;
+  return db.prepare(`${NOT_IN_OTHER}${tail.replace('{count}', 'a.count').replace('{name}', 'a.hostname')}`).iterate(incomingId, baselineId, ...args) as IterableIterator<HostCounts>;
 }
 
 /** Hostnames in the baseline but not in the incoming set. */
-export function iterRemoved(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns'): IterableIterator<HostCounts> {
+export function iterRemoved(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns', page?: { limit: number; offset: number }): IterableIterator<HostCounts> {
+  const tail = page ? ' ORDER BY {count} DESC, {name} ASC LIMIT ? OFFSET ?' : '';
+  const args = page ? [page.limit, page.offset] : [];
   if (kind === 'events') {
     return db
-      .prepare(`${EVENT_DIFF_CTES}SELECT b.dest AS hostname, b.count AS count FROM base b WHERE NOT EXISTS (SELECT 1 FROM inc i WHERE i.dest = b.dest)`)
-      .iterate(baselineId, incomingId) as IterableIterator<HostCounts>;
+      .prepare(`${EVENT_DIFF_CTES}SELECT b.dest AS hostname, b.count AS count FROM base b WHERE NOT EXISTS (SELECT 1 FROM inc i WHERE i.dest = b.dest)${tail.replace('{count}', 'b.count').replace('{name}', 'b.dest')}`)
+      .iterate(baselineId, incomingId, ...args) as IterableIterator<HostCounts>;
   }
-  return db.prepare(NOT_IN_OTHER).iterate(baselineId, incomingId) as IterableIterator<HostCounts>;
+  return db.prepare(`${NOT_IN_OTHER}${tail.replace('{count}', 'a.count').replace('{name}', 'a.hostname')}`).iterate(baselineId, incomingId, ...args) as IterableIterator<HostCounts>;
 }
 
 /** Hostnames present in both sets whose counts differ. */
-export function iterChanged(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns'): IterableIterator<CountChange> {
+export function iterChanged(db: DatabaseSync, baselineId: number, incomingId: number, kind: DiffKind = 'dns', page?: { limit: number; offset: number }): IterableIterator<CountChange> {
+  const args = page ? [page.limit, page.offset] : [];
   if (kind === 'events') {
+    const tail = page ? ' ORDER BY ABS(i.count - b.count) DESC, i.dest ASC LIMIT ? OFFSET ?' : '';
     return db
-      .prepare(`${EVENT_DIFF_CTES}SELECT i.dest AS hostname, b.count AS oldCount, i.count AS newCount FROM inc i JOIN base b ON b.dest = i.dest WHERE b.count <> i.count`)
-      .iterate(baselineId, incomingId) as IterableIterator<CountChange>;
+      .prepare(`${EVENT_DIFF_CTES}SELECT i.dest AS hostname, b.count AS oldCount, i.count AS newCount FROM inc i JOIN base b ON b.dest = i.dest WHERE b.count <> i.count${tail}`)
+      .iterate(baselineId, incomingId, ...args) as IterableIterator<CountChange>;
   }
+  const tail = page ? ' ORDER BY ABS(a.count - b.count) DESC, a.hostname ASC LIMIT ? OFFSET ?' : '';
   return db
     .prepare(
       'SELECT a.hostname AS hostname, b.count AS oldCount, a.count AS newCount ' +
         'FROM hosts a JOIN hosts b ON b.dataset_id = ? AND b.hostname = a.hostname ' +
-        'WHERE a.dataset_id = ? AND a.count IS NOT NULL AND b.count IS NOT NULL AND a.count <> b.count',
+        `WHERE a.dataset_id = ? AND a.count IS NOT NULL AND b.count IS NOT NULL AND a.count <> b.count${tail}`,
     )
-    .iterate(baselineId, incomingId) as IterableIterator<CountChange>;
+    .iterate(baselineId, incomingId, ...args) as IterableIterator<CountChange>;
 }

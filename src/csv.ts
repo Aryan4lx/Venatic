@@ -15,6 +15,7 @@ export interface HostRow {
 export interface CsvMeta {
   hostKey: string | number;
   countKey: string | number | null;
+  skipped: number;
 }
 
 export interface CsvParseOptions {
@@ -36,7 +37,7 @@ export function normalizeHost(raw: string): string {
  */
 export function resolveColumns(record: Record<string, unknown> | unknown[], opts: CsvParseOptions): CsvMeta {
   if (Array.isArray(record)) {
-    return { hostKey: 0, countKey: record.length > 1 ? 1 : null };
+    return { hostKey: 0, countKey: record.length > 1 ? 1 : null, skipped: 0 };
   }
   const keys = Object.keys(record);
   const canonKeys = keys.map(canonHeader);
@@ -74,7 +75,7 @@ export function resolveColumns(record: Record<string, unknown> | unknown[], opts
     }
   }
 
-  return { hostKey: keys[hostIdx], countKey: countIdx !== undefined ? keys[countIdx] : null };
+  return { hostKey: keys[hostIdx], countKey: countIdx !== undefined ? keys[countIdx] : null, skipped: 0 };
 }
 
 function parseCount(v: unknown): number | null {
@@ -117,7 +118,10 @@ export async function readHosts(
       const rec = rawRecord as Record<string, unknown> | unknown[];
       const get = (key: string | number): unknown => (typeof key === 'number' ? (rec as unknown[])[key] : (rec as Record<string, unknown>)[key]);
       const hostname = normalizeHost(String(get(meta.hostKey) ?? ''));
-      if (!hostname) continue;
+      if (!hostname) {
+        meta.skipped++;
+        continue;
+      }
       onHost({ hostname, count: meta.countKey === null ? null : parseCount(get(meta.countKey)) });
     }
   } catch (err) {

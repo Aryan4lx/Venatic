@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HUNT_CATALOG, HUNT_NAMES, THRESHOLD_HUNTS, getHunt } from '../huntcatalog.js';
+import { assembleAppHtml } from '../web/app-assembler.js';
 
 const root = join(import.meta.dirname, '..', '..');
 
@@ -32,7 +33,7 @@ test('hunt catalog is the single source of hunt ids and capabilities', () => {
 });
 
 test('app.html derives hunt selectors and renderers from the catalog', () => {
-  const app = readFileSync(join(root, 'src', 'web', 'app.html'), 'utf8');
+  const app = assembleAppHtml();
   for (const legacy of ['SUPPRESSION_HUNTS', 'THRESHOLD_HUNTS', 'SCHEDULE_HUNTS']) {
     assert.equal(app.includes(`const ${legacy}`), false, `${legacy} must not be hardcoded in app.html`);
   }

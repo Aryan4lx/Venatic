@@ -23,6 +23,7 @@ import { listThresholds, filterByThreshold, filterEnsembleByThresholds } from '.
 import { listModels } from './models.js';
 import { HUNT_CATALOG, HUNT_NAMES, getHunt } from './huntcatalog.js';
 import { toFinding } from './contracts.js';
+import { runActivity } from './activity.js';
 
 export { HUNT_NAMES };
 
@@ -76,7 +77,43 @@ function resolveIntelDataset(db: DatabaseSync, tenant: string, label: string | n
   return ds;
 }
 
+function huntActivityOutcome(payload: unknown): { dataset: string | null; rows: number | null; skipped: number; message: string } {
+  const p = (payload && typeof payload === 'object' ? payload : {}) as {
+    dataset?: { label?: unknown };
+    findings?: unknown;
+    suppressed?: unknown;
+    belowThreshold?: unknown;
+  };
+  let rows: number | null = null;
+  if (Array.isArray(p.findings)) rows = p.findings.length;
+  else if (p.findings && typeof p.findings === 'object') {
+    const f = p.findings as { total?: unknown; rows?: unknown; clusters?: unknown };
+    if (typeof f.total === 'number') rows = f.total;
+    else if (Array.isArray(f.rows)) rows = f.rows.length;
+    else if (Array.isArray(f.clusters)) rows = f.clusters.length;
+  }
+  const suppressed = typeof p.suppressed === 'number' ? p.suppressed : 0;
+  const below = typeof p.belowThreshold === 'number' ? p.belowThreshold : 0;
+  const skipped = suppressed + below;
+  const dataset = typeof p.dataset?.label === 'string' ? p.dataset.label : null;
+  return {
+    dataset,
+    rows,
+    skipped,
+    message: `${rows ?? 0} finding${rows === 1 ? '' : 's'}${skipped ? `, ${skipped} hidden` : ''}`,
+  };
+}
+
 export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: string, q: URLSearchParams): Promise<unknown> {
+  return runActivity(
+    db,
+    { tenant, kind: 'hunt', name: q.get('hunt') || 'unknown' },
+    () => huntPayloadInner(db, dbPath, tenant, q),
+    huntActivityOutcome,
+  );
+}
+
+async function huntPayloadInner(db: DatabaseSync, dbPath: string, tenant: string, q: URLSearchParams): Promise<unknown> {
   const name = q.get('hunt') ?? '';
   const def = getHunt(name);
   if (!def) {
@@ -255,7 +292,7 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
       return { dataset: meta, indicatorCount: scan.indicatorCount, findings: kept, ...hidden(), ...impactOut() };
     }
     case 'ensemble': {
-      const res = await runEnsemble(db, ds.id, dbPath, tenant, num('limit') ?? 50);
+      const res = await runEnsemble(db, ds.id, dbPath, tenant, num('limit') ?? 50, num('offset') ?? 0);
       const er = filterEnsembleRows(rules, res.rows);
       suppressed += er.suppressed;
       addImpact(impact.suppressions, er.byRule);

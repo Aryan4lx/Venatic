@@ -1,0 +1,21 @@
+  <section id="tab-coverage" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-coverage" hidden>
+    <p class="purpose">Declare the estate, then audit it: which ranges each source can see, where egress concentrates, whether observed traffic and Zeek assets match the inventory.</p>
+    <h2>Import asset inventory (.xlsx)</h2>
+    <form id="invForm" class="form">
+      <label for="invPath">xlsx path</label>
+      <div><input id="invPath" type="text" required placeholder="C:\inventory\cmdb.xlsx">
+        <span class="help" tabindex="0" title="An Excel file on the machine running venatic serve - columns are matched by header synonyms (server/hostname, ip/address, subnet/range, site/location, role/type, owner/team). Read directly, nothing is uploaded.">?</span></div>
+      <label for="invReplace">replace</label>
+      <div><input id="invReplace" type="checkbox"> <span class="hint">clear this tenant's inventory first</span>
+        <span class="help" tabindex="0" title="Deletes the tenant's stored asset list before importing. Off = matching assets update in place instead of duplicating.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit">Import inventory</button></div>
+    </form>
+    <div id="invOut"></div>
+    <div class="toolbar">
+      <button id="runCoverage" class="primary">Audit coverage</button>
+      <span class="help" tabindex="0" title="Three tenant-wide audits: which ranges each data source can see (and which are blind), where external egress concentrates (proxy/NAT chokepoints), and whether observed traffic and Zeek assets match the declared inventory.">?</span>
+    </div>
+    <div id="coverageOut"></div>
+  </section>
+

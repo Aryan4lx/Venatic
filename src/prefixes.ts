@@ -21,6 +21,7 @@ export interface PrefixImportOpts {
 export interface PrefixIngestResult {
   label: string;
   rows: number;
+  skipped: number;
   summary: string[];
 }
 
@@ -247,6 +248,7 @@ export async function ingestPrefixDataset(db: DatabaseSync, o: PrefixImportOpts)
     return {
       label,
       rows,
+      skipped: invalid,
       summary: [
         `imported ${rows} prefix samples from ${o.target}`,
         `tenant '${tenant}', dataset '${label}' | unlabeled: ${unlabeled}${invalid ? `, invalid skipped: ${invalid}` : ''}`,
@@ -301,6 +303,7 @@ export async function trainProtoClassifier(
   tenant: string,
   datasetLabel: string,
   epochs = 20,
+  onEpoch?: (epoch: number, total: number) => void,
 ): Promise<ProtoTrainResult> {
   if (!Number.isInteger(epochs) || epochs < 1 || epochs > 200) throw new Error('epochs must be an integer between 1 and 200');
   const rows = listPrefixSamples(db, datasetId, MAX_TRAIN_PREFIXES).filter((r) => r.label);
@@ -325,7 +328,10 @@ export async function trainProtoClassifier(
   model.compile({ optimizer: tf.train.adam(0.01), loss: 'categoricalCrossentropy' });
   let finalLoss = NaN;
   try {
-    const history = await model.fit(xs, ys, { epochs, batchSize: 32, shuffle: true, verbose: 0 });
+    const history = await model.fit(xs, ys, {
+      epochs, batchSize: 32, shuffle: true, verbose: 0,
+      callbacks: onEpoch ? { onEpochEnd: async (epoch) => { onEpoch(epoch + 1, epochs); } } : undefined,
+    });
     const losses = history.history.loss;
     if (losses && losses.length) finalLoss = Number(losses[losses.length - 1]);
     interface SavedArtifacts {

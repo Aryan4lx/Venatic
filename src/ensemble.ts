@@ -39,7 +39,9 @@ function volumeScore(ratio: number): number {
 
 const pair = (a: string, b: string, port: number | null): string => `${a} -> ${b}${port ? `:${port}` : ''}`;
 
-export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: string, tenant: string, limit = 50): Promise<{ rows: EnsembleRow[]; notes: string[] }> {
+export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: string, tenant: string, limit = 50, offset = 0): Promise<{ rows: EnsembleRow[]; total: number; limit: number; offset: number; notes: string[] }> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('limit must be an integer between 1 and 500');
+  if (!Number.isInteger(offset) || offset < 0) throw new Error('offset must be an integer >= 0');
   const rows: EnsembleRow[] = [];
   const notes: string[] = [];
   for (const b of huntBeaconing(db, datasetId, { limit: 25 })) {
@@ -166,5 +168,5 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
     notes.push(`ml-lines skipped (${e instanceof Error ? e.message : String(e)})`);
   }
   rows.sort((a, b) => b.score - a.score);
-  return { rows: rows.slice(0, limit), notes };
+  return { rows: rows.slice(offset, offset + limit), total: rows.length, limit, offset, notes };
 }

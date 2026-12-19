@@ -171,6 +171,7 @@ export interface ZeekFileResult {
   file: string;
   kind: string; // conn | dns | http | known_hosts | known_services | software | <skipped type>
   rows: number;
+  skipped: number;
 }
 
 /** Stream one Zeek log file (TSV or .gz), calling onEvent for every mapped row. */
@@ -181,6 +182,7 @@ export async function readZeekLog(
 ): Promise<ZeekFileResult> {
   let kind = '';
   let rows = 0;
+  let skipped = 0;
   for await (const { header, data } of zeekRecords(file)) {
     kind = header.path;
     const e = mapEvent(header, data);
@@ -189,14 +191,17 @@ export async function readZeekLog(
       rows++;
       continue;
     }
+    let produced = false;
     if (onAsset) {
       for (const a of mapAsset(header, data)) {
         onAsset(a);
         rows++;
+        produced = true;
       }
     }
+    if (!produced) skipped++;
   }
-  return { file, kind: kind || 'unknown', rows };
+  return { file, kind: kind || 'unknown', rows, skipped };
 }
 
 async function walkLogFiles(dir: string): Promise<string[]> {

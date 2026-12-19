@@ -26,6 +26,7 @@ export interface IngestOpts {
 export interface IngestResult {
   label: string;
   rows: number;
+  skipped: number;
   summary: string[]; // human-readable lines, identical to the CLI output
 }
 
@@ -70,6 +71,7 @@ async function ingestEvents(
     return {
       label,
       rows: dataset.row_count,
+      skipped: 0,
       summary: [
         `imported ${dataset.row_count} events from ${o.target}`,
         `tenant '${tenant}', dataset '${label}' | ${summary}`,
@@ -84,7 +86,7 @@ async function ingestEvents(
 const ZEEK_EVENT_KINDS = ['conn', 'dns', 'http'];
 const ZEEK_ASSET_KINDS = ['known_hosts', 'known_services', 'software'];
 
-function ingestZeekAssetOnly(db: DatabaseSync, o: IngestOpts, label: string, assets: ZeekAsset[]): IngestResult {
+function ingestZeekAssetOnly(db: DatabaseSync, o: IngestOpts, label: string, assets: ZeekAsset[], skipped: number): IngestResult {
   let dataset: Dataset | undefined;
   try {
     const existing = getDataset(db, o.tenant, label);
@@ -109,6 +111,7 @@ function ingestZeekAssetOnly(db: DatabaseSync, o: IngestOpts, label: string, ass
     return {
       label,
       rows: counts.total,
+      skipped,
       summary: [
         `imported ${counts.total} Zeek asset rows from ${o.target}`,
         `tenant '${o.tenant}', dataset '${label}' | hosts: ${counts.hosts}, services: ${counts.services}, software: ${counts.software}`,
@@ -124,10 +127,12 @@ export async function ingestZeekDataset(db: DatabaseSync, o: IngestOpts): Promis
   const defaultLabel = basename(o.target).replace(/\.(log|csv)(\.gz)?$/i, '');
   const assets: ZeekAsset[] = [];
   let assetCounts: { hosts: number; services: number; software: number } | null = null;
+  let skipped = 0;
   try {
     const res = await ingestEvents(db, o, defaultLabel, async (writer, datasetId) => {
       const results = await readZeek(o.target, (e) => writer.add(e), (a) => assets.push(a));
       if (results.length === 0) throw new Error(`no Zeek log files (*.log, *.log.gz) found in ${o.target}`);
+      skipped = results.reduce((sum, r) => sum + r.skipped, 0);
       const byKind = new Map<string, number>();
       for (const r of results) byKind.set(r.kind, (byKind.get(r.kind) ?? 0) + r.rows);
       const parts = [...byKind.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join(', ');
@@ -139,6 +144,7 @@ export async function ingestZeekDataset(db: DatabaseSync, o: IngestOpts): Promis
       }
       return `events by log type - ${parts || 'none'}${unsupported.length ? `; skipped unsupported: ${unsupported.join(', ')}` : ''}`;
     });
+    res.skipped = skipped;
     if (assetCounts) {
       const a = assetCounts as { hosts: number; services: number; software: number };
       res.summary.push(`Zeek assets observed: ${a.hosts} host(s), ${a.services} service(s), ${a.software} software item(s)`);
@@ -146,7 +152,7 @@ export async function ingestZeekDataset(db: DatabaseSync, o: IngestOpts): Promis
     return res;
   } catch (err) {
     if (assets.length > 0 && err instanceof Error && err.message.startsWith('no usable events found')) {
-      return ingestZeekAssetOnly(db, o, o.label ?? defaultLabel, assets);
+      return ingestZeekAssetOnly(db, o, o.label ?? defaultLabel, assets, skipped);
     }
     throw err;
   }
@@ -154,13 +160,17 @@ export async function ingestZeekDataset(db: DatabaseSync, o: IngestOpts): Promis
 
 export async function ingestSiemDataset(db: DatabaseSync, o: IngestOpts): Promise<IngestResult> {
   const defaultLabel = basename(o.target).replace(/\.csv$/i, '');
-  return ingestEvents(db, o, defaultLabel, async (writer) => {
+  let skipped = 0;
+  const result = await ingestEvents(db, o, defaultLabel, async (writer) => {
     const res = await readSiem(o.target, (e) => writer.add(e));
+    skipped = res.skipped;
     const parts = [`fortinet: ${res.fortinet}`, `iis: ${res.iis}`];
     if (res.unparsed > 0) parts.push(`unparsed retained: ${res.unparsed}`);
     if (res.skipped > 0) parts.push(`skipped ${res.skipped} empty rows`);
     return parts.join(', ');
   });
+  result.skipped = skipped;
+  return result;
 }
 
 export async function ingestCsvDataset(db: DatabaseSync, o: IngestOpts): Promise<IngestResult> {
@@ -192,6 +202,7 @@ export async function ingestCsvDataset(db: DatabaseSync, o: IngestOpts): Promise
     return {
       label,
       rows: dataset.row_count,
+      skipped: meta.skipped,
       summary: [
         `imported ${dataset.row_count} unique hostnames (${writer.rowsSeen} rows) from ${o.target}`,
         `tenant '${o.tenant}', dataset '${label}' | host column: ${hostCol}, count column: ${countCol}`,

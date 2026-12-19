@@ -1,0 +1,15 @@
+  <section id="tab-baseline" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-baseline" hidden>
+    <p class="purpose">What this tenant looks like normally, learned from every import - profiles, inferred proxies, peer groups, weekly epochs. Deviations from that surface here.</p>
+    <div class="toolbar">
+      <button id="runBaseline" class="primary">Build baseline</button>
+      <span class="help" tabindex="0" title="Profiles every host across ALL of this tenant's datasets - peers, ports, inferred proxies, coverage. This is the learned expectation the policy hunt judges each window against.">?</span>
+    </div>
+    <div id="baselineOut"></div>
+    <h2>Network learning</h2>
+    <div class="toolbar">
+      <button id="runDrift" class="primary">Check learning</button>
+      <span class="help" tabindex="0" title="Three learned-state reports: drift scores the newest dataset against everything learned from older imports (new hosts, pairs, names, off-hours, volume and fan-out spikes); peer groups compare each declared host to its role/site peers; epochs report weekly lifecycle (hosts gone silent, week-over-week volume).">?</span>
+    </div>
+    <div id="driftOut"></div>
+  </section>
+

@@ -52,6 +52,7 @@ th diff --file week25.csv -t acme --against week24 --csv findings.csv
 th list -t acme
 th tenants
 th delete-dataset -t acme -l week24   # remove a stored dataset and its rows
+th cleanup --older-than 30 -t acme   # delete expired datasets (keeps newest per tenant/kind) and VACUUM
 ```
 
 Terminal output truncates each section (default 50 rows, `--limit N` to
@@ -112,7 +113,14 @@ th schedule-run --id 1 -t acme
 th schedule-runs --id 1 --limit 10 -t acme
 th schedule-remove --id 1 -t acme
 
+# operability: verified backup, restore with smoke checks, health report, staging cleanup
+th backup ~/venatic-backup.db --db ~/.threathunt/threathunt.db
+th restore ~/venatic-backup.db --db ~/.threathunt/threathunt.db --force
+th doctor [--json]
+th cleanup-stage --older-than 24 --dry-run
+
 # raw event search (newest first; src/dst/port/proto are exact, text is substring;
+# 3+ character text searches use the FTS5 trigram index; shorter terms use LIKE;
 # SIEM events keep their original log line, searchable via -q and exported in --csv)
 th events -t acme -l zeek-test --src 10.0.0.5 --proto tcp
 th events -t acme -q 203.0.113.66
@@ -260,6 +268,13 @@ th serve          # opens http://127.0.0.1:8422 in your browser
 th serve --port 9000 --no-open
 ```
 
+- local hardening: Host allowlist, cross-origin write rejection (Origin and
+  `Sec-Fetch-Site`), hashed-script CSP and security headers, 2 MB JSON body
+  cap, 50 MB inventory file cap, strict staging names/caps, and an optional
+  shared password (`th serve --password` or `VENATIC_PASSWORD`, sent by the UI
+  as `x-venatic-token`); the threat model and residual risks are in
+  `docs/SECURITY.md`
+
 - the Overview tab is the landing view: a 3-step next-action guide (Import
 data -> Run hunts -> Triage findings), recent all-hunts and schedule runs,
 dataset/model/note health and quick links to the main work areas; it updates
@@ -269,7 +284,7 @@ back to it
   Triage (Hunts & queue, Finding evidence), Investigate (Events, Network &
   hosts, Baseline diff, Hunting book), Environment (Learning, Coverage &
   inventory, Intel, Triage rules), and Operations (Data & models,
-  Schedules); every view keeps its `#tab=...` deep link and old links
+  Schedules, Diagnostics); every view keeps its `#tab=...` deep link and old links
   continue to work
 - accessibility: skip link, focus-visible rings, explicit labels on selects
   and action columns, landmark-preserving view tabs, keyboard-scrollable
@@ -295,10 +310,10 @@ back to it
   and search raw event rows on the Investigate -> Events view
   (source/destination IP, destination port, protocol, an inclusive local-time
   window and free-text across IPs, host, URI, user agent, DNS answers and raw
-  SIEM log lines; the table shows the newest 200 matches and download CSV exports
-  all matches), run baseline diffs
+  SIEM log lines; the table pages 200 matches at a time with total counts and
+  download CSV exports all matches), run baseline diffs
   (DNS names or event destinations) with NEW/REMOVED/CHANGED sections and
-  top-host tables
+  server-paged host tables (100 rows per page)
 - run all hunts over any events dataset (hunts whose model is untrained or
   stale are skipped with a visible reason); beaconing and DNS-tunnel
   candidates get score bars, volume gets a chart of the top talkers, DNS
@@ -323,21 +338,42 @@ back to it
   to 50 per finding, queue total 100 - never the whole log); the Hunting book tab keeps tenant-scoped notes on findings
   and saved triage queue views for the next shift; the Schedules tab saves
   recurring hunt assignments and shows each run's last result plus recent run
-  history, and the dashboard timer executes due ones
+  history; a DB-backed background worker runs imports, training, run-all hunts,
+  and scheduled hunts with progress, cancel, retry, timeouts, restart recovery,
+  and one-time catch-up for missed schedules, and the Schedules tab lists
+  background jobs with their status, paged 30 at a time; Operations ->
+  Diagnostics shows schema version, SQLite integrity, row counts, model
+  inventory, disk usage, stale staged uploads and a local Activity journal of
+  imports, hunts and scheduled runs (durations, row/skip counts, errors;
+  nothing leaves the machine); backup, restore and `cleanup-stage` stay local
+  CLI commands, and stop the server before restore
 - every screen is backed by the same JSON API the CLI uses (`/api/tenants`,
-  `/api/datasets`, `/api/diff`, `/api/hunt?tenant=X&hunt=Y[&label=Z]`,
-  `/api/events?tenant=X&label=Y[&src=&dst=&port=&proto=&from=&to=&q=&limit=]`,
+  `/api/datasets`, `/api/diff?tenant=X&from=Y[&to=Z&limit=&offset=]`,
+  `/api/hunt?tenant=X&hunt=Y[&label=Z&limit=&offset=]`,
+  `/api/events?tenant=X&label=Y[&src=&dst=&port=&proto=&from=&to=&q=&limit=&offset=]`,
   `/api/events-csv?tenant=X&label=Y[&src=&dst=&port=&proto=&from=&to=&q=]`
   (`from`/`to` are inclusive ISO 8601 timestamps with timezone or date-only UTC),
   `/api/hunts?tenant=X&label=Y` (per-hunt dataset compatibility and model
-  readiness), `/api/ml-proto-train`,
+  readiness), `/api/ml-proto-train`, `POST /api/ml-train`, `POST /api/ml-lines-train`,
   `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`, `/api/models?tenant=X`,
-  `/api/schedules`, `/api/schedule-runs?tenant=X&scheduleId=Y&limit=Z`,
-  `POST /api/evidence`) - pipe it into your own tooling if you want
+  `/api/diagnostics`, `/api/activity?tenant=X[&kind=import|hunt|schedule&limit=&offset=]`,
+  `/api/schedules`, `POST /api/schedules/run`,
+  `/api/schedule-runs?tenant=X&scheduleId=Y[&limit=&offset=]`,
+  `/api/jobs?tenant=X[&limit=&offset=]`, `/api/job?tenant=X&id=N`,
+  `POST /api/run-all`, `POST /api/jobs/cancel`, `POST /api/jobs/retry`,
+  `POST /api/evidence`) - long imports, training, run-all hunts, and schedule
+  runs return `202` with a job id; poll `/api/job` for progress, result, or error.
+  Paged endpoints return `{ rows, total, limit, offset }` (`/api/events` returns
+  `{ dataset, events, total, limit, offset }`, `/api/diff` includes `limit` and
+  `offset`); ensemble findings carry `rows`, `total`, `limit` and `offset`.
 
-Large diffs are capped at 5,000 rows per section in the UI; `download CSV` on
-Baseline diff and the CLI `--csv` export stream the complete diff. Raw-event
-search displays at most 200 rows, while its CSV export streams every match.
+Baseline diffs and raw-event search page server-side (100 and 200 rows per
+page); both the UI tables and the API report total counts. Ensemble triage
+findings page in the browser from up to 500 returned rows, and the Workbench
+history tables page 10-30 rows at a time. `download CSV` on Baseline diff and
+Events streams the complete result (to disk via the File System Access API when
+available, otherwise as a browser download), and the CLI `--csv` export streams
+the complete diff.
 
 ### Optional LLM briefing
 
@@ -355,8 +391,10 @@ that when you intend findings to leave the machine. Requests time out after
 ```sh
 npm run check   # tsc --noEmit, unit/HTTP tests, build + web asset copy
 npm test        # tests only
+npm run bench:events -- --rows 100000 --runs 10   # 100k/1M-row event search fixture
 ```
 
 `npm run check` is the single verification command. The GitHub Actions workflow
 in `.github/workflows/ci.yml` runs the same command on pushes and pull requests
-using only the synthetic fixtures committed in this repository.
+using only the synthetic fixtures committed in this repository. Recorded
+search/query-plan benchmarks live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

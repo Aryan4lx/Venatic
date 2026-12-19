@@ -1,0 +1,220 @@
+function renderLateral(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Lateral movement candidates (${rows.length})`, `
+    <table><tr><th>score</th><th>src &rarr; dst</th><th class="num">port</th><th class="num">conns</th><th class="num">bytes</th><th>first seen</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td>
+      <td>${esc(r.src_ip)} &rarr; <b>${esc(r.dst_ip)}</b></td>
+      <td class="num">${r.dst_port ?? '-'}</td><td class="num">${r.conns}</td>
+      <td class="num">${fmtBytes(r.bytes)}</td><td>${fmtStamp(r.firstSeenMs)}</td></tr>`).join('')}</table>
+    <div class="hint">workstation-to-workstation traffic on admin ports (SMB/RDP/WinRM/RPC), no server involved = worm or hands-on-keyboard movement</div>`);
+}
+
+function renderScan(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Port scans (${rows.length})`, `
+    <p class="hint">one host touching many (host, port) pairs with tiny or empty responses - internal discovery sweeps before lateral movement. Click events for the raw rows.</p>
+    <table><tr><th>score</th><th>src</th><th class="num">pairs</th><th class="num">ports</th><th class="num">conns</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)}</td><td class="num">${r.pairs}</td><td class="num">${r.ports}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}${r.samples.length ? '<br>' + r.samples.map(esc).join('<br>') : ''}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderTransfer(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Payload downloads with follow-on contact (${rows.length})`, `
+    <p class="hint">an executable/archive download followed by first-ever contact with a new host - classic dropper/staging chain (T1105). Click events for the raw rows.</p>
+    <table><tr><th>score</th><th>src</th><th class="num">bytes</th><th>payload</th><th>new dsts (first after)</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)}</td><td class="num">${fmtBytes(r.bytes_recv)}</td><td class="hint">${esc(r.uri)}</td><td>${esc(r.new_dsts.slice(0, 4).map((d, i) => `${d} (${Math.round((r.delta_ms !== null && i === 0 ? r.delta_ms : 0) / 1000)}s)`).join(', '))}${r.new_dsts.length > 4 ? `, +${r.new_dsts.length - 4} more` : ''}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderExfil(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Exfil-direction flows (${rows.length})`, `
+    <p class="hint">internal hosts uploading far more to an external destination than they get back - legit traffic is download-dominated (T1041). Cloud backup can look like this too; check the destination before escalating.</p>
+    <table><tr><th>score</th><th>src &rarr; dst</th><th class="num">sent</th><th class="num">recvd</th><th class="num">ratio</th><th class="num">conns</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)} &rarr; <b>${esc(r.dst_ip)}</b></td><td class="num">${fmtBytes(r.sent)}</td><td class="num">${fmtBytes(r.recv)}</td><td class="num">${r.ratio === Infinity ? 'one-way' : r.ratio.toFixed(1) + ':1'}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderDdnsC2(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Dynamic-DNS C2 candidates (${rows.length})`, `
+    <p class="hint">free dynamic-DNS domains (hopto.org, ddns.net, duckdns.org, ...) queried by very few internal hosts - legit shared domains have many sources; C2 channels over dynamic DNS usually have one (T1071.004). Some home-lab users also have dynamic-DNS names, so check the querier before escalating.</p>
+    <table><tr><th>score</th><th>domain</th><th class="num">queries</th><th class="num">names</th><th class="num">sources</th><th class="num">txt</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.domain)}</b></td><td class="num">${r.conns}</td><td class="num">${r.subdomains}</td><td class="num">${r.srcs}</td><td class="num">${Math.round(r.txtShare * 100)}%</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
+function renderResponseOutlier(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Response-size outliers (${rows.length})`, `
+    <p class="hint">web responses far off the normal size for their path: one huge 200 next to small ones can be a successful injection dumping data; one source with many errors and tiny responses can be blind/error-based probing (T1190). Confirm against the URI and source before escalating.</p>
+    <table><tr><th>score</th><th>form</th><th>server</th><th>uri</th><th class="num">reqs</th><th class="num">median resp</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.form)}</td><td>${esc(r.host)}</td><td class="hint">${esc(r.form === 'large' ? r.uri : '-')}</td><td class="num">${r.reqs}</td><td class="num">${fmtBytes(r.medianRecv)}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-dst="${esc(r.host)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderPcr(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Pushed-connection-remote (PCR) outliers (${rows.length})`, `
+    <p class="hint">per-host push/pull balance: PCR = (sent - recv) / total, from +1.0 (all upload) to -1.0 (all download). Hosts far on the upload side, or drowning in DNS queries vs actual flows, are exfil candidates (T1041 / T1048.003). Backup jobs can look like this too.</p>
+    <table><tr><th>score</th><th>form</th><th>host</th><th class="num">PCR</th><th class="num">sent</th><th class="num">recvd</th><th class="num">events</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.form)}</td><td><b>${esc(r.host)}</b></td><td class="num">${r.pcr >= 0 ? '+' : ''}${r.pcr.toFixed(2)}</td><td class="num">${fmtBytes(r.sent)}</td><td class="num">${fmtBytes(r.recv)}</td><td class="num">${r.conns}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.host)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderIngress(rows) {
+  if (!rows.length) return '';
+  return huntSection(`External remote-services ingress (${rows.length})`, `
+    <p class="hint">outside sources reaching internal SSH/RDP/WinRM/VNC ports: exposed remote access from the internet is the classic way in, and new client names or odd hours are stolen-credential tells (T1133). Check whether these sources are known VPN/scanner assets before escalating.</p>
+    <table><tr><th>score</th><th>source</th><th class="num">hosts</th><th class="num">sessions</th><th>ports</th><th class="num">traffic</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td class="num">${r.dsts}</td><td class="num">${r.conns}</td><td>${esc(r.ports.join('/'))}</td><td class="num">${fmtBytes(r.bytes)}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderRareUri(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Rare URIs (${rows.length})`, `
+    <p class="hint">URIs requested at most a couple of times across the whole dataset from one source: one-off probes, forgotten admin endpoints, or data drops (T1190). Exploit-pattern URIs are matched separately in the web hunt; static assets are excluded here.</p>
+    <table><tr><th>score</th><th>uri</th><th class="num">reqs</th><th>source</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.uri)}${r.sensitive ? ' <b>[sensitive path]</b>' : ''}</td><td class="num">${r.reqs}</td><td>${esc(r.sampleSrc)}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.sampleSrc)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderDga(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Per-src DNS noise, DGA-shaped (${rows.length})`, `
+    <p class="hint">one source asking mostly unique names that mostly fail to resolve: the DGA beacon tell (T1568.002), also failed-resolution scanning or misconfigured churn. Legit resolvers repeat names; DGA never does.</p>
+    <table><tr><th>score</th><th>source</th><th class="num">queries</th><th class="num">NXDOMAIN</th><th class="num">unique</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td class="num">${r.queries}</td><td class="num">${r.nxDomains}</td><td class="num">${r.uniqueQnames}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderAuthBrute(rows) {
+  if (!rows.length) return '';
+  return huntSection(`HTTP auth brute/spray (${rows.length})`, `
+    <p class="hint">one source getting mostly 401/403 from one server: password spraying and credential stuffing look like failure floods with few or no successes (T1110). Real users fail occasionally and succeed.</p>
+    <table><tr><th>score</th><th>source</th><th>server</th><th class="num">failures</th><th class="num">successes</th><th class="num">reqs</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src)}</b></td><td>${esc(r.host)}</td><td class="num">${r.failures}</td><td class="num">${r.successes}</td><td class="num">${r.total}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderFastFlux(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Fast-flux domains (${rows.length})`, `
+    <p class="hint">one name resolving to a rotating set of many IPs whose answer sets churn between lookups: fast-flux C2 infrastructure (T1568.001). Big CDNs also return many IPs, but their sets stay stable - the churn check is what tells them apart.</p>
+    <table><tr><th>score</th><th>domain</th><th class="num">lookups</th><th class="num">distinct IPs</th><th class="num">churn</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.qname)}</b></td><td class="num">${r.lookups}</td><td class="num">${r.distinctIps}</td><td class="num">${Math.round(r.churn * 100)}%</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
+const HUNT_RENDERERS = {
+  beaconing: (r) => renderBeaconing(r.findings),
+  'fft-beacons': (r) => renderFftBeacons(r.findings),
+  'long-conns': (r) => renderLongConns(r.findings),
+  volume: (r) => renderVolume(r.findings),
+  dnstunnel: (r) => renderDnsTunnel(r.findings),
+  'dns-clusters': (r) => renderDnsClusters(r.findings),
+  lateral: (r) => renderLateral(r.findings),
+  scan: (r) => renderScan(r.findings),
+  transfer: (r) => renderTransfer(r.findings),
+  exfil: (r) => renderExfil(r.findings),
+  policy: (r) => renderPolicy(r.findings),
+  gaps: (r) => renderGaps(r),
+  web: (r) => renderWeb(r.findings),
+  'ddns-c2': (r) => renderDdnsC2(r.findings),
+  'resp-outlier': (r) => renderResponseOutlier(r.findings),
+  pcr: (r) => renderPcr(r.findings),
+  ingress: (r) => renderIngress(r.findings),
+  'rare-uri': (r) => renderRareUri(r.findings),
+  dga: (r) => renderDga(r.findings),
+  'auth-brute': (r) => renderAuthBrute(r.findings),
+  'fast-flux': (r) => renderFastFlux(r.findings),
+  misconfig: (r) => renderMisconfig(r.findings),
+  intel: (r) => renderIntelHits(r.findings),
+  'ml-anomaly': (r) => renderMl(r.findings),
+  'ml-lines': (r) => renderLogLines(r.findings),
+  'iso-forest': (r) => renderIsoForest(r.findings),
+};
+
+async function runAll() {
+  const out = $('huntOut');
+  const label = $('huntDs').value;
+  if (!label || !state.tenant) return;
+  const gen = renderGen;
+  clearQueue();
+  queue.datasetLabel = label;
+  resetFinding();
+  state.running = { label };
+  updateContextBar();
+  setBusy($('runAll'), true);
+  book.editor = null;
+  book.opener = null;
+  out.innerHTML = '<div class="empty">queuing hunts...</div>';
+  const bookLoad = Promise.all([loadBook(), loadFeedback()]).catch(() => {});
+  try {
+    const submitted = await apiPost('/api/run-all', { tenant: state.tenant, label });
+    if (gen !== renderGen) return;
+    const job = await trackJob(submitted.job, out);
+    await bookLoad;
+    if (gen !== renderGen) return;
+    if (job.status !== 'ok') throw jobFailure(job);
+    const result = job.result || {};
+    const readiness = result.readiness || {};
+    const defs = Array.isArray(readiness.catalog) ? readiness.catalog : [];
+    applyHuntCatalog(defs);
+    const all = Array.isArray(readiness.hunts) ? readiness.hunts : [];
+    const ready = all.filter((h) => h.ready);
+    const skipped = all.filter((h) => !h.ready);
+    const byHunt = result.byHunt && typeof result.byHunt === 'object' ? result.byHunt : {};
+    const errs = Array.isArray(result.errors) ? result.errors : [];
+    const results = Object.values(byHunt);
+    const meta = (results.find((r) => r?.dataset) ?? { dataset: null }).dataset;
+    const someFindings = results.some((r) => r && ((r.findings?.length ?? 0) || (r.findings?.clusters?.length ?? 0) || (r.findings?.outliers?.length ?? 0)));
+    const belowThreshold = results.reduce((n, r) => n + (r?.belowThreshold ?? 0), 0);
+    const ruleImpact = { suppressions: {}, thresholds: {}, feedback: {} };
+    const addRuleImpact = (kind, counts, maxOnly) => {
+      for (const [key, value] of Object.entries(counts ?? {})) {
+        const n = Number(value);
+        ruleImpact[kind][key] = maxOnly ? Math.max(ruleImpact[kind][key] ?? 0, n) : (ruleImpact[kind][key] ?? 0) + n;
+      }
+    };
+    for (const [huntId, r] of Object.entries(byHunt)) {
+      if (!r?.ruleImpact || huntId === 'ensemble') continue;
+      addRuleImpact('suppressions', r.ruleImpact.suppressions, false);
+      addRuleImpact('thresholds', r.ruleImpact.thresholds, false);
+      addRuleImpact('feedback', r.ruleImpact.feedback, false);
+    }
+    if (byHunt.ensemble?.ruleImpact) {
+      addRuleImpact('suppressions', byHunt.ensemble.ruleImpact.suppressions, true);
+      addRuleImpact('thresholds', byHunt.ensemble.ruleImpact.thresholds, true);
+      addRuleImpact('feedback', byHunt.ensemble.ruleImpact.feedback, true);
+    }
+    setHtml(out, `
+      <div class="meta">${meta ? esc(dsMeta(meta)) : ''}</div>
+      ${skipped.length ? `<div class="meta">skipped: ${esc(skipped.map((h) => `${h.id} (${h.reason ?? 'not ready'})`).join('; '))}</div>` : ''}
+      ${errs.length ? `<div class="error">${esc(errs.join('; '))}</div>` : ''}
+      ${belowThreshold ? `<div class="meta">${belowThreshold} finding(s) hidden below severity thresholds</div>` : ''}
+      ${byHunt.ensemble ? renderEnsemble(byHunt.ensemble.findings, byHunt.ensemble.suppressed, byHunt.ensemble.belowThreshold) : ''}
+      ${defs.filter((h) => h.renderer !== 'ensemble' && typeof HUNT_RENDERERS[h.renderer] === 'function' && byHunt[h.id]).map((h) => HUNT_RENDERERS[h.renderer](byHunt[h.id])).join('')}
+      ${!someFindings && ready.length ? '<div class="empty">no findings from any detector - either a quiet network or the data is too thin (try importing a longer window)</div>' : ''}`);
+    mountVolumeChart(byHunt.volume?.findings ?? []);
+    mountClusterChart();
+    mountQueue();
+    const queueRows = Array.isArray(byHunt.ensemble?.findings?.rows) ? byHunt.ensemble.findings.rows : [];
+    const findingsCount = Math.max(queueRows.length, Number(byHunt.ensemble?.findings?.total) || 0);
+    const run = { at: new Date().toISOString(), findings: findingsCount, ready: ready.length, skipped: skipped.length, errors: errs.length, ruleImpact };
+    try { localStorage.setItem(lastRunKey(label), JSON.stringify(run)); } catch { /* storage unavailable */ }
+    if (state.tenant && label === state.datasetLabel) state.lastRun = run;
+    state.running = null;
+    updateContextBar();
+  } catch (err) { if (gen === renderGen) showError(out, err); }
+  finally {
+    if (state.running && state.running.label === label) state.running = null;
+    setBusy($('runAll'), false);
+    updateContextBar();
+    renderOverview();
+  }
+}
+
+async function briefing() {
+  const out = $('briefOut');
+  if (!queue.rows?.length) { showError(out, new Error('run all hunts first - briefing sends the triage queue to the model')); return; }
+  setBusy($('brief'), true);
+  out.innerHTML = '<div class="empty">briefing...</div>';
+  try {
+    const r = await apiPost('/api/brief', { tenant: state.tenant, datasetLabel: $('huntDs').value, rows: queue.rows });
+    setHtml(out, `<h2>LLM briefing</h2><div class="meta">${esc(r.model)} - ${esc(r.generated_at)}</div><div class="brief">${esc(r.brief)}</div>`);
+  } catch (err) { showError(out, err); }
+  finally { setBusy($('brief'), false); }
+}
+

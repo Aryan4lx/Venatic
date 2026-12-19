@@ -4,11 +4,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { closeSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, type Dirent } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { exec } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   openDb, listTenants, listDatasets, getDataset, latestDataset, deleteDataset, diffCounts, diffKindOf,
@@ -18,14 +17,13 @@ import {
 } from '../store.js';
 import { inferProxies } from '../policy.js';
 import { isInternalIp, tenantProfile, type HostProfile } from '../profile.js';
-import { trainAutoencoder } from '../nn.js';
-import { trainLineAutoencoder } from '../loglines.js';
 import { hostInventory, hostRoles, netEdges, zoneFlows, type Role } from '../netmap.js';
 import { importInventory } from '../inventory.js';
 import { readXlsx } from '../xlsx.js';
-import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset } from '../ingest.js';
 import { resolveDbPath } from '../config.js';
 import { listModels } from '../models.js';
+import { doctorReport } from '../operability.js';
+import { listActivityPage } from '../activity.js';
 import { hostZeekAssets, listZeekAssets } from '../zeekassets.js';
 import { listSuppressions, addSuppression, removeSuppression } from '../suppressions.js';
 import { listThresholds, setThreshold, removeThreshold } from '../thresholds.js';
@@ -38,9 +36,15 @@ import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../e
 import { generateEvidence, type EvidenceRequest } from '../evidence.js';
 import { csvRow } from '../csvout.js';
 import { apiContracts, apiErrorBody, diffCsvColumns, diffCsvRow, errorCodeForStatus, isApiErrorCode, type ApiErrorCode } from '../contracts.js';
-import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanProtoAnomalies } from '../prefixes.js';
-import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns } from '../schedules.js';
+import { resolvePrefixDataset, scanProtoAnomalies } from '../prefixes.js';
+import { listSchedules, saveSchedule, removeSchedule, enqueueScheduleJob, enqueueDueSchedules, findSchedule, listScheduleRunsPage, recordScheduleFailure } from '../schedules.js';
 import { seedDemoTenant, seedSampleDataset, type DemoResult } from '../sample.js';
+import { STAGE_ROOT, inStageRoot, sweepStaleStage } from '../staging.js';
+export { sweepStaleStage } from '../staging.js';
+import { assembleAppHtml } from './app-assembler.js';
+import type { ImportBody, ImportPreviewBody, TrainBody } from '../jobops.js';
+import { cancelJob, enqueueJob, getJob, listJobsPage, retryJob } from '../jobs.js';
+import { createJobManager } from '../jobmanager.js';
 
 export interface ServeOpts {
   db?: string;
@@ -55,6 +59,44 @@ export interface ServeOpts {
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_INVENTORY_BYTES = 50 * 1024 * 1024;
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-resource-policy': 'same-origin',
+};
+
+function applySecurityHeaders(res: ServerResponse): void {
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  res.setHeader('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+}
+
+/** CSP for the single-file dashboard: hash the inline script, allow inline style attributes used by generated markup. */
+function cspForHtml(html: string): string {
+  const scriptHashes = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi)]
+    .filter((m) => !/\bsrc\s*=/i.test(m[1]))
+    // browsers hash the HTML-parsed script text, whose line endings are normalized to LF
+    .map((m) => `'sha256-${createHash('sha256').update(m[2].replace(/\r\n?/g, '\n'), 'utf8').digest('base64')}'`);
+  if (!scriptHashes.length) throw new Error('dashboard HTML has no inline script to hash');
+  return [
+    "default-src 'self'",
+    `script-src 'self' ${scriptHashes.join(' ')}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
 
 function asset(name: string): string {
   // server.ts sits inside web/ both in src (tsx) and dist; under tsx fall back to
@@ -92,74 +134,38 @@ function statusOf(err: unknown): number {
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_JSON_BODY_BYTES) {
+    req.resume();
+    throw httpErr(413, 'request body exceeds the 2 MB limit');
+  }
   const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
+  let total = 0;
+  for await (const c of req) {
+    total += (c as Buffer).length;
+    if (total > MAX_JSON_BODY_BYTES) {
+      req.pause();
+      throw httpErr(413, 'request body exceeds the 2 MB limit');
+    }
+    chunks.push(c as Buffer);
+  }
   return Buffer.concat(chunks).toString('utf8');
 }
 
-interface ImportBody { kind?: string; path?: string; tenant?: string; label?: string; replace?: boolean; cleanup?: boolean }
-
-/** detect what an import path holds, mirroring the browser upload sniffing and CLI auto-detection. */
-function detectSourceKind(path: string): string {
-  if (!existsSync(path)) throw new Error(`path not found: ${path}`);
-  if (statSync(path).isDirectory()) return 'zeek';
-  const name = path.toLowerCase();
-  const fd = openSync(path, 'r');
-  let head = '';
+/** Browsers send Origin on cross-site POSTs; absent Origin is allowed for non-browser local clients. */
+function originAllowed(origin: string | undefined, port: number): boolean {
+  if (!origin) return true;
   try {
-    const buf = Buffer.alloc(4096);
-    const n = readSync(fd, buf, 0, 4096, 0);
-    head = buf.subarray(0, n).toString('utf8');
-  } finally {
-    closeSync(fd);
+    const u = new URL(origin);
+    const originPort = u.port ? Number(u.port) : 80;
+    return u.protocol === 'http:' && !u.username && !u.password &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && originPort === port;
+  } catch {
+    return false;
   }
-  const first = head.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
-  if (/classify_prefix/i.test(name) || head.includes('classify_prefix')) return 'prefixes';
-  if (name.endsWith('.csv')) {
-    const header = first.replace(/^\uFEFF/, '').toLowerCase().split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
-    if (header.includes('prefix') || header.includes('payload_prefix')) return 'prefixes';
-    return 'dns-csv';
-  }
-  if (name.endsWith('.gz')) return 'zeek';
-  if (first.startsWith('#separator')) return 'zeek';
-  if (first.startsWith('#')) return 'siem';
-  if (/^[A-Za-z_][\w.-]*=/.test(first)) return 'siem';
-  throw new Error(`could not detect source kind for '${basename(path)}' - expected a Zeek log/folder, SIEM export, protocol prefixes, or DNS CSV`);
 }
 
-// staged uploads land here; /api/import may delete a target only inside this root
-const STAGE_ROOT = join(tmpdir(), 'venatic-stage');
 const STAGE_CAP_MB_DEFAULT = 512;
-
-/** remove the whole upload-XXXX dir a staged path lives in (never the root itself); best-effort */
-function rmStagedUpload(path: string): void {
-  const rel = relative(STAGE_ROOT, resolve(path));
-  const top = rel.split(sep)[0];
-  if (rel && top && top !== '..' && !isAbsolute(top)) {
-    try { rmSync(join(STAGE_ROOT, top), { recursive: true, force: true }); } catch { /* AV/indexer may hold the file */ }
-  }
-}
-
-function inStageRoot(p: string): boolean {
-  const r = resolve(p);
-  return r === STAGE_ROOT || r.startsWith(STAGE_ROOT + sep);
-}
-
-/** startup sweep: drop upload-* dirs abandoned by servers that died mid-upload (24h grace so a concurrent instance's in-flight uploads survive) */
-export function sweepStaleStage(root: string, maxAgeMs: number): void {
-  let entries: Dirent[];
-  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return; }
-  for (const e of entries) {
-    if (!e.isDirectory() || !e.name.startsWith('upload-')) continue;
-    const full = join(root, e.name);
-    try {
-      // Windows cleaners reset dir mtimes, so age = older of birthtime/mtime; birthtime can be 0 on platforms without it
-      const st = statSync(full);
-      const born = st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
-      if (Date.now() - Math.min(born, st.mtimeMs) > maxAgeMs) rmSync(full, { recursive: true, force: true });
-    } catch { /* AV/indexer may hold a file; try again next start */ }
-  }
-}
 
 interface StageResult { ok: true; dir: string; file: string }
 
@@ -168,6 +174,7 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
   // browsers may send a path-ish name; only the basename is honored (traversal guard)
   const name = (url.searchParams.get('name') ?? '').replace(/^.*[\\/]/, '');
   if (!name || name === '.' || name === '..') throw new Error('name is required');
+  if (/[\x00-\x1f\x7f]/.test(name)) throw new Error('name contains control characters');
   mkdirSync(STAGE_ROOT, { recursive: true });
   const dirParam = url.searchParams.get('dir');
   let dir: string;
@@ -179,8 +186,10 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
     dir = mkdtempSync(join(STAGE_ROOT, 'upload-'));
   }
   const capMb = o.stageCapMb ?? STAGE_CAP_MB_DEFAULT;
+  if (!Number.isFinite(capMb) || capMb <= 0) throw new Error('stageCapMb must be a positive number');
   const cap = capMb * 1024 * 1024;
   const target = join(dir, name);
+  if (!inStageRoot(target)) throw new Error('name is outside the staging area');
   // nested folders can hold same-named logs; silently overwriting would drop data
   if (existsSync(target)) {
     const err = new Error(`'${name}' is already staged in this folder`) as Error & { statusCode?: number };
@@ -214,61 +223,6 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
   return { ok: true, dir, file: name };
 }
 
-async function runIngest(db: DatabaseSync, kind: string, opts: { target: string; tenant: string; label?: string; replace?: boolean }): Promise<{ label: string; rows: number; summary: string[] }> {
-  if (kind === 'zeek') return ingestZeekDataset(db, opts);
-  if (kind === 'siem') return ingestSiemDataset(db, opts);
-  if (kind === 'dns-csv') return ingestCsvDataset(db, opts);
-  if (kind === 'prefixes') return ingestPrefixDataset(db, opts);
-  throw new Error(`unknown ingest kind '${kind}' (zeek, siem, dns-csv, prefixes)`);
-}
-
-async function handleImport(db: DatabaseSync, b: ImportBody): Promise<{ ok: true; label: string; rows: number; summary: string[] }> {
-  if (!b.tenant) throw new Error('tenant is required');
-  if (!b.path) throw new Error('path is required');
-  const path = b.path;
-  // Local workstation tool: like the CLI, it reads whatever local path the
-  // operator points it at. Local-only bind + Host guard keep others out.
-  const opts = { target: path, tenant: b.tenant, label: b.label, replace: b.replace };
-  const r = await (async () => {
-    try {
-      return await runIngest(db, b.kind || detectSourceKind(path), opts);
-    } catch (err) {
-      // a failed staged import has nowhere else to go - drop its staging copy too
-      if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
-      throw err;
-    }
-  })();
-  // staged uploads ask for cleanup: the files are fully consumed into sqlite.
-  // only ever delete inside the staging root - a caller-named path is never removed.
-  if (b.cleanup === true && inStageRoot(path)) rmStagedUpload(path);
-  return { ok: true, label: r.label, rows: r.rows, summary: r.summary };
-}
-
-interface ImportPreviewBody { tenant?: string; path?: string; label?: string }
-
-async function handleImportPreview(db: DatabaseSync, b: ImportPreviewBody): Promise<unknown> {
-  if (!b.tenant) throw new Error('tenant is required');
-  if (!b.path) throw new Error('path is required');
-  const kind = detectSourceKind(b.path);
-  const dir = mkdtempSync(join(tmpdir(), 'venatic-preview-'));
-  const previewDb = openDb(join(dir, 'preview.db'));
-  try {
-    const r = await runIngest(previewDb, kind, { target: b.path, tenant: b.tenant, label: b.label, replace: true });
-    const existing = getDataset(db, b.tenant, r.label);
-    return {
-      kind,
-      label: r.label,
-      rows: r.rows,
-      summary: r.summary,
-      exists: Boolean(existing),
-      importedAt: existing ? existing.imported_at : null,
-    };
-  } finally {
-    previewDb.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 interface SampleBody { tenant?: string; replace?: boolean }
 interface SampleResult { ok: true; label: string; rows: number; summary: string[] }
 
@@ -282,33 +236,6 @@ interface DemoBody { replace?: boolean }
 
 function handleDemoTenant(db: DatabaseSync, b: DemoBody): DemoResult & { ok: true } {
   return { ok: true, ...seedDemoTenant(db, b.replace === true) };
-}
-
-interface TrainBody { tenant?: string; label?: string; epochs?: number }
-async function handleMlTrain(db: DatabaseSync, dbOpt: string | undefined, b: TrainBody): Promise<unknown> {
-  if (!b.tenant) throw new Error('tenant is required');
-  const ds = resolveEventsDataset(db, b.tenant, b.label ?? null);
-  const epochs = b.epochs === undefined ? 60 : b.epochs;
-  if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 500) throw new Error('epochs must be an integer between 1 and 500');
-  return trainAutoencoder(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
-}
-
-interface LinesTrainBody { tenant?: string; label?: string; epochs?: number }
-async function handleMlLinesTrain(db: DatabaseSync, dbOpt: string | undefined, b: LinesTrainBody): Promise<unknown> {
-  if (!b.tenant) throw new Error('tenant is required');
-  const ds = resolveEventsDataset(db, b.tenant, b.label ?? null);
-  const epochs = b.epochs === undefined ? 20 : b.epochs;
-  if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 200) throw new Error('epochs must be an integer between 1 and 200');
-  return trainLineAutoencoder(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
-}
-
-interface ProtoTrainBody { tenant?: string; label?: string; epochs?: number }
-async function handleProtoTrain(db: DatabaseSync, dbOpt: string | undefined, b: ProtoTrainBody): Promise<unknown> {
-  if (!b.tenant) throw new Error('tenant is required');
-  const ds = resolvePrefixDataset(db, b.tenant, b.label ?? null);
-  const epochs = b.epochs === undefined ? 20 : b.epochs;
-  if (typeof epochs !== 'number' || !Number.isInteger(epochs) || epochs < 1 || epochs > 200) throw new Error('epochs must be an integer between 1 and 200');
-  return trainProtoClassifier(db, ds.id, resolveDbPath(dbOpt), b.tenant, ds.label, epochs);
 }
 
 interface BriefBody { tenant?: string; datasetLabel?: string; rows?: unknown[] }
@@ -398,14 +325,23 @@ function sendFile(res: ServerResponse, path: string, type: string): void {
   }
 }
 
-/** diff rows are capped so a multi-million-row diff cannot blow up the browser */
-const SECTION_CAP = 5000;
+function sendHtml(res: ServerResponse, html: string): void {
+  const buf = Buffer.from(html);
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': buf.length });
+  res.end(buf);
+}
+
+/** diff sections are paged so a multi-million-row diff cannot blow up the browser */
+const DIFF_PAGE_DEFAULT = 100;
+const DIFF_PAGE_MAX = 500;
 
 interface DiffPayload {
   kind: DiffKind;
   baseline: { label: string; imported_at: string; row_count: number };
   incoming: { label: string; imported_at: string; row_count: number };
   counts: { added: number; removed: number; changed: number; unchanged: number };
+  limit: number;
+  offset: number;
   added: { hostname: string; count: number | null }[];
   removed: { hostname: string; count: number | null }[];
   changed: { hostname: string; oldCount: number; newCount: number; delta: number }[];
@@ -486,14 +422,13 @@ async function streamEventsCsv(res: ServerResponse, db: DatabaseSync, tenant: st
   }
 }
 
-function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, incoming: Dataset): DiffPayload {
+function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, incoming: Dataset, limit = DIFF_PAGE_DEFAULT, offset = 0): DiffPayload {
   const kind = diffKindPair(baseline, incoming);
   const counts = diffCounts(db, baseline.id, incoming.id, kind);
-  const take = <T>(iter: IterableIterator<T>, score: (x: T) => number): T[] =>
-    Array.from(iter).sort((a, b) => score(b) - score(a)).slice(0, SECTION_CAP);
-  const added = take(iterAdded(db, baseline.id, incoming.id, kind), (x) => x.count ?? 0);
-  const removed = take(iterRemoved(db, baseline.id, incoming.id, kind), (x) => x.count ?? 0);
-  const changed = take(iterChanged(db, baseline.id, incoming.id, kind), (x) => Math.abs(x.newCount - x.oldCount)).map((x) => ({
+  const page = { limit, offset };
+  const added = Array.from(iterAdded(db, baseline.id, incoming.id, kind, page));
+  const removed = Array.from(iterRemoved(db, baseline.id, incoming.id, kind, page));
+  const changed = Array.from(iterChanged(db, baseline.id, incoming.id, kind, page)).map((x) => ({
     hostname: x.hostname,
     oldCount: x.oldCount,
     newCount: x.newCount,
@@ -504,6 +439,8 @@ function diffPayload(db: Parameters<typeof listTenants>[0], baseline: Dataset, i
     baseline: { label: baseline.label, imported_at: baseline.imported_at, row_count: baseline.row_count },
     incoming: { label: incoming.label, imported_at: incoming.imported_at, row_count: incoming.row_count },
     counts,
+    limit,
+    offset,
     added,
     removed,
     changed,
@@ -547,12 +484,45 @@ function profileSummary(db: DatabaseSync, tenant: string): ProfileSummary {
   };
 }
 
+function requireTenant(v: unknown): string {
+  if (typeof v !== 'string' || v.trim() === '') throw new Error('tenant is required');
+  return v.trim();
+}
+
+function parseJobId(v: unknown): number {
+  const id = typeof v === 'number' ? v : Number(v);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('id must be a positive integer');
+  return id;
+}
+
+function parseEpochs(v: unknown, def: number, max: number): number {
+  const n = v === undefined ? def : v;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > max) throw new Error(`epochs must be an integer between 1 and ${max}`);
+  return n;
+}
+
+function parsePageOffset(raw: string | null): number {
+  if (raw == null || raw === '') return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) throw new Error('offset must be a non-negative integer');
+  return n;
+}
+
+function parseDiffLimit(raw: string | null): number {
+  if (raw == null || raw === '') return DIFF_PAGE_DEFAULT;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > DIFF_PAGE_MAX) throw new Error(`limit must be an integer between 1 and ${DIFF_PAGE_MAX}`);
+  return n;
+}
+
 export async function startServe(o: ServeOpts = {}): Promise<{ port: number; close(): void; url: string }> {
   const dbPath = resolveDbPath(o.db);
   const db = openDb(dbPath);
+  const manager = createJobManager(db, dbPath);
   sweepStaleStage(STAGE_ROOT, 24 * 3600 * 1000); // reclaim staged uploads left by servers that died mid-upload
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    applySecurityHeaders(res);
     try {
       // The POST routes change state, and any web page can fire a cross-site POST
       // at 127.0.0.1 even without reading the response - reject foreign Host headers.
@@ -561,6 +531,13 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
       // Browsers omit a default :80 from Host - accept the bare names on port 80.
       if (host !== `127.0.0.1:${addr.port}` && host !== `localhost:${addr.port}` && !(addr.port === 80 && (host === '127.0.0.1' || host === 'localhost'))) {
         return sendError(res, 403, 'forbidden - the dashboard is local-only', 'forbidden');
+      }
+      // reject browser cross-origin writes: fetch metadata and Origin must both match this loopback server
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+        const site = req.headers['sec-fetch-site'];
+        if ((site && site !== 'same-origin' && site !== 'none') || !originAllowed(req.headers.origin, addr.port)) {
+          return sendError(res, 403, 'cross-site requests are not accepted', 'forbidden');
+        }
       }
       // optional shared-password auth: the app shell loads, then the UI prompts
       const password = o.password ?? process.env.VENATIC_PASSWORD ?? '';
@@ -573,25 +550,47 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         }
       }
       switch (true) {
-        case req.method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site':
-          // a webpage can silently POST here (no preflight); nothing legitimate does it
-          return sendError(res, 403, 'cross-site requests are not accepted', 'forbidden');
         case req.method === 'POST' && url.pathname === '/api/stage':
           return sendJson(res, 200, await handleStage(req, o, url));
-        case req.method === 'POST' && url.pathname === '/api/import':
-          return sendJson(res, 200, await handleImport(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportBody));
-        case req.method === 'POST' && url.pathname === '/api/import-preview':
-          return sendJson(res, 200, await handleImportPreview(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportPreviewBody));
+        case req.method === 'POST' && url.pathname === '/api/import': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportBody;
+          const tenant = requireTenant(b.tenant);
+          if (typeof b.path !== 'string' || b.path.trim() === '') throw new Error('path is required');
+          const job = enqueueJob(db, { tenant, kind: 'import', payload: { ...b, tenant } });
+          return sendJson(res, 202, { ok: true, job });
+        }
+        case req.method === 'POST' && url.pathname === '/api/import-preview': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as ImportPreviewBody;
+          const tenant = requireTenant(b.tenant);
+          if (typeof b.path !== 'string' || b.path.trim() === '') throw new Error('path is required');
+          const job = enqueueJob(db, { tenant, kind: 'import_preview', payload: { ...b, tenant } });
+          return sendJson(res, 202, { ok: true, job });
+        }
         case req.method === 'POST' && url.pathname === '/api/import-sample':
           return sendJson(res, 200, handleImportSample(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as SampleBody));
         case req.method === 'POST' && url.pathname === '/api/demo-tenant':
           return sendJson(res, 200, handleDemoTenant(db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as DemoBody));
-        case req.method === 'POST' && url.pathname === '/api/ml-train':
-          return sendJson(res, 200, await handleMlTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody));
-        case req.method === 'POST' && url.pathname === '/api/ml-lines-train':
-          return sendJson(res, 200, await handleMlLinesTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as LinesTrainBody));
-        case req.method === 'POST' && url.pathname === '/api/ml-proto-train':
-          return sendJson(res, 200, await handleProtoTrain(db, o.db, (JSON.parse((await readBody(req)) || '{}') ?? {}) as ProtoTrainBody));
+        case req.method === 'POST' && url.pathname === '/api/ml-train': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody;
+          const tenant = requireTenant(b.tenant);
+          const epochs = parseEpochs(b.epochs, 60, 500);
+          const job = enqueueJob(db, { tenant, kind: 'ml_train', payload: { ...b, tenant, epochs } });
+          return sendJson(res, 202, { ok: true, job });
+        }
+        case req.method === 'POST' && url.pathname === '/api/ml-lines-train': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody;
+          const tenant = requireTenant(b.tenant);
+          const epochs = parseEpochs(b.epochs, 20, 200);
+          const job = enqueueJob(db, { tenant, kind: 'ml_lines_train', payload: { ...b, tenant, epochs } });
+          return sendJson(res, 202, { ok: true, job });
+        }
+        case req.method === 'POST' && url.pathname === '/api/ml-proto-train': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as TrainBody;
+          const tenant = requireTenant(b.tenant);
+          const epochs = parseEpochs(b.epochs, 20, 200);
+          const job = enqueueJob(db, { tenant, kind: 'ml_proto_train', payload: { ...b, tenant, epochs } });
+          return sendJson(res, 202, { ok: true, job });
+        }
         case url.pathname === '/api/proto-scan': {
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
@@ -620,14 +619,31 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         }
         case req.method === 'POST' && url.pathname === '/api/brief':
           return sendJson(res, 200, await handleBrief((JSON.parse((await readBody(req)) || '{}') ?? {}) as BriefBody));
-        case url.pathname === '/':
-          return sendFile(res, asset('app.html'), 'text/html; charset=utf-8');
+        case url.pathname === '/': {
+          const built = join(HERE, 'app.html');
+          const html = existsSync(built) ? readFileSync(built, 'utf8') : assembleAppHtml();
+          res.setHeader('content-security-policy', cspForHtml(html));
+          return sendHtml(res, html);
+        }
         case url.pathname === '/chart.umd.js':
           return sendFile(res, asset('chart.umd.js'), 'text/javascript; charset=utf-8');
         case url.pathname === '/api/tenants':
           return sendJson(res, 200, listTenants(db));
         case url.pathname === '/api/datasets':
           return sendJson(res, 200, listDatasets(db, url.searchParams.get('tenant') ?? undefined));
+        case req.method === 'GET' && url.pathname === '/api/diagnostics':
+          return sendJson(res, 200, doctorReport(db, dbPath));
+        case req.method === 'GET' && url.pathname === '/api/activity': {
+          const raw = url.searchParams.get('limit');
+          const limit = raw == null || raw === '' ? 50 : Number(raw);
+          if (!Number.isFinite(limit)) throw new Error('limit must be a number');
+          return sendJson(res, 200, listActivityPage(db, {
+            tenant: url.searchParams.get('tenant') ?? undefined,
+            kind: url.searchParams.get('kind') ?? undefined,
+            limit,
+            offset: parsePageOffset(url.searchParams.get('offset')),
+          }));
+        }
         case url.pathname === '/api/models': {
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
@@ -646,7 +662,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         }
         case url.pathname === '/api/diff': {
           const { from, to } = resolveDiffPair(db, url);
-          return sendJson(res, 200, diffPayload(db, from, to));
+          return sendJson(res, 200, diffPayload(db, from, to, parseDiffLimit(url.searchParams.get('limit')), parsePageOffset(url.searchParams.get('offset'))));
         }
         case url.pathname === '/api/diff-csv': {
           const { from, to } = resolveDiffPair(db, url);
@@ -803,7 +819,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const rawLimit = url.searchParams.get('limit');
           const limit = rawLimit == null || rawLimit === '' ? 20 : Number(rawLimit);
           if (!Number.isFinite(limit)) throw new Error('limit must be a number');
-          return sendJson(res, 200, listScheduleRuns(db, tenant, scheduleId, limit));
+          return sendJson(res, 200, listScheduleRunsPage(db, tenant, scheduleId, limit, parsePageOffset(url.searchParams.get('offset'))));
         }
         case req.method === 'POST' && url.pathname === '/api/schedules': {
           const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; hunt?: unknown; label?: unknown; everyMinutes?: unknown };
@@ -826,10 +842,50 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
         }
         case req.method === 'POST' && url.pathname === '/api/schedules/run': {
           const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
-          if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
-          const id = typeof b.id === 'number' ? b.id : Number(b.id);
-          if (!findSchedule(db, b.tenant.trim(), id)) throw new Error(`no schedule #${id}`);
-          return sendJson(res, 200, await runSchedule(db, dbPath, id));
+          const tenant = requireTenant(b.tenant);
+          const id = parseJobId(b.id);
+          if (!findSchedule(db, tenant, id)) throw new Error(`no schedule #${id}`);
+          const job = enqueueScheduleJob(db, tenant, id);
+          return sendJson(res, 202, { ok: true, job });
+        }
+        case req.method === 'POST' && url.pathname === '/api/run-all': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; label?: unknown };
+          const tenant = requireTenant(b.tenant);
+          if (b.label !== undefined && b.label !== null && typeof b.label !== 'string') throw new Error('label must be a string');
+          const job = enqueueJob(db, { tenant, kind: 'run_all', payload: { tenant, label: typeof b.label === 'string' ? b.label : null } });
+          return sendJson(res, 202, { ok: true, job });
+        }
+        case req.method === 'GET' && url.pathname === '/api/jobs': {
+          const tenant = url.searchParams.get('tenant') ?? '';
+          if (!tenant) throw new Error('tenant is required');
+          const raw = url.searchParams.get('limit');
+          const limit = raw == null || raw === '' ? 50 : Number(raw);
+          if (!Number.isFinite(limit)) throw new Error('limit must be a number');
+          return sendJson(res, 200, listJobsPage(db, tenant, limit, parsePageOffset(url.searchParams.get('offset'))));
+        }
+        case req.method === 'GET' && url.pathname === '/api/job': {
+          const tenant = url.searchParams.get('tenant') ?? '';
+          if (!tenant) throw new Error('tenant is required');
+          const job = getJob(db, tenant, parseJobId(url.searchParams.get('id')));
+          if (!job) return sendError(res, 404, 'job not found', 'not_found');
+          return sendJson(res, 200, job);
+        }
+        case req.method === 'POST' && url.pathname === '/api/jobs/cancel': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const id = parseJobId(b.id);
+          const { job, wasRunning } = cancelJob(db, tenant, id);
+          if (wasRunning) manager.kill(id);
+          if (job.kind === 'schedule') {
+            const sid = Number(job.payload.scheduleId);
+            if (Number.isInteger(sid) && sid > 0) recordScheduleFailure(db, tenant, sid, new Date().toISOString(), 'cancelled by operator');
+          }
+          return sendJson(res, 200, { ok: true, job });
+        }
+        case req.method === 'POST' && url.pathname === '/api/jobs/retry': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          const job = retryJob(db, requireTenant(b.tenant), parseJobId(b.id));
+          return sendJson(res, 200, { ok: true, job });
         }
         case url.pathname === '/api/hunts': {
           const tenant = url.searchParams.get('tenant');
@@ -864,6 +920,9 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; path?: unknown; replace?: boolean };
           if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
           if (typeof b.path !== 'string' || b.path.trim() === '') throw new Error('path is required');
+          const st = statSync(b.path);
+          if (!st.isFile()) throw new Error('inventory path must be a regular file');
+          if (st.size > MAX_INVENTORY_BYTES) throw httpErr(413, 'inventory file exceeds the 50 MB limit');
           const rows = readXlsx(readFileSync(b.path));
           return sendJson(res, 200, { ok: true, ...importInventory(db, b.tenant.trim(), rows, { replace: b.replace === true }) });
         }
@@ -939,6 +998,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
             from: url.searchParams.get('from'),
             to: url.searchParams.get('to'),
             limit,
+            offset: parsePageOffset(url.searchParams.get('offset')),
           }));
         }
         default:
@@ -959,18 +1019,19 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
   });
   const port = (server.address() as AddressInfo).port; // port 0 -> actual ephemeral port
   const url = `http://127.0.0.1:${port}`;
+  manager.start();
   let timer: ReturnType<typeof setInterval> | undefined;
   if (o.schedulerMs !== 0) {
-    let busy = false;
-    timer = setInterval(() => {
-      if (busy) return;
-      busy = true;
-      void runDueSchedules(db, dbPath).catch(() => {}).finally(() => { busy = false; });
-    }, o.schedulerMs ?? 60_000);
+    const tick = (): void => {
+      try { enqueueDueSchedules(db); } catch { /* next tick retries */ }
+    };
+    tick();
+    timer = setInterval(tick, o.schedulerMs ?? 60_000);
     timer.unref?.();
   }
   const close = (): void => {
     if (timer) clearInterval(timer);
+    manager.stop();
     server.close();
     db.close();
   };

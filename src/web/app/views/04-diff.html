@@ -1,0 +1,17 @@
+  <section id="tab-diff" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-diff" hidden>
+    <p class="purpose">Compare a known-good baseline against a newer window - new DNS names or event destinations are the first look at fresh infrastructure, good or bad.</p>
+    <div class="toolbar">
+      <label class="lbl" for="diffFrom">baseline</label>
+      <select id="diffFrom"></select>
+      <span class="help" tabindex="0" title="The known-good baseline - defaults to the oldest dataset of the same kind.">?</span>
+      <label class="lbl" for="diffTo">&rarr; incoming</label>
+      <select id="diffTo"></select>
+      <span class="help" tabindex="0" title="The dataset to compare against the baseline - defaults to the newest of the same kind.">?</span>
+      <button id="runDiff" class="primary">Diff</button>
+      <button id="diffExport" type="button" disabled>download CSV</button>
+      <span class="help" tabindex="0" title="Compares two DNS baselines by hostname or two event datasets by destination (dst_host when present, else dst_ip), flagging new, removed and changed counts. Download exports the full diff as CSV.">?</span>
+    </div>
+    <div id="diffExportOut" aria-live="polite"></div>
+    <div id="diffOut"></div>
+  </section>
+

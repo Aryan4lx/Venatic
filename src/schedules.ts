@@ -4,6 +4,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { HUNT_NAMES, getHunt } from './huntcatalog.js';
 import { huntPayload } from './huntpayload.js';
+import { activeJobForRef, enqueueJob, hasActiveJob, type Job } from './jobs.js';
+import { recordActivity } from './activity.js';
 
 export interface Schedule {
   id: number;
@@ -163,17 +165,38 @@ export function removeSchedule(db: DatabaseSync, tenant: string, id: number): bo
 
 const RUN_SELECT = 'SELECT id, schedule_id AS scheduleId, tenant, run_at AS runAt, status, dataset, total, message FROM schedule_runs';
 
-export function listScheduleRuns(db: DatabaseSync, tenant: string, scheduleId?: number, limit = 20): ScheduleRunRecord[] {
+export interface ScheduleRunPage {
+  rows: ScheduleRunRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** One bounded page of schedule run history plus the matching total. */
+export function listScheduleRunsPage(db: DatabaseSync, tenant: string, scheduleId?: number, limit = 20, offset = 0): ScheduleRunPage {
   ensureTables(db);
   const n = Math.min(100, Math.max(1, Math.trunc(limit) || 20));
+  const off = Math.max(0, Math.trunc(offset) || 0);
+  const count = scheduleId == null
+    ? db.prepare('SELECT COUNT(*) AS n FROM schedule_runs WHERE tenant = ?').get(tenant)
+    : db.prepare('SELECT COUNT(*) AS n FROM schedule_runs WHERE tenant = ? AND schedule_id = ?').get(tenant, scheduleId);
   const rows = scheduleId == null
-    ? db.prepare(`${RUN_SELECT} WHERE tenant = ? ORDER BY id DESC LIMIT ?`).all(tenant, n)
-    : db.prepare(`${RUN_SELECT} WHERE tenant = ? AND schedule_id = ? ORDER BY id DESC LIMIT ?`).all(tenant, scheduleId, n);
+    ? db.prepare(`${RUN_SELECT} WHERE tenant = ? ORDER BY id DESC LIMIT ? OFFSET ?`).all(tenant, n, off)
+    : db.prepare(`${RUN_SELECT} WHERE tenant = ? AND schedule_id = ? ORDER BY id DESC LIMIT ? OFFSET ?`).all(tenant, scheduleId, n, off);
   // SAFETY: RUN_SELECT aliases exactly the columns declared on ScheduleRunRecord.
-  return (rows as unknown as ScheduleRunRecord[]).map((r) => ({
-    ...r,
-    status: r.status === 'ok' ? 'ok' : 'error',
-  }));
+  return {
+    rows: (rows as unknown as ScheduleRunRecord[]).map((r) => ({
+      ...r,
+      status: r.status === 'ok' ? 'ok' : 'error',
+    })),
+    total: Number((count as { n?: number } | undefined)?.n ?? 0),
+    limit: n,
+    offset: off,
+  };
+}
+
+export function listScheduleRuns(db: DatabaseSync, tenant: string, scheduleId?: number, limit = 20): ScheduleRunRecord[] {
+  return listScheduleRunsPage(db, tenant, scheduleId, limit).rows;
 }
 
 function recordScheduleRun(
@@ -193,8 +216,13 @@ function recordScheduleRun(
   )`).run(tenant, scheduleId, tenant, scheduleId, MAX_RUNS_PER_SCHEDULE);
 }
 
-function countFindings(payload: unknown): { dataset: string; total: number } {
-  const p = (payload && typeof payload === 'object' ? payload : {}) as { dataset?: { label?: unknown }; findings?: unknown };
+function countFindings(payload: unknown): { dataset: string; total: number; skipped: number } {
+  const p = (payload && typeof payload === 'object' ? payload : {}) as {
+    dataset?: { label?: unknown };
+    findings?: unknown;
+    suppressed?: unknown;
+    belowThreshold?: unknown;
+  };
   const dataset = typeof p.dataset?.label === 'string' ? p.dataset.label : '';
   const f = p.findings;
   let total = 0;
@@ -204,7 +232,32 @@ function countFindings(payload: unknown): { dataset: string; total: number } {
     if (Array.isArray(o.rows)) total = o.rows.length;
     else if (Array.isArray(o.clusters)) total = o.clusters.length;
   }
-  return { dataset, total };
+  const suppressed = typeof p.suppressed === 'number' ? p.suppressed : 0;
+  const below = typeof p.belowThreshold === 'number' ? p.belowThreshold : 0;
+  return { dataset, total, skipped: suppressed + below };
+}
+
+/** record an interrupted/cancelled scheduled attempt so the cadence does not immediately re-fire it */
+export function recordScheduleFailure(db: DatabaseSync, tenant: string, scheduleId: number, at: string, message: string): boolean {
+  ensureTables(db);
+  const row = db.prepare('SELECT hunt, label FROM hunt_schedules WHERE tenant = ? AND id = ?').get(tenant, scheduleId) as { hunt?: unknown; label?: unknown } | undefined;
+  const res = db.prepare(
+    "UPDATE hunt_schedules SET last_run_at = ?, last_status = 'error', last_dataset = NULL, last_total = NULL, last_message = ? WHERE tenant = ? AND id = ?",
+  ).run(at, message, tenant, scheduleId);
+  if (Number(res.changes) <= 0) return false;
+  recordScheduleRun(db, scheduleId, tenant, at, 'error', null, null, message);
+  recordActivity(db, {
+    tenant,
+    kind: 'schedule',
+    name: typeof row?.hunt === 'string' ? `schedule #${scheduleId} (${row.hunt})` : `schedule #${scheduleId}`,
+    dataset: typeof row?.label === 'string' ? row.label : null,
+    status: 'error',
+    startedAtMs: Date.now(),
+    durationMs: 0,
+    error: message,
+    message,
+  });
+  return true;
 }
 
 export function isScheduleDue(s: Schedule, nowMs: number): boolean {
@@ -222,15 +275,28 @@ export async function runSchedule(db: DatabaseSync, dbPath: string, id: number, 
   const before = getSchedule(db, schedRow.tenant, id);
   if (!before) throw new Error(`no schedule #${id}`);
   const at = new Date(nowMs).toISOString();
+  const startedAtMs = Date.now();
+  const activityName = `schedule #${id} (${before.hunt})`;
   const q = new URLSearchParams({ hunt: before.hunt });
   if (before.label) q.set('label', before.label);
   try {
     const payload = await huntPayload(db, dbPath, before.tenant, q);
-    const { dataset, total } = countFindings(payload);
+    const { dataset, total, skipped } = countFindings(payload);
     const message = `${total} finding${total === 1 ? '' : 's'}${dataset ? ` in ${dataset}` : ''}`;
     db.prepare("UPDATE hunt_schedules SET last_run_at = ?, last_status = 'ok', last_dataset = ?, last_total = ?, last_message = ? WHERE id = ?")
       .run(at, dataset || null, total, message, id);
     recordScheduleRun(db, id, before.tenant, at, 'ok', dataset || null, total, message);
+    recordActivity(db, {
+      tenant: before.tenant,
+      kind: 'schedule',
+      name: activityName,
+      dataset: dataset || before.label || null,
+      status: 'ok',
+      startedAtMs,
+      rows: total,
+      skipped,
+      message,
+    });
     const after = getSchedule(db, before.tenant, id);
     if (!after) throw new Error(`no schedule #${id}`);
     return { ok: true, schedule: after };
@@ -239,6 +305,16 @@ export async function runSchedule(db: DatabaseSync, dbPath: string, id: number, 
     db.prepare("UPDATE hunt_schedules SET last_run_at = ?, last_status = 'error', last_dataset = NULL, last_total = NULL, last_message = ? WHERE id = ?")
       .run(at, error, id);
     recordScheduleRun(db, id, before.tenant, at, 'error', null, null, error);
+    recordActivity(db, {
+      tenant: before.tenant,
+      kind: 'schedule',
+      name: activityName,
+      dataset: before.label || null,
+      status: 'error',
+      startedAtMs,
+      error,
+      message: error,
+    });
     const after = getSchedule(db, before.tenant, id);
     if (!after) throw new Error(`no schedule #${id}`);
     return { ok: false, schedule: after, error };
@@ -263,6 +339,43 @@ export async function runDueSchedules(
     results.push(await runSchedule(db, dbPath, s.id, nowMs));
   }
   return results;
+}
+
+/** enqueue one scheduled run as a background job; refuses while an active job exists for it */
+export function enqueueScheduleJob(db: DatabaseSync, tenant: string, id: number, opts: { message?: string } = {}): Job {
+  ensureTables(db);
+  const schedule = getSchedule(db, tenant, id);
+  if (!schedule) throw Object.assign(new Error(`no schedule #${id} for tenant '${tenant}'`), { statusCode: 404 });
+  const active = activeJobForRef(db, 'schedule', id);
+  if (active) throw Object.assign(new Error(`schedule #${id} already has an active job #${active.id}`), { statusCode: 409 });
+  return enqueueJob(db, {
+    tenant,
+    kind: 'schedule',
+    refId: id,
+    payload: { scheduleId: id, tenant, hunt: schedule.hunt, label: schedule.label },
+    message: opts.message ?? `schedule #${id}: ${schedule.hunt}`,
+  });
+}
+
+/** catch-up policy: each due schedule gets at most one job per poll, however many intervals were missed */
+export function enqueueDueSchedules(db: DatabaseSync, opts: { nowMs?: number; tenant?: string } = {}): Job[] {
+  ensureTables(db);
+  const nowMs = opts.nowMs ?? Date.now();
+  const rows = opts.tenant
+    ? asRows(db.prepare(`${SELECT} WHERE enabled = 1 AND tenant = ? ORDER BY id`).all(opts.tenant))
+    : asRows(db.prepare(`${SELECT} WHERE enabled = 1 ORDER BY id`).all());
+  const jobs: Job[] = [];
+  for (const row of rows) {
+    const s = rowOf(row);
+    if (!isScheduleDue(s, nowMs) || hasActiveJob(db, 'schedule', s.id)) continue;
+    const last = s.lastRunAt ? Date.parse(s.lastRunAt) : NaN;
+    const missed = Number.isFinite(last) && nowMs - last >= 2 * s.everyMinutes * 60_000;
+    const message = missed
+      ? `catch-up: schedule #${s.id} (${s.hunt}) due since ${s.lastRunAt}`
+      : `schedule #${s.id}: ${s.hunt}`;
+    jobs.push(enqueueScheduleJob(db, s.tenant, s.id, { message }));
+  }
+  return jobs;
 }
 
 /** exposed for CLI/API convenience: one schedule by id within a tenant */

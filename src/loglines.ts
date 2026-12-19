@@ -162,6 +162,7 @@ export async function trainLineAutoencoder(
   tenant: string,
   datasetLabel: string,
   epochs = 20,
+  onEpoch?: (epoch: number, total: number) => void,
 ): Promise<LineTrainResult> {
   if (!Number.isInteger(epochs) || epochs < 1 || epochs > 200) throw new Error('epochs must be an integer between 1 and 200');
   const lines = rawLines(db, datasetId, MAX_TRAIN_LINES);
@@ -191,7 +192,10 @@ export async function trainLineAutoencoder(
     ],
   });
   model.compile({ optimizer: tf.train.adam(0.01), loss: 'categoricalCrossentropy' });
-  const history = await model.fit(xs, ys, { epochs, batchSize: 16, shuffle: true, verbose: 0 });
+  const history = await model.fit(xs, ys, {
+    epochs, batchSize: 16, shuffle: true, verbose: 0,
+    callbacks: onEpoch ? { onEpochEnd: async (epoch) => { onEpoch(epoch + 1, epochs); } } : undefined,
+  });
   const finalLoss = history.history.loss ? Number(history.history.loss[history.history.loss.length - 1]) : NaN;
   interface SavedArtifacts {
     modelTopology: unknown;

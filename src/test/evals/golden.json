@@ -1,0 +1,528 @@
+{
+  "beaconing": {
+    "findings": [
+      {
+        "src_ip": "10.0.0.5",
+        "dst_ip": "203.0.113.66",
+        "dst_port": 443,
+        "conns": 30,
+        "meanIntervalMs": 59977,
+        "jitterMs": 697,
+        "cv": 0.011614455685679849,
+        "sizeCv": 0,
+        "score": 74
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "fft-beacons": {
+    "findings": [
+      {
+        "src_ip": "10.0.0.5",
+        "dst_ip": "198.51.100.9",
+        "dst_port": 443,
+        "conns": 140,
+        "spanMs": 171931009,
+        "periodMs": 1116435,
+        "peakRatio": 9.2,
+        "score": 84
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "long-conns": {
+    "findings": [
+      {
+        "src_ip": "10.0.1.2",
+        "dst_ip": "198.51.100.9",
+        "dst_port": 8443,
+        "proto": "tcp",
+        "durationMs": 7200000,
+        "bytesSent": null,
+        "bytesRecv": null
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "volume": {
+    "findings": [
+      {
+        "ip": "10.9.9.9",
+        "bytes": 30000000000,
+        "conns": 30,
+        "medianRatio": 28846.153846153848
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "dnstunnel": {
+    "findings": [
+      {
+        "base": "evil-c2.net",
+        "uniqueQnames": 60,
+        "conns": 60,
+        "nxRatio": 0.3333333333333333,
+        "txtShare": 0.5,
+        "maxLabelLen": 24,
+        "avgEntropy": 3.4644714770092313,
+        "score": 42
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "dns-clusters": {
+    "findings": [
+      {
+        "cluster": 0,
+        "size": 15,
+        "meanEntropy": 3.9447772735152706,
+        "meanMaxLabel": 6,
+        "meanDigitRatio": 0.16349206349206347,
+        "meanRarity": 0.8964912280701756,
+        "weirdness": 1.95,
+        "samples": [
+          "a7.zy9x2m.badguy.net",
+          "c11.zy9x2m.badguy.net",
+          "d0.zy9x2m.badguy.net",
+          "f4.zy9x2m.badguy.net",
+          "h8.zy9x2m.badguy.net"
+        ]
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "lateral": {
+    "findings": [
+      {
+        "src_ip": "10.0.1.50",
+        "dst_ip": "10.9.9.9",
+        "dst_port": 445,
+        "conns": 3,
+        "bytes": 300,
+        "firstSeenMs": 80000,
+        "crossSubnet": true,
+        "score": 80
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "scan": {
+    "findings": [
+      {
+        "src_ip": "10.0.0.5",
+        "pairs": 120,
+        "ports": 10,
+        "conns": 120,
+        "score": 90,
+        "samples": [
+          "10.0.1.1:20",
+          "10.0.1.1:23",
+          "10.0.1.1:26"
+        ],
+        "detail": "120 distinct (host, port) pairs across 10 ports, 100% tiny/empty responses - host sweep (T1046)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "transfer": {
+    "findings": [
+      {
+        "src_ip": "10.0.0.5",
+        "uri": "/x.exe",
+        "bytes_recv": 3000000,
+        "new_dsts": [
+          "10.0.1.99"
+        ],
+        "first_dst": "10.0.1.99",
+        "delta_ms": 200000,
+        "score": 75,
+        "detail": "3.0 MB payload download (/x.exe) then first-ever contact with 1 new dst, first after 200s - dropper or staged movement (T1105)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "exfil": {
+    "findings": [
+      {
+        "src_ip": "10.0.0.5",
+        "dst_ip": "198.51.100.20",
+        "sent": 10000000,
+        "recv": 250000,
+        "conns": 5,
+        "ratio": 40,
+        "score": 70,
+        "detail": "sent 10.0 MB to external host receiving 0.3 MB back (40.0:1) across 5 conns - upload-dominant outbound flow (T1041)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "policy": {
+    "findings": [
+      {
+        "kind": "client-as-server",
+        "src_ip": "10.0.0.9",
+        "dst_ip": null,
+        "dst_port": null,
+        "conns": 2,
+        "score": 60,
+        "detail": "2 distinct peers sent service-port traffic to this client (workstation exposing services)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "gaps": {
+    "findings": [
+      {
+        "ip": "10.0.0.77",
+        "direction": "new",
+        "presentIn": "week2",
+        "absentIn": "week1",
+        "firstSeenMs": 2001,
+        "lastSeenMs": 2001,
+        "conns": 1,
+        "score": 40,
+        "detail": "appeared in week2 - not seen in week1 (1 conns)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "web": {
+    "findings": [
+      {
+        "kind": "404-burst",
+        "src_ip": "10.0.0.5",
+        "dst_ip": null,
+        "conns": 22,
+        "score": 55,
+        "samples": [
+          "/wp-0.php",
+          "/wp-1.php",
+          "/wp-10.php"
+        ],
+        "detail": "22 requests returned 404 - scanning for paths"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "ddns-c2": {
+    "findings": [
+      {
+        "domain": "hopto.org",
+        "subdomains": 1,
+        "conns": 5,
+        "srcs": 1,
+        "txtShare": 0,
+        "score": 70,
+        "detail": "5 queries for 1 name(s) under dynamic-DNS domain hopto.org from 1 source(s) - possible C2 over dynamic DNS (T1071.004)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "resp-outlier": {
+    "findings": [
+      {
+        "host": "intranet.example",
+        "uri": "/app/index.php?export=all",
+        "form": "large",
+        "reqs": 11,
+        "srcs": 2,
+        "medianRecv": 3000,
+        "score": 80,
+        "detail": "200 response of 19.1 MB vs 2.9 KB median for /app/index.php - possible successful injection / data dump (T1190)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "pcr": {
+    "findings": [
+      {
+        "host": "10.0.0.5",
+        "pcr": 0.9801999801999802,
+        "sent": 50005000,
+        "recv": 500000,
+        "conns": 11,
+        "form": "network",
+        "score": 89,
+        "detail": "PCR +0.98 across 11 flows (47.7 MB out vs 488.3 KB in) - upload-dominant host (T1041)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "ingress": {
+    "findings": [
+      {
+        "src_ip": "203.0.113.50",
+        "dsts": 2,
+        "conns": 5,
+        "ports": [
+          22,
+          3389
+        ],
+        "bytes": 0,
+        "firstSeenMs": 1000,
+        "score": 70,
+        "detail": "2 internal host(s) on remote-service port(s) 22/3389 across 5 session(s) - exposed remote access from outside (T1133)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "rare-uri": {
+    "findings": [
+      {
+        "uri": "/admin/backup.zip",
+        "srcs": 1,
+        "reqs": 1,
+        "sampleSrc": "10.0.0.5",
+        "sensitive": true,
+        "score": 65,
+        "detail": "requested 1 time(s) dataset-wide from 1 source(s) - rare endpoint: one-off probe, forgotten admin path, or data drop (T1190)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "dga": {
+    "findings": [
+      {
+        "src_ip": "10.0.0.5",
+        "queries": 60,
+        "nxDomains": 60,
+        "uniqueQnames": 60,
+        "nxShare": 1,
+        "uniqueShare": 1,
+        "score": 80,
+        "detail": "60 queries, 60 NXDOMAIN (100%), 60 unique names - one source churning mostly-unique failing lookups: DGA beacon or failed-resolution scan (T1568.002)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "auth-brute": {
+    "findings": [
+      {
+        "src": "10.0.0.9",
+        "host": "desktop-ex01.example",
+        "failures": 20,
+        "successes": 0,
+        "total": 20,
+        "share": 1,
+        "score": 70,
+        "detail": "20 auth failures (401/403) of 20 requests vs 0 successes - failure-flood against one server: brute force or credential stuffing (T1110)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "fast-flux": {
+    "findings": [
+      {
+        "qname": "flux.evil-c2.net",
+        "lookups": 8,
+        "distinctIps": 4,
+        "churn": 1,
+        "score": 60,
+        "detail": "fast-flux infrastructure: 4 distinct IPs across 8 lookups, answer sets churn 100% (T1568.001)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "misconfig": {
+    "findings": [
+      {
+        "kind": "dns-bypass",
+        "src_ip": "10.0.0.5",
+        "dst_ip": "1.1.1.1",
+        "dst_port": 53,
+        "zones": null,
+        "peers": 2,
+        "conns": 2,
+        "bytes": 360,
+        "score": 60,
+        "detail": "queried 2 external DNS resolver(s) directly (e.g. 1.1.1.1) across 2 query event(s) - bypasses internal resolvers and DNS filtering (check DHCP/DNS settings)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "intel": {
+    "findings": [
+      {
+        "indicator": "evil.com",
+        "kind": "domain",
+        "note": "",
+        "matched": "c2.evil.com",
+        "via": "hostname",
+        "count": 1,
+        "firstTs": 1000,
+        "lastTs": 1000,
+        "clients": [
+          "10.0.0.5"
+        ]
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "coverage": {
+    "findings": [
+      {
+        "kind": "dns-dark",
+        "range": "10.1.1.0/24",
+        "score": 60,
+        "detail": "range is traffic-visible but no DNS query data from any source covers it - DNS blind spot"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "chokepoints": {
+    "findings": [
+      {
+        "kind": "range-funnel",
+        "range": "10.1.1.0/24",
+        "score": 70,
+        "detail": "3 of 4 external-reaching hosts in 10.1.1.0/24 likely egress via 10.1.0.1 - visibility depends on what sensors see at that hop"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "inventory": {
+    "findings": [
+      {
+        "kind": "undeclared-ip",
+        "subject": "10.9.9.9",
+        "score": 80,
+        "detail": "internal host observed in traffic or Zeek asset logs is not covered by the declared inventory - unknown asset or stale sheet"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "drift": {
+    "findings": [
+      {
+        "kind": "new-host",
+        "subject": "10.9.9.9",
+        "score": 70,
+        "detail": "first seen in 'subject-week' (2 conns); not in declared inventory"
+      },
+      {
+        "kind": "new-pair",
+        "subject": "10.7.0.1|10.9.9.9",
+        "score": 55,
+        "detail": "first pair in 'subject-week'; not in declared inventory"
+      },
+      {
+        "kind": "new-pair",
+        "subject": "10.9.9.9|203.0.113.9",
+        "score": 55,
+        "detail": "first pair in 'subject-week'; not in declared inventory"
+      }
+    ],
+    "tp": 3,
+    "fp": 0
+  },
+  "peers": {
+    "findings": [
+      {
+        "kind": "peer-outlier",
+        "subject": "10.7.0.9",
+        "score": 60,
+        "detail": "unlike its 'workstation @ hq' peer group: bytes/conn 10000 vs peer median 200; declared as PC-09"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "epochs": {
+    "findings": [
+      {
+        "kind": "host-gone",
+        "subject": "10.7.0.5",
+        "score": 60,
+        "detail": "active in 2026-W03, 2026-W04 but absent from latest week 2026-W05 (2 prior weeks); declared as OLDPC (workstation, HQ)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "ml-anomaly": {
+    "findings": [
+      {
+        "ip": "10.0.0.250"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "ml-lines": {
+    "findings": [
+      {
+        "line": "type=\"traffic\" action=\"deny\" srcip=172.20.21.40 dstip=198.51.100.9 policyid=0 msg=\"unknown operand kernel rejection audit failure\""
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "iso-forest": {
+    "findings": [
+      {
+        "ip": "10.0.1.200",
+        "score": 95,
+        "conns": 120,
+        "topDeviations": [
+          {
+            "feature": "conns",
+            "z": 3.61
+          },
+          {
+            "feature": "distinct_dst",
+            "z": 3.61
+          }
+        ]
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "ensemble": {
+    "findings": [
+      {
+        "hunt": "inventory",
+        "subject": "10.0.0.5",
+        "score": 80,
+        "detail": "undeclared-ip: internal host observed in traffic or Zeek asset logs is not covered by the declared inventory - unknown asset or stale sheet",
+        "detectorVersion": "inventory@1",
+        "evidence": [
+          {
+            "dataset": "events1",
+            "datasetKind": "events",
+            "hunt": "inventory",
+            "subject": "10.0.0.5"
+          }
+        ]
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  }
+}
