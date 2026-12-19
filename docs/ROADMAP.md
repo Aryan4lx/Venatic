@@ -293,6 +293,17 @@ M = a few sessions, L = multi-session.
   resolver abuse), TLS/HTTP, identity/auth (password spray, impossible travel),
   exfil, lateral movement, and cloud control-plane hunts. Add only with
   labeled fixtures and clear false-positive controls.
+  Shipped slice: `dns-lookalike` (homoglyph, Punycode, typosquat, combosquat
+  against brand list; real brands and unrelated names stay quiet),
+  `auth-spray` (one source failing many identity accounts across Entra, O365
+  UAL and CloudTrail ConsoleLogin), `cloud-control` (root activity, audit
+  tamper, credential/permission changes, public exposure; failed calls
+  ignored), and `impossible-travel` (same account succeeding from different
+  countries faster than travel allows, haversine speed from Entra geo
+  coordinates; failed and same-country sign-ins stay quiet). Each has a
+  labeled eval fixture and golden output. DNS resolver bypass is already
+  covered by the `misconfig` hunt (`dns-bypass`). Remaining: TLS/HTTP hunts
+  only once a TLS connector exposes SNI/certificate fields.
 - [ ] **P3.7 Reproducible investigation exports.** Save/export a run manifest
   (dataset IDs, hunt versions, thresholds, filters, feedback) and optionally
   render a shareable Markdown/HTML report for a ticket. Keep notebook starter

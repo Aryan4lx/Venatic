@@ -121,6 +121,14 @@ function renderCloudControl(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.category)}</td><td><b>${esc(r.actor)}</b></td><td>${esc(r.action)}</td><td>${esc(r.src_ip)}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+function renderImpossibleTravel(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Impossible travel (${rows.length})`, `
+    <p class="hint">the same account signing in successfully from different countries faster than commercial travel allows (T1078). Failed attempts and same-country sign-ins stay quiet.</p>
+    <table><tr><th>score</th><th>user</th><th>from</th><th>to</th><th class="num">gap</th><th class="num">distance</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.user)}</b></td><td>${esc([r.fromCity, r.fromCountry].filter(Boolean).join(', '))}</td><td>${esc([r.toCity, r.toCountry].filter(Boolean).join(', '))}</td><td class="num">${r.gapMinutes}m</td><td class="num">${r.distanceKm === null ? '-' : `${r.distanceKm.toLocaleString()} km`}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
 const HUNT_RENDERERS = {
   beaconing: (r) => renderBeaconing(r.findings),
   'fft-beacons': (r) => renderFftBeacons(r.findings),
@@ -145,6 +153,7 @@ const HUNT_RENDERERS = {
   'dns-lookalike': (r) => renderDnsLookalike(r.findings),
   'auth-spray': (r) => renderAuthSpray(r.findings),
   'cloud-control': (r) => renderCloudControl(r.findings),
+  'impossible-travel': (r) => renderImpossibleTravel(r.findings),
   'fast-flux': (r) => renderFastFlux(r.findings),
   misconfig: (r) => renderMisconfig(r.findings),
   intel: (r) => renderIntelHits(r.findings),

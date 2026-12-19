@@ -76,6 +76,8 @@ import {
   renderAuthSpray,
   huntCloudControl,
   renderCloudControl,
+  huntImpossibleTravel,
+  renderImpossibleTravel,
   huntFastFlux,
   renderFastFlux,
   huntIsoForest,
@@ -732,6 +734,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'cloud-control':
         renderCloudControl(keep('cloud-control', huntCloudControl(db, ds.id, { limit })), opts);
+        break;
+      case 'impossible-travel':
+        renderImpossibleTravel(keep('impossible-travel', huntImpossibleTravel(db, ds.id, { limit })), opts);
         break;
       case 'fast-flux':
         renderFastFlux(keep('fast-flux', huntFastFlux(db, ds.id, { limit })), opts);

@@ -1,7 +1,7 @@
 // Ensemble hunt: run every detector, merge into one ranked triage queue.
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntFastFlux, huntIsoForest } from './hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
 import { huntMisconfig } from './misconfig.js';
 import { tenantRanges } from './ranges.js';
@@ -107,6 +107,9 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const p of huntCloudControl(db, datasetId, { limit: 10 })) {
     rows.push({ hunt: 'cloud-control', subject: `${p.actor} ${p.action}`, score: p.score, detail: p.detail });
+  }
+  for (const p of huntImpossibleTravel(db, datasetId, { limit: 10 })) {
+    rows.push({ hunt: 'impossible-travel', subject: p.user, score: p.score, detail: p.detail });
   }
   for (const p of huntFastFlux(db, datasetId, { limit: 10 })) {
     rows.push({ hunt: 'fast-flux', subject: p.qname, score: p.score, detail: p.detail });

@@ -26,6 +26,7 @@ export type HuntRendererKey =
   | 'auth-spray'
   | 'dns-lookalike'
   | 'cloud-control'
+  | 'impossible-travel'
   | 'fast-flux'
   | 'iso-forest'
   | 'misconfig'
@@ -417,6 +418,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     supportsThresholds: true,
     supportsSchedules: true,
     renderer: 'cloud-control',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '',
+  },
+  {
+    id: 'impossible-travel',
+    label: 'Impossible travel',
+    family: 'auth',
+    purpose: 'One identity account signing in from different countries faster than travel allows.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'impossible-travel',
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '',

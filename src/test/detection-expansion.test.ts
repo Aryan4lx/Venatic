@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { classifyLookalike, huntDnsLookalike, huntAuthSpray, huntCloudControl } from '../hunts.js';
+import { classifyLookalike, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel } from '../hunts.js';
 import { openDb, createDataset } from '../store.js';
 import { insertEvent } from './evals/fixtures.js';
 
@@ -77,6 +77,39 @@ test('identity spray: flags many failed accounts from one source, not shared sou
     assert.equal(f[0]?.successes, 0);
     assert.equal(f[0]?.distinctUsers, 9);
     assert.deepEqual(f[0]?.sampleUsers, ['user1@example.com', 'user2@example.com', 'user3@example.com']);
+  });
+});
+
+test('impossible travel: flags fast cross-country success from one account, ignores same-country, failed and slow hops', () => {
+  withTempDb((db, ds) => {
+    const sign = (ts: number, user: string, country: string, city: string, lat: number, lon: number, code = 0) =>
+      insertEvent(db, ds, {
+        ts,
+        src_ip: '203.0.113.70',
+        raw_line: JSON.stringify({
+          userPrincipalName: user,
+          ipAddress: '203.0.113.70',
+          status: { errorCode: code },
+          location: { countryOrRegion: country, city, geoCoordinates: { latitude: lat, longitude: lon } },
+        }),
+      });
+    // jsmith: New York then London 1h apart (~5570 km, ~5570 km/h)
+    sign(1_000_000, 'jsmith@example.com', 'US', 'New York', 40.71, -74.0);
+    sign(1_000_000 + 3600_000, 'jsmith@example.com', 'GB', 'London', 51.5, -0.12);
+    // benign: same country in a different city, plus a failed foreign attempt
+    sign(1_000_000, 'benign@example.com', 'US', 'New York', 40.71, -74.0);
+    sign(1_000_000 + 3600_000, 'benign@example.com', 'US', 'Boston', 42.36, -71.06);
+    sign(1_000_000 + 7200_000, 'benign@example.com', 'FR', 'Paris', 48.85, 2.35, 50126);
+    // slow hop: London to Paris 3h apart, ~340 km -> below the distance floor
+    sign(1_000_000, 'slow@example.com', 'GB', 'London', 51.5, -0.12);
+    sign(1_000_000 + 3 * 3600_000, 'slow@example.com', 'FR', 'Paris', 48.85, 2.35);
+    const f = huntImpossibleTravel(db, ds);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]?.user, 'jsmith@example.com');
+    assert.equal(f[0]?.fromCountry, 'US');
+    assert.equal(f[0]?.toCountry, 'GB');
+    assert.ok((f[0]?.speedKmh ?? 0) > 5000);
+    assert.ok((f[0]?.distanceKm ?? 0) > 5000);
   });
 });
 

@@ -414,6 +414,26 @@ export const EVAL_FIXTURES: EvalFixture[] = [
     },
   },
   {
+    hunt: 'impossible-travel',
+    explanation: 'One account succeeds from New York then London an hour later; same-country and failed foreign sign-ins stay quiet.',
+    adversarial: ['jsmith@example.com'],
+    benign: ['benign@example.com'],
+    setup(ctx) {
+      const ds = events(ctx);
+      const sign = (ts: number, user: string, country: string, city: string, lat: number, lon: number, code = 0) =>
+        insertEvent(ctx.db, ds, {
+          ts,
+          src_ip: '203.0.113.70',
+          raw_line: JSON.stringify({ userPrincipalName: user, ipAddress: '203.0.113.70', status: { errorCode: code }, location: { countryOrRegion: country, city, geoCoordinates: { latitude: lat, longitude: lon } } }),
+        });
+      sign(1_000_000, 'jsmith@example.com', 'US', 'New York', 40.71, -74.0);
+      sign(1_000_000 + 3600_000, 'jsmith@example.com', 'GB', 'London', 51.5, -0.12);
+      sign(1_000_000, 'benign@example.com', 'US', 'New York', 40.71, -74.0);
+      sign(1_000_000 + 3600_000, 'benign@example.com', 'US', 'Boston', 42.36, -71.06);
+      sign(1_000_000 + 7200_000, 'benign@example.com', 'FR', 'Paris', 48.85, 2.35, 50126);
+    },
+  },
+  {
     hunt: 'fast-flux',
     explanation: 'A domain returns rotating A records while a benign CDN domain keeps a stable set.',
     adversarial: ['flux.evil-c2.net'],

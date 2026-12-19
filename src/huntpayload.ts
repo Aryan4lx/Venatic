@@ -2,7 +2,7 @@
 // the same dataset resolution, suppression rules and severity thresholds.
 import type { DatabaseSync } from 'node:sqlite';
 import { getDataset, latestDataset, type Dataset } from './store.js';
-import { huntBeaconing, huntFftBeacons, huntLongConns, huntVolume, huntDnsTunnel, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntFastFlux, huntIsoForest } from './hunts.js';
+import { huntBeaconing, huntFftBeacons, huntLongConns, huntVolume, huntDnsTunnel, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
 import { huntMisconfig } from './misconfig.js';
 import { huntGaps } from './gaps.js';
@@ -243,6 +243,9 @@ async function huntPayloadInner(db: DatabaseSync, dbPath: string, tenant: string
       break;
     case 'cloud-control':
       findings = applyRows('cloud-control', huntCloudControl(db, ds.id, { limit: num('limit') }));
+      break;
+    case 'impossible-travel':
+      findings = applyRows('impossible-travel', huntImpossibleTravel(db, ds.id, { limit: num('limit') }));
       break;
     case 'fast-flux':
       findings = applyRows('fast-flux', huntFastFlux(db, ds.id, { limit: num('limit') }));

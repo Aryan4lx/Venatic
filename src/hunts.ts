@@ -2214,6 +2214,143 @@ export function renderCloudControl(f: CloudControlFinding[], o: HuntOpts): void 
   }
 }
 
+// ---------- impossible travel (T1078) ----------
+
+export interface ImpossibleTravelFinding {
+  user: string;
+  fromCountry: string;
+  toCountry: string;
+  fromCity: string;
+  toCity: string;
+  gapMinutes: number;
+  distanceKm: number | null;
+  speedKmh: number | null;
+  score: number;
+  detail: string;
+}
+
+interface GeoLoc {
+  country: string;
+  city: string;
+  lat: number | null;
+  lon: number | null;
+}
+
+function identityGeo(rec: JsonRec): GeoLoc | null {
+  const loc = getObj(ciGet(rec, 'location')) ?? rec;
+  const country = getStr(ciGet(loc, 'countryOrRegion')) ?? getStr(ciGet(loc, 'country')) ?? getStr(ciGet(rec, 'countryOrRegion'));
+  const city = getStr(ciGet(loc, 'city')) ?? '';
+  const coords = getObj(ciGet(loc, 'geoCoordinates')) ?? getObj(ciGet(rec, 'geoCoordinates'));
+  const lat = coords ? Number(ciGet(coords, 'latitude')) : NaN;
+  const lon = coords ? Number(ciGet(coords, 'longitude')) : NaN;
+  const hasCoords = Number.isFinite(lat) && Number.isFinite(lon);
+  if (!country && !hasCoords) return null;
+  return { country: (country ?? '').toUpperCase(), city, lat: hasCoords ? lat : null, lon: hasCoords ? lon : null };
+}
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(lat2 - lat1);
+  const dLon = rad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(a));
+}
+
+/** Impossible travel (T1078): the same account succeeding at sign-ins from different countries faster than commercial travel allows. Uses the location country/city and geoCoordinates from Entra sign-in style records; failed attempts and same-country sign-ins stay quiet. Without coordinates a country change within the window is reported at lower confidence. */
+export function huntImpossibleTravel(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { limit?: number; maxHours?: number; minSpeedKmh?: number } = {},
+): ImpossibleTravelFinding[] {
+  const limit = opts.limit ?? 25;
+  const maxGapMs = (opts.maxHours ?? 6) * 3600_000;
+  const minSpeedKmh = opts.minSpeedKmh ?? 900;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, ts, raw_line FROM events
+       WHERE dataset_id = ? AND ts IS NOT NULL AND raw_line IS NOT NULL
+         AND (raw_line LIKE '%userPrincipalName%' OR raw_line LIKE '%Operation%' OR raw_line LIKE '%ConsoleLogin%')
+       ORDER BY ts`,
+    )
+    .all(datasetId) as Row[];
+  const byUser = new Map<string, { ts: number; ip: string; geo: GeoLoc }[]>();
+  for (const r of rows) {
+    const rec = parseRawJson(r.raw_line);
+    if (!rec) continue;
+    const auth = identityAuth(rec);
+    if (!auth || auth.failed) continue;
+    const geo = identityGeo(rec);
+    if (!geo) continue;
+    const ts = Number(r.ts);
+    if (!Number.isFinite(ts)) continue;
+    const ip = String(r.src_ip ?? '').trim() || identityIp(rec) || '';
+    let list = byUser.get(auth.user);
+    if (!list) {
+      list = [];
+      byUser.set(auth.user, list);
+    }
+    list.push({ ts, ip, geo });
+  }
+  const findings: ImpossibleTravelFinding[] = [];
+  for (const [user, list] of byUser) {
+    let best: { prev: (typeof list)[number]; cur: (typeof list)[number]; gapMs: number; dist: number | null; speed: number | null; score: number } | null = null;
+    for (let i = 1; i < list.length; i++) {
+      const prev = list[i - 1];
+      const cur = list[i];
+      const gapMs = cur.ts - prev.ts;
+      if (gapMs < 0 || gapMs > maxGapMs) continue;
+      const a = prev.geo;
+      const b = cur.geo;
+      const countryChanged = a.country !== '' && b.country !== '' && a.country !== b.country;
+      if (!countryChanged) continue;
+      let dist: number | null = null;
+      let speed: number | null = null;
+      if (a.lat !== null && a.lon !== null && b.lat !== null && b.lon !== null) {
+        dist = haversineKm(a.lat, a.lon, b.lat, b.lon);
+        if (dist < 300) continue;
+        speed = gapMs > 0 ? dist / (gapMs / 3600_000) : Infinity;
+        if (speed < minSpeedKmh) continue;
+      }
+      const score = Math.min(95, (speed === null ? 68 : 80) + (speed !== null && speed >= 2000 ? 8 : 0) + (gapMs <= 30 * 60_000 ? 5 : 0));
+      if (!best || score > best.score || (score === best.score && (speed ?? 0) > (best.speed ?? 0))) best = { prev, cur, gapMs, dist, speed, score };
+    }
+    if (!best) continue;
+    const { prev, cur, gapMs, dist, speed, score } = best;
+    const loc = (g: GeoLoc) => [g.city, g.country].filter(Boolean).join(', ') || 'unknown location';
+    const gapMinutes = gapMs / 60_000;
+    const gapText = gapMinutes >= 60 ? `${(gapMinutes / 60).toFixed(1)}h` : `${Math.round(gapMinutes)}m`;
+    const travelText = distanceKmText(dist) + (speed === null ? '' : speed === Infinity ? ' with zero elapsed time' : ` at ${Math.round(speed).toLocaleString()} km/h`);
+    findings.push({
+      user,
+      fromCountry: prev.geo.country,
+      toCountry: cur.geo.country,
+      fromCity: prev.geo.city,
+      toCity: cur.geo.city,
+      gapMinutes: Math.round(gapMinutes),
+      distanceKm: dist === null ? null : Math.round(dist),
+      speedKmh: speed === null || speed === Infinity ? null : Math.round(speed),
+      score,
+      detail: `${user} signed in from ${loc(prev.geo)} then ${loc(cur.geo)} ${gapText} apart${travelText ? ` (${travelText})` : ''} - impossible travel (T1078)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.gapMinutes - a.gapMinutes || a.user.localeCompare(b.user));
+  return findings.slice(0, limit);
+}
+
+function distanceKmText(km: number | null): string {
+  return km === null ? '' : `${Math.round(km).toLocaleString()} km`;
+}
+
+export function renderImpossibleTravel(f: ImpossibleTravelFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`impossible travel: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.user}  ${x.fromCountry || '?'} -> ${x.toCountry || '?'} in ${x.gapMinutes}m`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
 // ---------- isolation forest host outliers (ml) ----------
 export interface IsoFinding {
   ip: string;

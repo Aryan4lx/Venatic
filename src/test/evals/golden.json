@@ -400,6 +400,24 @@
     "tp": 3,
     "fp": 0
   },
+  "impossible-travel": {
+    "findings": [
+      {
+        "user": "jsmith@example.com",
+        "fromCountry": "US",
+        "toCountry": "GB",
+        "fromCity": "New York",
+        "toCity": "London",
+        "gapMinutes": 60,
+        "distanceKm": 5571,
+        "speedKmh": 5571,
+        "score": 88,
+        "detail": "jsmith@example.com signed in from New York, US then London, GB 1.0h apart (5,571 km at 5,571 km/h) - impossible travel (T1078)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
   "fast-flux": {
     "findings": [
       {
