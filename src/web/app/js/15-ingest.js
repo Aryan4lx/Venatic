@@ -24,21 +24,28 @@ function readImportSelection(tenant) {
 // ---------- browser upload: detect -> stage -> import ----------
 
 // kind detection mirrors the CLI importers: Zeek by # headers, SIEM exports by
-// key=value lines, DNS baseline by .csv; .gz is assumed Zeek (.log.gz).
+// key=value lines, JSON/NDJSON by container/extension, syslog by RFC header,
+// DNS baseline by .csv; other .gz is assumed Zeek (.log.gz).
 async function sniffKind(file) {
   const name = file.name.toLowerCase();
-  const head = await file.slice(0, 4096).text();
-  const first = head.split('\n').find((l) => l.trim() !== '') ?? '';
-  if (/classify_prefix/i.test(name) || head.includes('classify_prefix')) return 'prefixes';
+  if (/classify_prefix/i.test(name)) return 'prefixes';
   if (name.endsWith('.csv')) {
+    const head = await file.slice(0, 4096).text();
+    const first = head.split('\n').find((l) => l.trim() !== '') ?? '';
     const header = first.replace(/^\uFEFF/, '').toLowerCase().split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
     if (header.includes('prefix') || header.includes('payload_prefix')) return 'prefixes';
     return 'dns-csv';
   }
+  if (/\.(json|jsonl|ndjson)(\.gz)?$/.test(name)) return 'json';
   if (name.endsWith('.gz')) return 'zeek';
+  const head = await file.slice(0, 4096).text();
+  const first = head.split('\n').find((l) => l.trim() !== '') ?? '';
+  if (head.includes('classify_prefix')) return 'prefixes';
   if (first.startsWith('#separator')) return 'zeek'; // zeek-specific directive (IIS W3C also uses # lines)
   if (first.startsWith('#')) return 'siem';
   if (/^[A-Za-z_][\w.-]*=/.test(first)) return 'siem';
+  if (/^\s*[\[{]/.test(first)) return 'json';
+  if (/^<\d{1,3}>/.test(first) || /^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s/.test(first) || /^%ASA-/.test(first)) return 'syslog';
   return null;
 }
 
@@ -55,11 +62,11 @@ async function stageUploadTargets(picked, label, notes) {
   const plan = new Map(); // kind -> File[]
   for (const f of picked) {
     const kind = await sniffKind(f);
-    if (!kind) { notes.push(`<div class="meta">skipped ${esc(f.name)} - not a recognizable log (Zeek # headers, SIEM key=value, or .csv)</div>`); continue; }
+    if (!kind) { notes.push(`<div class="meta">skipped ${esc(f.name)} - not a recognizable log (Zeek # headers, SIEM key=value, JSON/NDJSON, syslog, or .csv)</div>`); continue; }
     if (!plan.has(kind)) plan.set(kind, []);
     plan.get(kind).push(f);
   }
-  const stem = (f) => f.name.replace(/\.(log|csv)(\.gz)?$/i, '');
+  const stem = (f) => f.name.replace(/\.(log|txt|csv|json|jsonl|ndjson)(\.gz)?$/i, '');
   const targets = [];
   const zeek = plan.get('zeek') ?? [];
   const folderFiles = zeek.filter((f) => f.webkitRelativePath);
@@ -83,7 +90,7 @@ async function stageUploadTargets(picked, label, notes) {
   for (const f of zeek.filter((x) => !x.webkitRelativePath)) {
     targets.push({ path: await stageFile(f), label: stem(f), cleanup: true });
   }
-  for (const kind of ['siem', 'dns-csv', 'prefixes']) {
+  for (const kind of ['siem', 'json', 'syslog', 'dns-csv', 'prefixes']) {
     for (const f of plan.get(kind) ?? []) {
       targets.push({ path: await stageFile(f), label: stem(f), cleanup: true });
     }

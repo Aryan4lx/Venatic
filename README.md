@@ -4,7 +4,9 @@ Threat hunting for SOC teams. Import DNS query logs your analysts export as
 CSV, then diff each new export against a stored baseline to instantly see
 NEW, REMOVED, and CHANGED hostnames per customer. Diff imported Zeek event
 windows the same way to surface first-seen destinations. Import Zeek TSV logs
-(conn/dns/http) and SIEM CSV exports (FortiOS/IIS), and run network hunts:
+(conn/dns/http), SIEM CSV exports (FortiOS/IIS), JSON/NDJSON exports (Sysmon,
+CloudTrail, Microsoft 365/Azure, or a normalized event schema) and syslog
+(FortiOS, IIS, pfSense filterlog, Cisco ASA), and run network hunts:
 beaconing, FFT beacon detection, long connections, volume outliers, DNS
 tunneling/DGA, DNS clustering, ML host anomalies, and an ensemble ranking.
 
@@ -238,6 +240,29 @@ the line carries one). Mapped and raw-only rows both keep the original log
 line in `events.raw_line` - searchable through `th events -q` / the dashboard
 text search, included in CSV exports, and used by the log-line model. Note: SIEM exports are often capped
 (e.g. 10,000 rows) - check the export footer before drawing conclusions.
+
+## JSON and syslog connectors (`import-json`, `import-syslog`)
+
+```sh
+th import-json events.ndjson -t acme -l win-jan1
+th import-syslog fw.log.gz -t acme -l fw-jan1
+```
+
+- **JSON** (`.json`, `.jsonl`, `.ndjson`, optionally `.gz`): streams top-level
+  arrays, `{records/events/value/data/items:[...]}` envelopes, or one JSON
+  object per line. Records are mapped from a normalized event schema (with
+  aliases) and common exports: Windows/Sysmon events (`Event.System` +
+  `EventData`, including network EventID 3, DNS EventID 22 answers, and
+  process lines retained raw-only), AWS CloudTrail, Microsoft 365/Azure
+  sign-in and audit records. Unrecognized objects are kept as raw-only events.
+- **Syslog** (optionally `.gz`): RFC 3164 and RFC 5424 frames, then inner
+  parsers for FortiOS KV (traffic/UTM), IIS/W3C, pfSense `filterlog`, and
+  Cisco ASA 302013-302016 build/teardown rows (zones, duration, bytes).
+  Unrecognized syslog lines are retained raw-only with the frame timestamp.
+- Both connectors report row and skipped counts, stream large files, and keep
+  the original line/JSON object in `events.raw_line` (searchable, exportable,
+  usable by the log-line model). Both are also auto-detected by the dashboard
+  Import panel and `POST /api/import`.
 
 ## CSV format
 

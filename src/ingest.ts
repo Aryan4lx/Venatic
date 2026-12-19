@@ -11,6 +11,8 @@ import { readHosts, type CsvParseOptions } from './csv.js';
 import { readZeek, type ZeekAsset } from './zeek.js';
 import { upsertZeekAssets } from './zeekassets.js';
 import { readSiem } from './siem.js';
+import { readJsonEvents } from './jsonlogs.js';
+import { readSyslog } from './syslog.js';
 
 export interface IngestOpts {
   target: string; // file or directory, source-dependent
@@ -167,6 +169,35 @@ export async function ingestSiemDataset(db: DatabaseSync, o: IngestOpts): Promis
     const parts = [`fortinet: ${res.fortinet}`, `iis: ${res.iis}`];
     if (res.unparsed > 0) parts.push(`unparsed retained: ${res.unparsed}`);
     if (res.skipped > 0) parts.push(`skipped ${res.skipped} empty rows`);
+    return parts.join(', ');
+  });
+  result.skipped = skipped;
+  return result;
+}
+
+export async function ingestJsonDataset(db: DatabaseSync, o: IngestOpts): Promise<IngestResult> {
+  const defaultLabel = basename(o.target).replace(/\.(jsonl|ndjson|json)(\.gz)?$/i, '');
+  let skipped = 0;
+  const result = await ingestEvents(db, o, defaultLabel, async (writer) => {
+    const res = await readJsonEvents(o.target, (e) => writer.add(e));
+    skipped = res.skipped;
+    const parts = [`mapped: ${res.mapped}`, `raw-only retained: ${res.rawOnly}`];
+    if (res.skipped > 0) parts.push(`skipped ${res.skipped} malformed/empty records`);
+    return parts.join(', ');
+  });
+  result.skipped = skipped;
+  return result;
+}
+
+export async function ingestSyslogDataset(db: DatabaseSync, o: IngestOpts): Promise<IngestResult> {
+  const defaultLabel = basename(o.target).replace(/\.(log|txt)(\.gz)?$/i, '');
+  let skipped = 0;
+  const result = await ingestEvents(db, o, defaultLabel, async (writer) => {
+    const res = await readSyslog(o.target, (e) => writer.add(e));
+    skipped = res.skipped;
+    const parts = [`fortinet: ${res.fortinet}`, `iis: ${res.iis}`, `pfsense: ${res.pfsense}`, `cisco: ${res.cisco}`];
+    if (res.rawOnly > 0) parts.push(`raw-only retained: ${res.rawOnly}`);
+    if (res.skipped > 0) parts.push(`skipped ${res.skipped} empty lines`);
     return parts.join(', ');
   });
   result.skipped = skipped;

@@ -79,7 +79,7 @@ import {
   formatBytes,
 } from './hunts.js';
 import { huntMisconfig, renderMisconfig } from './misconfig.js';
-import { ingestCsvDataset, ingestSiemDataset, ingestZeekDataset, requireTenant } from './ingest.js';
+import { ingestCsvDataset, ingestJsonDataset, ingestSiemDataset, ingestSyslogDataset, ingestZeekDataset, requireTenant } from './ingest.js';
 import { ingestPcapDataset } from './pcap.js';
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
 import { trainLineAutoencoder, scoreLogLines, renderLogLines } from './loglines.js';
@@ -293,6 +293,38 @@ async function importSiem(file: string, o: ImportOpts): Promise<void> {
       db,
       { tenant, kind: 'import', name: 'siem' },
       () => ingestSiemDataset(db, { target: file, tenant, label: o.label, replace: o.replace }),
+      (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+    );
+    for (const line of r.summary) console.log(line);
+  } finally {
+    db.close();
+  }
+}
+
+async function importJson(file: string, o: ImportOpts): Promise<void> {
+  const tenant = requireTenant(o.tenant);
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const r = await runActivity(
+      db,
+      { tenant, kind: 'import', name: 'json' },
+      () => ingestJsonDataset(db, { target: file, tenant, label: o.label, replace: o.replace }),
+      (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+    );
+    for (const line of r.summary) console.log(line);
+  } finally {
+    db.close();
+  }
+}
+
+async function importSyslog(file: string, o: ImportOpts): Promise<void> {
+  const tenant = requireTenant(o.tenant);
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const r = await runActivity(
+      db,
+      { tenant, kind: 'import', name: 'syslog' },
+      () => ingestSyslogDataset(db, { target: file, tenant, label: o.label, replace: o.replace }),
       (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
     );
     for (const line of r.summary) console.log(line);
@@ -1628,6 +1660,26 @@ program
   .option('--replace', 'overwrite an existing dataset with the same label', false)
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((file: string, o: ImportOpts) => importSiem(file, o));
+
+program
+  .command('import-json')
+  .description('import JSON/NDJSON event exports (Windows Event/Sysmon JSON, CloudTrail, Azure/M365, normalized records)')
+  .argument('<file>', 'JSON array, envelope object, or NDJSON file (.gz supported)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'dataset label (default: file name without extension)')
+  .option('--replace', 'overwrite an existing dataset with the same label', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: ImportOpts) => importJson(file, o));
+
+program
+  .command('import-syslog')
+  .description('import syslog files (RFC 3164/5424) with FortiOS, IIS, pfSense filterlog and Cisco ASA parsing')
+  .argument('<file>', 'syslog text file (.gz supported)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'dataset label (default: file name without extension)')
+  .option('--replace', 'overwrite an existing dataset with the same label', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: ImportOpts) => importSyslog(file, o));
 
 program
   .command('ml-train')

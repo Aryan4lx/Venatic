@@ -265,10 +265,18 @@ M = a few sessions, L = multi-session.
   `GET /api/attack-coverage`, CLI `th attack-coverage`, and the ATT&CK coverage
   map in Coverage & inventory (covered/blind/untested per technique, evidence
   vs inference basis, supporting hunts listed separately).
-- [ ] **P3.5 Source connector roadmap.** Prioritize analyst demand: Windows
-  Security EVTX/Sysmon, generic JSON/syslog, Microsoft 365/Azure/AWS exports,
-  more firewall formats. Each connector has parser fixtures, row-count/skip
-  reporting, and raw-line retention where possible.
+- [ ] **P3.5 Source connector roadmap (in progress).** Prioritize analyst
+  demand: Windows Security EVTX/Sysmon, generic JSON/syslog, Microsoft
+  365/Azure/AWS exports, more firewall formats. Each connector has parser
+  fixtures, row-count/skip reporting, and raw-line retention where possible.
+  Shipped slice: generic JSON/NDJSON connector (`src/jsonlogs.ts`: normalized
+  schema + aliases, Sysmon/Windows event, CloudTrail, M365/Azure records,
+  raw-only retention) and syslog connector (`src/syslog.ts`: RFC 3164/5424,
+  FortiOS KV, IIS, pfSense filterlog, Cisco ASA build/teardown), wired into
+  CLI `import-json` / `import-syslog`, auto-detection, job dispatch, and the
+  dashboard Import panel with fixtures in `src/test/jsonlogs.test.ts` and
+  `src/test/syslog.test.ts`. Remaining: binary Windows Security EVTX, other
+  firewall formats, and additional cloud export shapes.
 - [ ] **P3.6 Detection expansion with evidence budget.** DNS (homoglyph,
   resolver abuse), TLS/HTTP, identity/auth (password spray, impossible travel),
   exfil, lateral movement, and cloud control-plane hunts. Add only with
