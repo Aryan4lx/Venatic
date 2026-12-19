@@ -22,7 +22,7 @@
   "scripts": {
     "build": "tsc && node scripts/web-assets.mjs",
     "th": "tsx src/index.ts",
-    "test": "node --import tsx --test src/test/",
+    "test": "node --import tsx --test \"src/test/**/*.test.ts\"",
     "check": "tsc --noEmit && npm test && npm run build",
     "bench:events": "node --import tsx scripts/bench-events.ts"
   },
