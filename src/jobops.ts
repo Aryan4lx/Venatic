@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { openDb, getDataset } from './store.js';
 import { resolveDbPath } from './config.js';
-import { ingestCsvDataset, ingestJsonDataset, ingestSiemDataset, ingestSyslogDataset, ingestZeekDataset } from './ingest.js';
+import { ingestCsvDataset, ingestEvtxDataset, ingestJsonDataset, ingestSiemDataset, ingestSyslogDataset, ingestZeekDataset } from './ingest.js';
 import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier } from './prefixes.js';
 import { trainLineAutoencoder } from './loglines.js';
 import { trainAutoencoder } from './nn.js';
@@ -39,6 +39,7 @@ export function detectSourceKind(path: string): string {
   }
   const first = head.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
   if (/classify_prefix/i.test(name) || head.includes('classify_prefix')) return 'prefixes';
+  if (name.endsWith('.evtx') || head.startsWith('ElfFile\0')) return 'evtx';
   if (name.endsWith('.csv')) {
     const header = first.replace(/^\uFEFF/, '').toLowerCase().split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
     if (header.includes('prefix') || header.includes('payload_prefix')) return 'prefixes';
@@ -51,7 +52,7 @@ export function detectSourceKind(path: string): string {
   if (/^[A-Za-z_][\w.-]*=/.test(first)) return 'siem';
   if (/^\s*[\[{]/.test(first)) return 'json';
   if (/^<\d{1,3}>/.test(first) || /^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s/.test(first) || /^%ASA-/.test(first)) return 'syslog';
-  throw new Error(`could not detect source kind for '${basename(path)}' - expected a Zeek log/folder, SIEM export, JSON/NDJSON, syslog, protocol prefixes, or DNS CSV`);
+  throw new Error(`could not detect source kind for '${basename(path)}' - expected a Zeek log/folder, SIEM export, JSON/NDJSON, syslog, EVTX, protocol prefixes, or DNS CSV`);
 }
 
 async function runIngest(db: DatabaseSync, kind: string, opts: { target: string; tenant: string; label?: string; replace?: boolean }): Promise<{ label: string; rows: number; skipped: number; summary: string[] }> {
@@ -59,9 +60,10 @@ async function runIngest(db: DatabaseSync, kind: string, opts: { target: string;
   if (kind === 'siem') return ingestSiemDataset(db, opts);
   if (kind === 'json') return ingestJsonDataset(db, opts);
   if (kind === 'syslog') return ingestSyslogDataset(db, opts);
+  if (kind === 'evtx') return ingestEvtxDataset(db, opts);
   if (kind === 'dns-csv') return ingestCsvDataset(db, opts);
   if (kind === 'prefixes') return ingestPrefixDataset(db, opts);
-  throw new Error(`unknown ingest kind '${kind}' (zeek, siem, json, syslog, dns-csv, prefixes)`);
+  throw new Error(`unknown ingest kind '${kind}' (zeek, siem, json, syslog, evtx, dns-csv, prefixes)`);
 }
 
 export async function handleImport(db: DatabaseSync, b: ImportBody): Promise<JobResult> {

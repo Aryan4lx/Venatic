@@ -13,6 +13,7 @@ import { upsertZeekAssets } from './zeekassets.js';
 import { readSiem } from './siem.js';
 import { readJsonEvents } from './jsonlogs.js';
 import { readSyslog } from './syslog.js';
+import { readEvtxEvents } from './evtx.js';
 
 export interface IngestOpts {
   target: string; // file or directory, source-dependent
@@ -201,6 +202,20 @@ export async function ingestSyslogDataset(db: DatabaseSync, o: IngestOpts): Prom
     ];
     if (res.rawOnly > 0) parts.push(`raw-only retained: ${res.rawOnly}`);
     if (res.skipped > 0) parts.push(`skipped ${res.skipped} empty lines`);
+    return parts.join(', ');
+  });
+  result.skipped = skipped;
+  return result;
+}
+
+export async function ingestEvtxDataset(db: DatabaseSync, o: IngestOpts): Promise<IngestResult> {
+  const defaultLabel = basename(o.target).replace(/\.evtx$/i, '');
+  let skipped = 0;
+  const result = await ingestEvents(db, o, defaultLabel, async (writer) => {
+    const res = await readEvtxEvents(o.target, (e) => writer.add(e));
+    skipped = res.skipped;
+    const parts = [`mapped: ${res.mapped}`, `raw-only retained: ${res.rawOnly}`];
+    if (res.skipped > 0) parts.push(`skipped ${res.skipped} unusable records`);
     return parts.join(', ');
   });
   result.skipped = skipped;

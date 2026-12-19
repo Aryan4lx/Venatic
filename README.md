@@ -241,11 +241,12 @@ line in `events.raw_line` - searchable through `th events -q` / the dashboard
 text search, included in CSV exports, and used by the log-line model. Note: SIEM exports are often capped
 (e.g. 10,000 rows) - check the export footer before drawing conclusions.
 
-## JSON and syslog connectors (`import-json`, `import-syslog`)
+## JSON, syslog and EVTX connectors (`import-json`, `import-syslog`, `import-evtx`)
 
 ```sh
 th import-json events.ndjson -t acme -l win-jan1
 th import-syslog fw.log.gz -t acme -l fw-jan1
+th import-evtx Security.evtx -t acme -l sec-jan1
 ```
 
 - **JSON** (`.json`, `.jsonl`, `.ndjson`, optionally `.gz`): streams top-level
@@ -261,10 +262,17 @@ th import-syslog fw.log.gz -t acme -l fw-jan1
   duration, bytes), Palo Alto PAN-OS TRAFFIC/THREAT CSV, Juniper SRX RT_FLOW
   (structured or text sessions), and Check Point (CEF or key/value fields).
   Unrecognized syslog lines are retained raw-only with the frame timestamp.
-- Both connectors report row and skipped counts, stream large files, and keep
-  the original line/JSON object in `events.raw_line` (searchable, exportable,
-  usable by the log-line model). Both are also auto-detected by the dashboard
-  Import panel and `POST /api/import`.
+- **EVTX** (`.evtx`, detected by extension or file magic): binary Windows
+  Event Logs (Security, Sysmon and other channels). Each record is rebuilt as
+  Windows event JSON (`Event.System` + `EventData`) and mapped through the JSON
+  connector rules, so network/DNS events map to event columns while logon,
+  process and account events are retained raw-only. Field values of `-` are
+  treated as empty placeholders. Unreadable/truncated files fail with a clear
+  parse error.
+- All three connectors report row and skipped counts, stream large files, and
+  keep the original line/JSON object in `events.raw_line` (searchable,
+  exportable, usable by the log-line model). All are also auto-detected by the
+  dashboard Import panel and `POST /api/import`.
 
 ## CSV format
 

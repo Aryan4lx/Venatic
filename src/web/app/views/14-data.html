@@ -17,7 +17,7 @@
         <span class="help" tabindex="0" title="A folder or file on the machine running venatic serve. The source type is detected from the path contents. Leave empty if choosing browser files or a folder below.">?</span></div>
       <label for="upFiles">browser files</label>
       <div><input id="upFiles" type="file" multiple>
-        <span class="help" tabindex="0" title="Pick one or more logs. Each file is detected by its content: Zeek (# headers), SIEM key=value exports, JSON/NDJSON, syslog, protocol prefixes, or DNS baseline CSVs.">?</span></div>
+        <span class="help" tabindex="0" title="Pick one or more logs. Each file is detected by its content: Zeek (# headers), SIEM key=value exports, JSON/NDJSON, syslog, Windows EVTX, protocol prefixes, or DNS baseline CSVs.">?</span></div>
       <label for="upFolder">or a folder</label>
       <div><input id="upFolder" type="file" webkitdirectory>
         <span class="help" tabindex="0" title="Pick a whole folder - e.g. a Zeek log directory. The Zeek logs inside are imported as one dataset named after the folder.">?</span></div>
@@ -34,7 +34,7 @@
         <button type="button" id="demoTenant">Load demo tenant</button>
         <span class="help" tabindex="0" title="Preview parses into a temporary database and reports detected type, row/skip counts and whether the dataset label already exists. Try a sample dataset creates a synthetic events dataset for the tenant above. Load demo tenant creates the offline demo tenant with events and two DNS baselines.">?</span></div>
     </form>
-    <p class="hint">The source type is detected from the path or file contents (Zeek logs, SIEM/FortiGate/IIS exports, JSON/NDJSON exports, syslog, protocol prefixes, or DNS baseline CSV). Browser files are staged in a temp folder on this machine, imported into the local database, and the staging copy is deleted. Nothing leaves the machine.</p>
+    <p class="hint">The source type is detected from the path or file contents (Zeek logs, SIEM/FortiGate/IIS exports, JSON/NDJSON exports, syslog, Windows EVTX, protocol prefixes, or DNS baseline CSV). Browser files are staged in a temp folder on this machine, imported into the local database, and the staging copy is deleted. Nothing leaves the machine.</p>
     <div id="importPreviewOut" aria-live="polite"></div>
     <div id="ingestOut" aria-live="polite"></div>
 

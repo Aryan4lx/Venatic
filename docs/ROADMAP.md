@@ -276,8 +276,12 @@ M = a few sessions, L = multi-session.
   build/teardown, Palo Alto PAN-OS traffic/threat CSV, Juniper SRX RT_FLOW,
   Check Point CEF/key-value), wired into CLI `import-json` / `import-syslog`,
   auto-detection, job dispatch, and the dashboard Import panel with fixtures
-  in `src/test/jsonlogs.test.ts` and `src/test/syslog.test.ts`. Remaining:
-  binary Windows Security EVTX and additional cloud export shapes.
+  in `src/test/jsonlogs.test.ts` and `src/test/syslog.test.ts`. Binary Windows
+  EVTX connector shipped (`src/evtx.ts` via `@ts-evtx/core`: Security/Sysmon
+  channels mapped through the JSON event rules, raw-only retention, `-`
+  placeholder handling), CLI `import-evtx`, extension/magic detection and
+  dashboard upload, sanitized fixture `fixtures/evtx/security-sample.evtx` with
+  `src/test/evtx.test.ts`. Remaining: additional cloud export shapes.
 - [ ] **P3.6 Detection expansion with evidence budget.** DNS (homoglyph,
   resolver abuse), TLS/HTTP, identity/auth (password spray, impossible travel),
   exfil, lateral movement, and cloud control-plane hunts. Add only with

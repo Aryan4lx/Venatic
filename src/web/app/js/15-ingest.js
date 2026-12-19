@@ -37,10 +37,12 @@ async function sniffKind(file) {
     return 'dns-csv';
   }
   if (/\.(json|jsonl|ndjson)(\.gz)?$/.test(name)) return 'json';
+  if (name.endsWith('.evtx')) return 'evtx';
   if (name.endsWith('.gz')) return 'zeek';
   const head = await file.slice(0, 4096).text();
   const first = head.split('\n').find((l) => l.trim() !== '') ?? '';
   if (head.includes('classify_prefix')) return 'prefixes';
+  if (head.startsWith('ElfFile\u0000')) return 'evtx';
   if (first.startsWith('#separator')) return 'zeek'; // zeek-specific directive (IIS W3C also uses # lines)
   if (first.startsWith('#')) return 'siem';
   if (/^[A-Za-z_][\w.-]*=/.test(first)) return 'siem';
@@ -62,11 +64,11 @@ async function stageUploadTargets(picked, label, notes) {
   const plan = new Map(); // kind -> File[]
   for (const f of picked) {
     const kind = await sniffKind(f);
-    if (!kind) { notes.push(`<div class="meta">skipped ${esc(f.name)} - not a recognizable log (Zeek # headers, SIEM key=value, JSON/NDJSON, syslog, or .csv)</div>`); continue; }
+    if (!kind) { notes.push(`<div class="meta">skipped ${esc(f.name)} - not a recognizable log (Zeek # headers, SIEM key=value, JSON/NDJSON, syslog, EVTX, or .csv)</div>`); continue; }
     if (!plan.has(kind)) plan.set(kind, []);
     plan.get(kind).push(f);
   }
-  const stem = (f) => f.name.replace(/\.(log|txt|csv|json|jsonl|ndjson)(\.gz)?$/i, '');
+  const stem = (f) => f.name.replace(/\.(log|txt|csv|json|jsonl|ndjson|evtx)(\.gz)?$/i, '');
   const targets = [];
   const zeek = plan.get('zeek') ?? [];
   const folderFiles = zeek.filter((f) => f.webkitRelativePath);
@@ -90,7 +92,7 @@ async function stageUploadTargets(picked, label, notes) {
   for (const f of zeek.filter((x) => !x.webkitRelativePath)) {
     targets.push({ path: await stageFile(f), label: stem(f), cleanup: true });
   }
-  for (const kind of ['siem', 'json', 'syslog', 'dns-csv', 'prefixes']) {
+  for (const kind of ['siem', 'json', 'syslog', 'evtx', 'dns-csv', 'prefixes']) {
     for (const f of plan.get(kind) ?? []) {
       targets.push({ path: await stageFile(f), label: stem(f), cleanup: true });
     }

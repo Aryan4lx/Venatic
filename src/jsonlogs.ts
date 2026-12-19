@@ -171,7 +171,10 @@ function pick(idx: Indexed, aliases: string[]): JsonValue | undefined {
 
 const asStr = (v: JsonValue | undefined): string | null => {
   if (v === undefined || v === null) return null;
-  if (typeof v === 'string') return v.trim() === '' ? null : v.trim();
+  if (typeof v === 'string') {
+    const s = v.trim();
+    return s === '' || s === '-' ? null : s; // '-' is a common null placeholder in exports
+  }
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
   return null;
 };
@@ -280,7 +283,7 @@ export function mapJsonRecord(rec: JsonObject): EventRow {
   return row;
 }
 
-function isMapped(r: EventRow): boolean {
+export function isMapped(r: EventRow): boolean {
   return Boolean(r.src_ip || r.dst_ip || r.dst_host || r.uri || r.method || r.user_agent || r.dst_port);
 }
 

@@ -79,7 +79,7 @@ import {
   formatBytes,
 } from './hunts.js';
 import { huntMisconfig, renderMisconfig } from './misconfig.js';
-import { ingestCsvDataset, ingestJsonDataset, ingestSiemDataset, ingestSyslogDataset, ingestZeekDataset, requireTenant } from './ingest.js';
+import { ingestCsvDataset, ingestEvtxDataset, ingestJsonDataset, ingestSiemDataset, ingestSyslogDataset, ingestZeekDataset, requireTenant } from './ingest.js';
 import { ingestPcapDataset } from './pcap.js';
 import { trainAutoencoder, scoreHosts, renderMl } from './nn.js';
 import { trainLineAutoencoder, scoreLogLines, renderLogLines } from './loglines.js';
@@ -309,6 +309,22 @@ async function importJson(file: string, o: ImportOpts): Promise<void> {
       db,
       { tenant, kind: 'import', name: 'json' },
       () => ingestJsonDataset(db, { target: file, tenant, label: o.label, replace: o.replace }),
+      (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
+    );
+    for (const line of r.summary) console.log(line);
+  } finally {
+    db.close();
+  }
+}
+
+async function importEvtx(file: string, o: ImportOpts): Promise<void> {
+  const tenant = requireTenant(o.tenant);
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const r = await runActivity(
+      db,
+      { tenant, kind: 'import', name: 'evtx' },
+      () => ingestEvtxDataset(db, { target: file, tenant, label: o.label, replace: o.replace }),
       (res) => ({ dataset: res.label, rows: res.rows, skipped: res.skipped, message: res.summary.join(' | ') }),
     );
     for (const line of r.summary) console.log(line);
@@ -1680,6 +1696,16 @@ program
   .option('--replace', 'overwrite an existing dataset with the same label', false)
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((file: string, o: ImportOpts) => importSyslog(file, o));
+
+program
+  .command('import-evtx')
+  .description('import a binary Windows Event Log (.evtx) - Security, Sysmon and other channels')
+  .argument('<file>', 'Windows .evtx file')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'dataset label (default: file name without extension)')
+  .option('--replace', 'overwrite an existing dataset with the same label', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: ImportOpts) => importEvtx(file, o));
 
 program
   .command('ml-train')
