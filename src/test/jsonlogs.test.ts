@@ -173,6 +173,113 @@ test('readJsonEvents streams NDJSON, unwraps envelopes, keeps raw-only records, 
   }
 });
 
+test('maps GCP, Entra, O365 UAL and Cloudflare cloud export shapes', async () => {
+  const GCP = {
+    timestamp: '2026-10-31T10:05:00.250Z',
+    logName: 'projects/demo/logs/cloudaudit.googleapis.com%2Factivity',
+    protoPayload: {
+      '@type': 'type.googleapis.com/google.cloud.audit.AuditLog',
+      authenticationInfo: { principalEmail: 'jdoe@example.com' },
+      requestMetadata: { callerIp: '198.51.100.20' },
+      methodName: 'storage.objects.create',
+    },
+  };
+  const ENTRA = {
+    createdDateTime: '2026-10-31T10:06:00Z',
+    userPrincipalName: 'jdoe@example.com',
+    ipAddress: '203.0.113.44',
+    userAgent: 'Mozilla/5.0',
+    status: { errorCode: 0 },
+  };
+  const UAL = {
+    CreationDate: '2026-10-31T10:07:00',
+    RecordType: 15,
+    Operation: 'UserLoggedIn',
+    UserId: 'jdoe@example.com',
+    ClientIP: '198.51.100.55',
+    Workload: 'AzureActiveDirectory',
+  };
+  const CLOUDFLARE = {
+    EdgeStartTimestamp: '2026-10-31T10:08:00Z',
+    ClientIP: '203.0.113.77',
+    ClientRequestHost: 'Api.Example.com',
+    ClientRequestMethod: 'get',
+    ClientRequestURI: '/v1/items?x=1',
+    ClientRequestUserAgent: 'curl/8.1',
+    EdgeResponseStatus: 403,
+    ClientBytes: 120,
+    EdgeResponseBytes: 512,
+  };
+
+  const gcp = mapJsonRecord(GCP as unknown as Record<string, never>);
+  assert.equal(gcp.ts, Date.parse('2026-10-31T10:05:00.250Z'));
+  assert.equal(gcp.src_ip, '198.51.100.20');
+
+  const entra = mapJsonRecord(ENTRA as unknown as Record<string, never>);
+  assert.equal(entra.ts, Date.parse('2026-10-31T10:06:00Z'));
+  assert.equal(entra.src_ip, '203.0.113.44');
+  assert.equal(entra.user_agent, 'Mozilla/5.0');
+
+  const ual = mapJsonRecord(UAL as unknown as Record<string, never>);
+  assert.equal(ual.ts, Date.parse('2026-10-31T10:07:00Z'));
+  assert.equal(ual.src_ip, '198.51.100.55');
+  assert.match(String(ual.raw_line), /UserLoggedIn/);
+
+  const cf = mapJsonRecord(CLOUDFLARE as unknown as Record<string, never>);
+  assert.equal(cf.ts, Date.parse('2026-10-31T10:08:00Z'));
+  assert.equal(cf.src_ip, '203.0.113.77');
+  assert.equal(cf.dst_host, 'api.example.com');
+  assert.equal(cf.method, 'GET');
+  assert.equal(cf.uri, '/v1/items?x=1');
+  assert.equal(cf.user_agent, 'curl/8.1');
+  assert.equal(cf.status, 403);
+  assert.equal(cf.bytes_sent, 120);
+  assert.equal(cf.bytes_recv, 512);
+
+  const dir = mkdtempSync(join(tmpdir(), 'th-cloud-'));
+  try {
+    const ndjson = join(dir, 'cloud.ndjson');
+    writeFileSync(ndjson, [JSON.stringify(GCP), JSON.stringify(CLOUDFLARE)].join('\n'), 'utf8');
+    const rows: EventRow[] = [];
+    const res = await readJsonEvents(ndjson, (e) => rows.push(e));
+    assert.equal(res.rows, 2);
+    assert.equal(res.mapped, 2);
+    assert.equal(res.rawOnly, 0);
+    assert.equal(rows[1].dst_host, 'api.example.com');
+
+    const entraFile = join(dir, 'entra.json');
+    writeFileSync(entraFile, JSON.stringify([ENTRA]), 'utf8');
+    const entraRows: EventRow[] = [];
+    const entraRes = await readJsonEvents(entraFile, (e) => entraRows.push(e));
+    assert.equal(entraRes.mapped, 1);
+    assert.equal(entraRows[0].src_ip, '203.0.113.44');
+
+    const ualFile = join(dir, 'ual.json');
+    writeFileSync(ualFile, JSON.stringify({ Records: [UAL] }), 'utf8');
+    const ualRows: EventRow[] = [];
+    const ualRes = await readJsonEvents(ualFile, (e) => ualRows.push(e));
+    assert.equal(ualRes.mapped, 1);
+    assert.equal(ualRows[0].ts, Date.parse('2026-10-31T10:07:00Z'));
+
+    const entriesFile = join(dir, 'gcp-entries.json');
+    writeFileSync(entriesFile, JSON.stringify({ entries: [GCP] }), 'utf8');
+    const entryRows: EventRow[] = [];
+    const entryRes = await readJsonEvents(entriesFile, (e) => entryRows.push(e));
+    assert.equal(entryRes.rows, 1);
+    assert.equal(entryRows[0].src_ip, '198.51.100.20');
+
+    const findingsFile = join(dir, 'securityhub.json');
+    writeFileSync(findingsFile, JSON.stringify({ Findings: [{ AwsAccountId: '123456789012', Types: ['UnusualBehavior'] }] }), 'utf8');
+    const findingRows: EventRow[] = [];
+    const findingRes = await readJsonEvents(findingsFile, (e) => findingRows.push(e));
+    assert.equal(findingRes.rows, 1);
+    assert.equal(findingRes.rawOnly, 1);
+    assert.match(String(findingRows[0].raw_line), /UnusualBehavior/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test('detectSourceKind recognizes JSON/NDJSON and syslog files', () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-json-detect-'));
   try {

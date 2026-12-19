@@ -281,7 +281,14 @@ M = a few sessions, L = multi-session.
   channels mapped through the JSON event rules, raw-only retention, `-`
   placeholder handling), CLI `import-evtx`, extension/magic detection and
   dashboard upload, sanitized fixture `fixtures/evtx/security-sample.evtx` with
-  `src/test/evtx.test.ts`. Remaining: additional cloud export shapes.
+  `src/test/evtx.test.ts`. Cloud export shapes covered in
+  `src/jsonlogs.ts`: GCP Cloud Audit Logs (`callerIp`, zone-less UTC
+  timestamps, `entries` arrays), Entra ID sign-in logs (`createdDateTime`,
+  `ipAddress`), O365 Unified Audit Log (`CreationDate`, `Records` arrays),
+  Cloudflare Logpush request fields (`ClientIP`, `ClientRequest*`, `Edge*`),
+  and AWS Security Hub `Findings` envelopes, with tests in
+  `src/test/jsonlogs.test.ts`. Remaining: connector work only on analyst
+  demand (no further shapes queued).
 - [ ] **P3.6 Detection expansion with evidence budget.** DNS (homoglyph,
   resolver abuse), TLS/HTTP, identity/auth (password spray, impossible travel),
   exfil, lateral movement, and cloud control-plane hunts. Add only with

@@ -88,7 +88,7 @@ async function* topLevelValues(file: string): AsyncGenerator<string> {
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = { [key: string]: JsonValue };
 
-const ENVELOPE_KEYS = ['records', 'events', 'value', 'data', 'items'];
+const ENVELOPE_KEYS = ['records', 'events', 'value', 'data', 'items', 'entries', 'findings'];
 
 function expandEnvelope(obj: JsonObject): JsonValue[] | null {
   for (const k of Object.keys(obj)) {
@@ -126,8 +126,8 @@ function parseTs(v: JsonValue | undefined): number | null {
   }
   const s = String(v).trim();
   if (/^-?\d+(\.\d+)?$/.test(s)) return numTs(Number(s));
-  // Sysmon UtcTime and other space-separated no-zone timestamps are UTC.
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+  // Sysmon UtcTime and other zone-less export timestamps are UTC.
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
     const ms = Date.parse(`${s.replace(' ', 'T')}Z`);
     if (Number.isFinite(ms)) return ms;
   }
@@ -217,19 +217,19 @@ function extractIps(v: JsonValue | undefined): string[] | null {
 }
 
 const ALIASES = {
-  ts: ['systemtime', 'utctime', 'timestamp', 'eventtime', 'timegenerated', 'creationtime', 'timecreated', 'datetime', 'eventtimestamp', 'loggedtime', 'ts', 'time'],
-  src_ip: ['srcip', 'sourceip', 'sourceipaddress', 'calleripaddress', 'clientip', 'clientipaddress', 'actoripaddress', 'ipaddress', 'sourceaddress', 'srcaddress'],
+  ts: ['systemtime', 'utctime', 'timestamp', 'eventtime', 'timegenerated', 'creationtime', 'creationdate', 'createddatetime', 'timecreated', 'datetime', 'eventtimestamp', 'loggedtime', 'edgestarttimestamp', 'ts', 'time'],
+  src_ip: ['srcip', 'sourceip', 'sourceipaddress', 'calleripaddress', 'callerip', 'clientip', 'clientipaddress', 'actoripaddress', 'ipaddress', 'sourceaddress', 'srcaddress'],
   dst_ip: ['dstip', 'destip', 'destinationip', 'destinationipaddress', 'destinationaddress', 'dstaddress'],
   src_port: ['srcport', 'sourceport'],
   dst_port: ['dstport', 'destinationport', 'destport'],
   proto: ['proto', 'protocol', 'transport', 'networktransport', 'protoname'],
-  dst_host: ['dsthost', 'desthost', 'destinationhost', 'qname', 'queryname', 'dnsquestionname', 'dnshost', 'httphost'],
-  uri: ['uri', 'url', 'requesturi', 'uripath', 'csuristem', 'httptarget', 'targeturl'],
-  method: ['method', 'httpmethod', 'requestmethod', 'csmethod', 'verb'],
-  status: ['status', 'statuscode', 'httpstatus', 'scstatus', 'responsecode'],
-  user_agent: ['useragent', 'httpuseragent', 'csuseragent', 'ua'],
-  bytes_sent: ['bytessent', 'sentbyte', 'bytesout', 'outbytes', 'csbytes', 'sendbytes'],
-  bytes_recv: ['bytesrecv', 'rcvdbyte', 'bytesin', 'inbytes', 'scbytes', 'receivebytes'],
+  dst_host: ['dsthost', 'desthost', 'destinationhost', 'qname', 'queryname', 'dnsquestionname', 'dnshost', 'httphost', 'clientrequesthost'],
+  uri: ['uri', 'url', 'requesturi', 'uripath', 'csuristem', 'httptarget', 'targeturl', 'clientrequesturi'],
+  method: ['method', 'httpmethod', 'requestmethod', 'csmethod', 'verb', 'clientrequestmethod'],
+  status: ['status', 'statuscode', 'httpstatus', 'scstatus', 'responsecode', 'edgeresponsestatus'],
+  user_agent: ['useragent', 'httpuseragent', 'csuseragent', 'ua', 'clientrequestuseragent'],
+  bytes_sent: ['bytessent', 'sentbyte', 'bytesout', 'outbytes', 'csbytes', 'sendbytes', 'clientbytes'],
+  bytes_recv: ['bytesrecv', 'rcvdbyte', 'bytesin', 'inbytes', 'scbytes', 'receivebytes', 'edgeresponsebytes'],
   duration_ms: ['durationms'],
   rcode: ['rcode', 'rcodename'],
   qtype: ['qtype', 'qtypename', 'querytype'],

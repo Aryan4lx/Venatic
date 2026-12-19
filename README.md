@@ -5,7 +5,8 @@ CSV, then diff each new export against a stored baseline to instantly see
 NEW, REMOVED, and CHANGED hostnames per customer. Diff imported Zeek event
 windows the same way to surface first-seen destinations. Import Zeek TSV logs
 (conn/dns/http), SIEM CSV exports (FortiOS/IIS), JSON/NDJSON exports (Sysmon,
-CloudTrail, Microsoft 365/Azure, or a normalized event schema) and syslog
+CloudTrail, Microsoft 365/Azure, GCP Cloud Audit Logs, Cloudflare Logpush, or a
+normalized event schema) and syslog
 (FortiOS, IIS, pfSense filterlog, Cisco ASA, Palo Alto PAN-OS, Juniper SRX RT_FLOW, Check Point), and run network hunts:
 beaconing, FFT beacon detection, long connections, volume outliers, DNS
 tunneling/DGA, DNS clustering, ML host anomalies, and an ensemble ranking.
@@ -255,7 +256,10 @@ th import-evtx Security.evtx -t acme -l sec-jan1
   aliases) and common exports: Windows/Sysmon events (`Event.System` +
   `EventData`, including network EventID 3, DNS EventID 22 answers, and
   process lines retained raw-only), AWS CloudTrail, Microsoft 365/Azure
-  sign-in and audit records. Unrecognized objects are kept as raw-only events.
+  (Entra ID sign-in logs and O365 Unified Audit Log `CreationDate` records),
+  GCP Cloud Audit Logs (`protoPayload.requestMetadata.callerIp`, `entries`
+  envelopes), Cloudflare Logpush requests, and AWS Security Hub `Findings`
+  envelopes. Unrecognized objects are kept as raw-only events.
 - **Syslog** (optionally `.gz`): RFC 3164 and RFC 5424 frames (structured
   data preserved), then inner parsers for FortiOS KV (traffic/UTM), IIS/W3C,
   pfSense `filterlog`, Cisco ASA 302013-302016 build/teardown rows (zones,
