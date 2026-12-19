@@ -1,0 +1,111 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { classifyLookalike, huntDnsLookalike, huntAuthSpray, huntCloudControl } from '../hunts.js';
+import { openDb, createDataset } from '../store.js';
+import { insertEvent } from './evals/fixtures.js';
+
+function withTempDb(fn: (db: DatabaseSync, ds: number) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'th-expansion-'));
+  const db = openDb(join(dir, 'test.db'));
+  try {
+    fn(db, createDataset(db, 't1', 'events1', 'events').id);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+test('dns lookalike: classifies homoglyph, punycode, typosquat and combosquat, ignores real and unrelated domains', () => {
+  assert.deepEqual(classifyLookalike('paypa1.com'), { brand: 'paypal', kind: 'homoglyph' });
+  assert.deepEqual(classifyLookalike('xn--micrsoft-qbh.com'), { brand: 'microsoft', kind: 'punycode' });
+  assert.deepEqual(classifyLookalike('microsft.com'), { brand: 'microsoft', kind: 'typosquat' });
+  assert.deepEqual(classifyLookalike('paypal-secure.com'), { brand: 'paypal', kind: 'combosquat' });
+  assert.equal(classifyLookalike('paypal.com'), null);
+  assert.equal(classifyLookalike('microsoft.com'), null);
+  assert.equal(classifyLookalike('google-analytics.com'), null);
+  assert.equal(classifyLookalike('example.com'), null);
+});
+
+test('dns lookalike: aggregates lookups and sources per base domain', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1, src_ip: '10.0.0.5', dst_host: 'login.paypa1.com', qtype: 'A', rcode: 'NOERROR' });
+    insertEvent(db, ds, { ts: 2, src_ip: '10.0.0.5', dst_host: 'paypa1.com', qtype: 'A', rcode: 'NOERROR' });
+    insertEvent(db, ds, { ts: 3, src_ip: '10.0.0.6', dst_host: 'paypa1.com', qtype: 'A', rcode: 'NOERROR' });
+    insertEvent(db, ds, { ts: 4, src_ip: '10.0.0.5', dst_host: 'paypal.com', qtype: 'A', rcode: 'NOERROR' });
+    const f = huntDnsLookalike(db, ds);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]?.domain, 'paypa1.com');
+    assert.equal(f[0]?.brand, 'paypal');
+    assert.equal(f[0]?.queries, 3);
+    assert.equal(f[0]?.sources, 2);
+    assert.equal(f[0]?.sampleSrc, '10.0.0.5');
+    assert.equal(f[0]?.score, 85);
+  });
+});
+
+test('identity spray: flags many failed accounts from one source, not shared sources or narrow retries', () => {
+  withTempDb((db, ds) => {
+    for (let u = 1; u <= 8; u++) {
+      for (let n = 0; n < 2; n++) {
+        insertEvent(db, ds, {
+          ts: 100 + u * 10 + n,
+          src_ip: '203.0.113.66',
+          raw_line: JSON.stringify({ userPrincipalName: `user${u}@example.com`, ipAddress: '203.0.113.66', status: { errorCode: 50126 } }),
+        });
+      }
+    }
+    insertEvent(db, ds, { ts: 300, src_ip: '203.0.113.66', raw_line: JSON.stringify({ Operation: 'UserLoginFailed', UserId: 'user9@example.com', ClientIP: '203.0.113.66' }) });
+    // shared source: mostly successful sign-ins with one user retrying twice
+    for (let u = 1; u <= 6; u++) {
+      insertEvent(db, ds, { ts: 400 + u, src_ip: '198.51.100.10', raw_line: JSON.stringify({ userPrincipalName: `staff${u}@example.com`, ipAddress: '198.51.100.10', status: { errorCode: 0 } }) });
+    }
+    insertEvent(db, ds, { ts: 500, src_ip: '198.51.100.10', raw_line: JSON.stringify({ Operation: 'UserLoginFailed', UserId: 'staff1@example.com', ClientIP: '198.51.100.10' }) });
+    // narrow spray: 4 accounts is below the distinct-user floor
+    for (let u = 1; u <= 4; u++) {
+      for (let n = 0; n < 4; n++) {
+        insertEvent(db, ds, { ts: 600 + u * 10 + n, src_ip: '198.51.100.20', raw_line: JSON.stringify({ userPrincipalName: `narrow${u}@example.com`, ipAddress: '198.51.100.20', status: { errorCode: 50126 } }) });
+      }
+    }
+    const f = huntAuthSpray(db, ds);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]?.src_ip, '203.0.113.66');
+    assert.equal(f[0]?.failures, 17);
+    assert.equal(f[0]?.successes, 0);
+    assert.equal(f[0]?.distinctUsers, 9);
+    assert.deepEqual(f[0]?.sampleUsers, ['user1@example.com', 'user2@example.com', 'user3@example.com']);
+  });
+});
+
+test('cloud control: flags root, audit tamper, identity change and public exposure; ignores failed and routine calls', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1, src_ip: '203.0.113.50', raw_line: JSON.stringify({ eventName: 'ConsoleLogin', userIdentity: { type: 'Root', arn: 'arn:aws:iam::123456789012:root' }, responseElements: { ConsoleLogin: 'Success' } }) });
+    insertEvent(db, ds, { ts: 2, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'StopLogging', userIdentity: { type: 'IAMUser', userName: 'jsmith' } }) });
+    insertEvent(db, ds, { ts: 3, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'StopLogging', userIdentity: { type: 'IAMUser', userName: 'jsmith' } }) });
+    insertEvent(db, ds, { ts: 4, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'CreateAccessKey', userIdentity: { type: 'IAMUser', userName: 'jsmith' } }) });
+    insertEvent(db, ds, { ts: 5, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'PutBucketPolicy', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, requestParameters: { bucketPolicy: { Statement: [{ Principal: '*', Action: 's3:GetObject' }] } } }) });
+    insertEvent(db, ds, { ts: 6, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'AuthorizeSecurityGroupIngress', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, requestParameters: { ipPermissions: { items: [{ ipRanges: { items: [{ cidrIp: '0.0.0.0/0' }] }, fromPort: 22 }] } } }) });
+    insertEvent(db, ds, { ts: 7, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'SetIamPolicy', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, request: { policy: { bindings: [{ members: ['allUsers'] }] } } }) });
+    // ignored: failed call, private ingress, routine read, sign-in log with no risky action
+    insertEvent(db, ds, { ts: 8, src_ip: '198.51.100.8', raw_line: JSON.stringify({ eventName: 'StopLogging', userIdentity: { type: 'IAMUser', userName: 'failed-operator' }, errorCode: 'AccessDenied' }) });
+    insertEvent(db, ds, { ts: 9, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'AuthorizeSecurityGroupIngress', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, requestParameters: { ipPermissions: { items: [{ ipRanges: { items: [{ cidrIp: '10.0.0.0/8' }] } }] } } }) });
+    insertEvent(db, ds, { ts: 10, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'GetObject', userIdentity: { type: 'IAMUser', userName: 'jsmith' } }) });
+    insertEvent(db, ds, { ts: 11, src_ip: '198.51.100.4', raw_line: JSON.stringify({ userPrincipalName: 'jsmith@example.com', status: { errorCode: 0 } }) });
+    const f = huntCloudControl(db, ds, { limit: 20 });
+    const byKey = new Map(f.map((x) => [`${x.category}:${x.action}`, x]));
+    assert.equal(byKey.get('root-activity:ConsoleLogin')?.actor, 'root');
+    assert.equal(byKey.get('audit-tamper:StopLogging')?.count, 2);
+    assert.equal(byKey.get('audit-tamper:StopLogging')?.score, 90);
+    assert.ok(byKey.get('identity-change:CreateAccessKey'));
+    assert.ok(byKey.get('public-exposure:PutBucketPolicy')?.detail.includes('wildcard principal'));
+    assert.ok(byKey.get('public-exposure:AuthorizeSecurityGroupIngress')?.detail.includes('0.0.0.0/0'));
+    assert.ok(byKey.get('public-exposure:SetIamPolicy')?.detail.includes('AllUsers'));
+    assert.equal(f.length, 6);
+    assert.ok(!f.some((x) => JSON.stringify(x).includes('failed-operator')));
+    assert.ok(!f.some((x) => x.action === 'GetObject'));
+    assert.ok(!f.some((x) => x.detail.includes('10.0.0.0/8')));
+  });
+});

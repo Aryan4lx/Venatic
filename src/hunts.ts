@@ -1,4 +1,5 @@
 import { styleText } from 'node:util';
+import { domainToUnicode } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Row } from './store.js';
 import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures, isolationForest } from './ml.js';
@@ -1721,6 +1722,494 @@ export function renderAuthBrute(f: AuthBruteFinding[], o: HuntOpts): void {
   for (const x of f) {
     const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
     console.log(`${sev}  ${x.src} -> ${x.host}  ${x.failures} failures`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+// ---------- lookalike domains (T1583.001) ----------
+
+export type LookalikeKind = 'homoglyph' | 'typosquat' | 'combosquat' | 'punycode';
+
+export interface LookalikeFinding {
+  domain: string;
+  brand: string;
+  kind: LookalikeKind;
+  queries: number;
+  sources: number;
+  sampleSrc: string;
+  score: number;
+  detail: string;
+}
+
+const BRAND_LABELS = [
+  'microsoft', 'google', 'apple', 'amazon', 'paypal', 'netflix', 'facebook', 'dropbox', 'github',
+  'office', 'outlook', 'adobe', 'linkedin', 'instagram', 'whatsapp', 'docusign', 'okta', 'cloudflare',
+  'zoom', 'stripe', 'salesforce', 'oracle', 'citrix', 'vmware', 'cisco', 'sap', 'slack', 'twilio', 'icloud',
+];
+const LEGIT_BASE_DOMAINS = new Set([
+  ...BRAND_LABELS.map((b) => `${b}.com`),
+  'zoom.us', 'microsoftonline.com', 'office365.com', 'live.com', 'amazonaws.com', 'githubusercontent.com',
+  'googleapis.com', 'googleusercontent.com', 'gstatic.com', 'icloud.com', 'me.com', 'paypalobjects.com',
+  'docusign.net', 'cloudfront.net',
+]);
+const CONFUSABLES: Record<string, string> = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '9': 'g', '$': 's', l: 'i' };
+const SUSPICIOUS_WORDS = /(login|signin|sign-in|secure|verify|account|update|support|billing|auth|portal|service|recovery|help|sso|mfa|password|wallet|payment|invoice|confirm)/;
+const LOOKALIKE_KIND_LABEL: Record<LookalikeKind, string> = {
+  homoglyph: 'homoglyph spelling',
+  typosquat: 'typosquatting',
+  combosquat: 'brand plus lure keyword',
+  punycode: 'Punycode/IDN lookalike',
+};
+
+function foldLookalike(input: string): { folded: string; changed: boolean } {
+  const norm = input.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  let changed = false;
+  let out = '';
+  for (const ch of norm) {
+    const mapped = CONFUSABLES[ch];
+    if (mapped !== undefined) {
+      if (mapped !== ch) changed = true;
+      out += mapped;
+    } else out += ch;
+  }
+  const rn = out.replace(/rn/g, 'm');
+  if (rn !== out) changed = true;
+  return { folded: rn, changed };
+}
+
+function levenshtein(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min((prev[j] ?? 0) + 1, (cur[j - 1] ?? 0) + 1, (prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length] ?? 0;
+}
+
+/** Classify a base domain (last two labels) as a brand lookalike, or null when it is a real brand domain or unrelated. */
+export function classifyLookalike(base: string): { brand: string; kind: LookalikeKind } | null {
+  const clean = base.toLowerCase().replace(/\.$/, '');
+  if (!clean || !clean.includes('.') || LEGIT_BASE_DOMAINS.has(clean)) return null;
+  const labels = clean.split('.');
+  let label = labels.length >= 2 ? labels[labels.length - 2] ?? '' : labels[0] ?? '';
+  let kindHint: LookalikeKind | null = null;
+  if (label.startsWith('xn--')) {
+    const decoded = domainToUnicode(clean).toLowerCase().split('.');
+    label = decoded.length >= 2 ? decoded[decoded.length - 2] ?? '' : decoded[0] ?? '';
+    kindHint = 'punycode';
+  }
+  if (!label) return null;
+  const { folded, changed } = foldLookalike(label);
+  for (const brand of BRAND_LABELS) {
+    const brandFolded = foldLookalike(brand).folded;
+    if (folded === brandFolded) {
+      if (label === brand) return { brand, kind: 'typosquat' }; // real brand name parked on an unofficial domain
+      return { brand, kind: kindHint ?? (changed ? 'homoglyph' : 'typosquat') };
+    }
+  }
+  for (const brand of BRAND_LABELS) {
+    if (brand.length < 6) continue;
+    const brandFolded = foldLookalike(brand).folded;
+    if (Math.abs(folded.length - brandFolded.length) <= 1 && levenshtein(folded, brandFolded) === 1) {
+      return { brand, kind: kindHint ?? (changed ? 'homoglyph' : 'typosquat') };
+    }
+  }
+  for (const brand of BRAND_LABELS) {
+    const brandFolded = foldLookalike(brand).folded;
+    if (folded !== brandFolded && folded.includes(brandFolded) && SUSPICIOUS_WORDS.test(folded)) {
+      return { brand, kind: kindHint ?? 'combosquat' };
+    }
+  }
+  return null;
+}
+
+/** DNS lookalike/homoglyph domains (T1583.001): queried base domains that imitate a brand through digit-for-letter spelling, script mixing, Punycode, edit distance, or a brand name plus a lure keyword. Real brand domains are allow-listed; unrelated names stay quiet. */
+export function huntDnsLookalike(db: DatabaseSync, datasetId: number, opts: { limit?: number } = {}): LookalikeFinding[] {
+  const limit = opts.limit ?? 25;
+  const rows = db
+    .prepare(`SELECT dst_host, src_ip, COUNT(*) AS queries FROM events WHERE dataset_id = ? AND dst_host IS NOT NULL GROUP BY dst_host, src_ip`)
+    .all(datasetId) as Row[];
+  const byDomain = new Map<string, { brand: string; kind: LookalikeKind; queries: number; srcs: Set<string> }>();
+  for (const r of rows) {
+    const host = String(r.dst_host).trim().toLowerCase().replace(/\.$/, '');
+    if (!host || host.length > 253) continue;
+    const base = baseDomain(host);
+    const hit = classifyLookalike(base);
+    if (!hit) continue;
+    const src = r.src_ip === null || r.src_ip === undefined ? '' : String(r.src_ip);
+    const queries = Number(r.queries);
+    const cur = byDomain.get(base);
+    if (cur) {
+      cur.queries += queries;
+      if (src) cur.srcs.add(src);
+    } else {
+      byDomain.set(base, { brand: hit.brand, kind: hit.kind, queries, srcs: new Set(src ? [src] : []) });
+    }
+  }
+  const findings: LookalikeFinding[] = [];
+  for (const [domain, st] of byDomain) {
+    const sources = st.srcs.size;
+    const baseScore = st.kind === 'punycode' ? 82 : st.kind === 'homoglyph' ? 80 : st.kind === 'typosquat' ? 72 : 66;
+    const score = Math.min(95, baseScore + (sources > 1 ? 5 : 0) + (st.queries >= 5 ? 3 : 0));
+    findings.push({
+      domain,
+      brand: st.brand,
+      kind: st.kind,
+      queries: st.queries,
+      sources,
+      sampleSrc: [...st.srcs].sort()[0] ?? '',
+      score,
+      detail: `${st.queries} lookup(s) from ${sources} source(s); base domain impersonates '${st.brand}' (${LOOKALIKE_KIND_LABEL[st.kind]}) - lookalike domain for phishing or C2 (T1583.001)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.queries - a.queries || a.domain.localeCompare(b.domain));
+  return findings.slice(0, limit);
+}
+
+export function renderDnsLookalike(f: LookalikeFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`lookalike domains: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.domain}  [${x.kind}] brand=${x.brand}`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+// ---------- identity logs (Entra sign-in, O365 UAL, CloudTrail ConsoleLogin) ----------
+
+type JsonValue = string | number | boolean | null | { [k: string]: JsonValue } | JsonValue[];
+type JsonRec = { [k: string]: JsonValue };
+
+function parseRawJson(raw: unknown): JsonRec | null {
+  if (typeof raw !== 'string') return null;
+  const t = raw.trim();
+  if (!t.startsWith('{')) return null;
+  try {
+    const v = JSON.parse(t) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as JsonRec) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getStr(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+}
+
+function getObj(v: unknown): JsonRec | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as JsonRec) : null;
+}
+
+function ciGet(obj: JsonRec, name: string): JsonValue | undefined {
+  if (name in obj) return obj[name];
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(obj)) if (k.toLowerCase() === lower) return v;
+  return undefined;
+}
+
+function identityIp(rec: JsonRec): string | null {
+  for (const k of ['ipAddress', 'ClientIP', 'sourceIPAddress', 'callerIp', 'RemoteIP']) {
+    const v = getStr(ciGet(rec, k));
+    if (v) return v;
+  }
+  const pp = getObj(ciGet(rec, 'protoPayload'));
+  const meta = pp ? getObj(ciGet(pp, 'requestMetadata')) : null;
+  return meta ? getStr(ciGet(meta, 'callerIp')) : null;
+}
+
+interface IdentityAuth {
+  user: string;
+  failed: boolean;
+}
+
+/** Extract a sign-in outcome from an Entra sign-in record, an O365 UAL login operation, or an AWS CloudTrail ConsoleLogin. */
+function identityAuth(rec: JsonRec): IdentityAuth | null {
+  const upn = getStr(ciGet(rec, 'userPrincipalName'));
+  if (upn) {
+    const status = getObj(ciGet(rec, 'status'));
+    const codeRaw = status ? ciGet(status, 'errorCode') : ciGet(rec, 'errorCode');
+    const code = typeof codeRaw === 'number' ? codeRaw : typeof codeRaw === 'string' && /^\d+$/.test(codeRaw) ? Number(codeRaw) : null;
+    if (code === null) return null;
+    return { user: upn.toLowerCase(), failed: code !== 0 };
+  }
+  const op = getStr(ciGet(rec, 'Operation'));
+  const uid = getStr(ciGet(rec, 'UserId'));
+  if (op && uid && /log(?:in|on)/i.test(op)) {
+    return { user: uid.toLowerCase(), failed: /fail|denied|error/i.test(op) };
+  }
+  const ev = getStr(ciGet(rec, 'eventName'));
+  if (ev && ev.toLowerCase() === 'consolelogin') {
+    const actor = cloudActor(rec) ?? 'unknown';
+    const resp = getObj(ciGet(rec, 'responseElements'));
+    const result = resp ? getStr(ciGet(resp, 'ConsoleLogin')) : null;
+    return { user: actor, failed: result !== null && result.toLowerCase() === 'failure' };
+  }
+  return null;
+}
+
+function cloudActor(rec: JsonRec): string | null {
+  const ui = getObj(ciGet(rec, 'userIdentity'));
+  if (ui) {
+    const type = getStr(ciGet(ui, 'type'))?.toLowerCase() ?? null;
+    if (type === 'root') return 'root';
+    const un = getStr(ciGet(ui, 'userName'));
+    if (un) return un;
+    const arn = getStr(ciGet(ui, 'arn'));
+    if (arn) return arn;
+    const principalId = getStr(ciGet(ui, 'principalId'));
+    if (principalId) return principalId;
+  }
+  const pp = getObj(ciGet(rec, 'protoPayload'));
+  const ai = pp ? getObj(ciGet(pp, 'authenticationInfo')) : null;
+  const pe = ai ? getStr(ciGet(ai, 'principalEmail')) : null;
+  if (pe) return pe.toLowerCase();
+  return getStr(ciGet(rec, 'UserId')) ?? getStr(ciGet(rec, 'userPrincipalName')) ?? null;
+}
+
+function cloudAction(rec: JsonRec): string | null {
+  const ev = getStr(ciGet(rec, 'eventName'));
+  if (ev) return ev;
+  const pp = getObj(ciGet(rec, 'protoPayload'));
+  if (pp) {
+    const mn = getStr(ciGet(pp, 'methodName'));
+    if (mn) return mn.split('.').pop() ?? mn;
+  }
+  const op = getStr(ciGet(rec, 'Operation'));
+  if (op) return op;
+  const on = ciGet(rec, 'operationName');
+  if (typeof on === 'string') return on;
+  const onObj = getObj(on);
+  return onObj ? getStr(ciGet(onObj, 'value')) : null;
+}
+
+const CLOUD_AUDIT_TAMPER = new Set([
+  'stoplogging', 'deletetrail', 'updatedtrail', 'deletedetector', 'disablesecurityhub', 'stopconfigurationrecorder',
+  'deleteconfigurationrecorder', 'deleteflowlogs', 'deleteloggroup', 'deletelogstream', 'set-adminauditlogconfig',
+  'removeaccountfromorganization', 'deleteguardrail',
+]);
+const CLOUD_IDENTITY_CHANGE = new Set([
+  'createuser', 'createaccesskey', 'createloginprofile', 'updateloginprofile', 'attachuserpolicy', 'attachrolepolicy',
+  'attachgrouppolicy', 'putuserpolicy', 'putrolepolicy', 'putgrouppolicy', 'addusertogroup', 'createpolicyversion',
+  'setdefaultpolicyversion', 'updateassumerolepolicy', 'createrole', 'createservicespecificcredential',
+  'createvirtualmfadevice', 'deactivatemfadevice', 'deletevirtualmfadevice', 'removeuserfromgroup',
+  'createserviceaccountkey', 'add-mailboxpermission',
+]);
+
+function publicMatch(payload: string): string | null {
+  if (payload.includes('allusers')) return 'AllUsers';
+  if (payload.includes('authenticatedusers')) return 'AuthenticatedUsers';
+  if (/"principal"\s*:\s*"\*"/.test(payload) || /"aws"\s*:\s*"\*"/.test(payload)) return 'wildcard principal';
+  return null;
+}
+
+interface CloudControlHit {
+  category: 'root-activity' | 'audit-tamper' | 'identity-change' | 'public-exposure';
+  reason: string;
+  score: number;
+}
+
+function cloudControlHit(rec: JsonRec, action: string): CloudControlHit | null {
+  const lower = action.toLowerCase();
+  const ui = getObj(ciGet(rec, 'userIdentity'));
+  const uidType = ui ? getStr(ciGet(ui, 'type'))?.toLowerCase() ?? null : null;
+  const errorCode = getStr(ciGet(rec, 'errorCode'));
+  const resp = getObj(ciGet(rec, 'responseElements'));
+  const consoleResult = resp ? getStr(ciGet(resp, 'ConsoleLogin')) : null;
+  if (errorCode !== null || (consoleResult !== null && consoleResult.toLowerCase() === 'failure')) return null;
+  const pp = getObj(ciGet(rec, 'protoPayload'));
+  const protoReq = pp ? ciGet(pp, 'request') : undefined;
+  const protoStatus = pp ? ciGet(pp, 'status') : undefined;
+  if (protoStatus && typeof protoStatus === 'object') {
+    const code = ciGet(protoStatus as JsonRec, 'code');
+    if (typeof code === 'number' && code !== 0) return null;
+  }
+  const payload = JSON.stringify([
+    ciGet(rec, 'requestParameters'),
+    protoReq,
+    ciGet(rec, 'request'),
+    ciGet(rec, 'bucketPolicy'),
+    ciGet(rec, 'acl'),
+    ciGet(rec, 'Policy'),
+  ]).toLowerCase();
+  if (uidType === 'root' || (ui && getStr(ciGet(ui, 'arn'))?.toLowerCase().endsWith(':root') === true)) {
+    return { category: 'root-activity', reason: `root account performed ${action}`, score: 90 };
+  }
+  if (CLOUD_AUDIT_TAMPER.has(lower)) {
+    return { category: 'audit-tamper', reason: `${action} weakens or disables audit logging`, score: 85 };
+  }
+  if (CLOUD_IDENTITY_CHANGE.has(lower)) {
+    return { category: 'identity-change', reason: `${action} grants credentials or permissions`, score: 72 };
+  }
+  if (lower === 'deletepublicaccessblock' || lower === 'deletepublicaccessblockconfiguration') {
+    return { category: 'public-exposure', reason: `${action} removes the public-access block`, score: 85 };
+  }
+  if (['putbucketacl', 'putbucketpolicy', 'putobjectacl', 'setiampolicy'].includes(lower)) {
+    const m = publicMatch(payload);
+    if (m) return { category: 'public-exposure', reason: `${action} grants public access (${m})`, score: 85 };
+  }
+  if (lower === 'authorizesecuritygroupingress' || lower === 'authorizesecuritygroupingressrules') {
+    const cidr = payload.match(/0\.0\.0\.0\/0|::\/0/)?.[0];
+    if (cidr) return { category: 'public-exposure', reason: `${action} opens ingress to the internet (${cidr})`, score: 85 };
+  }
+  return null;
+}
+
+// ---------- identity password spray (T1110.003) ----------
+
+export interface AuthSprayFinding {
+  src_ip: string;
+  attempts: number;
+  failures: number;
+  successes: number;
+  distinctUsers: number;
+  share: number;
+  sampleUsers: string[];
+  score: number;
+  detail: string;
+}
+
+/** Identity password spraying (T1110.003): one source failing many identity sign-ins against a spread of different users - spray tools rotate usernames and mostly fail, while a real user retries one account and succeeds. Reads Entra sign-in, O365 UAL and CloudTrail ConsoleLogin rows from raw_line. */
+export function huntAuthSpray(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { limit?: number; minFailures?: number; minDistinctUsers?: number; minShare?: number } = {},
+): AuthSprayFinding[] {
+  const limit = opts.limit ?? 25;
+  const minFailures = opts.minFailures ?? 10;
+  const minDistinctUsers = opts.minDistinctUsers ?? 5;
+  const minShare = opts.minShare ?? 0.6;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, ts, raw_line FROM events
+       WHERE dataset_id = ? AND raw_line IS NOT NULL
+         AND (raw_line LIKE '%userPrincipalName%' OR raw_line LIKE '%Operation%' OR raw_line LIKE '%ConsoleLogin%')
+       ORDER BY ts`,
+    )
+    .all(datasetId) as Row[];
+  const bySrc = new Map<string, { attempts: number; failures: number; successes: number; failUsers: Set<string> }>();
+  for (const r of rows) {
+    const rec = parseRawJson(r.raw_line);
+    if (!rec) continue;
+    const auth = identityAuth(rec);
+    if (!auth) continue;
+    const src = String(r.src_ip ?? '').trim() || identityIp(rec);
+    if (!src) continue;
+    let st = bySrc.get(src);
+    if (!st) {
+      st = { attempts: 0, failures: 0, successes: 0, failUsers: new Set() };
+      bySrc.set(src, st);
+    }
+    st.attempts++;
+    if (auth.failed) {
+      st.failures++;
+      st.failUsers.add(auth.user);
+    } else st.successes++;
+  }
+  const findings: AuthSprayFinding[] = [];
+  for (const [src, st] of bySrc) {
+    const distinctUsers = st.failUsers.size;
+    if (st.failures < minFailures || distinctUsers < minDistinctUsers) continue;
+    const share = st.failures / st.attempts;
+    if (share < minShare) continue;
+    const score = Math.min(95, 70 + (distinctUsers >= 10 ? 8 : 0) + (st.failures >= 30 ? 5 : 0) + (share >= 0.95 ? 5 : 0));
+    const sampleUsers = [...st.failUsers].sort().slice(0, 3);
+    findings.push({
+      src_ip: src,
+      attempts: st.attempts,
+      failures: st.failures,
+      successes: st.successes,
+      distinctUsers,
+      share,
+      sampleUsers,
+      score,
+      detail: `${st.attempts} sign-in attempt(s) from one source failed ${st.failures} time(s) (${Math.round(share * 100)}%) against ${distinctUsers} account(s); ${st.successes} success(es) - password spray across accounts (T1110.003)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.failures - a.failures || a.src_ip.localeCompare(b.src_ip));
+  return findings.slice(0, limit);
+}
+
+export function renderAuthSpray(f: AuthSprayFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`identity password spray: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.src_ip}  ${x.failures} failures across ${x.distinctUsers} accounts`);
+    console.log(`     ${c('gray', x.detail)}`);
+    if (x.sampleUsers.length) console.log(`     ${c('gray', `sample users: ${x.sampleUsers.join(', ')}`)}`);
+  }
+}
+
+// ---------- cloud control-plane (CloudTrail / GCP audit / O365 UAL / Entra) ----------
+
+export interface CloudControlFinding {
+  category: CloudControlHit['category'];
+  actor: string;
+  action: string;
+  src_ip: string;
+  count: number;
+  score: number;
+  detail: string;
+}
+
+/** Cloud control-plane abuse (T1078.004 / T1098 / T1562.008 / T1530): root actions, audit-log tampering, credential and permission changes, and public exposure - read from JSON raw_line of CloudTrail, GCP audit, O365 UAL and Entra records. Failed calls are ignored because they changed nothing. */
+export function huntCloudControl(db: DatabaseSync, datasetId: number, opts: { limit?: number } = {}): CloudControlFinding[] {
+  const limit = opts.limit ?? 25;
+  const rows = db
+    .prepare(
+      `SELECT ts, src_ip, raw_line FROM events
+       WHERE dataset_id = ? AND raw_line IS NOT NULL
+         AND (raw_line LIKE '%eventName%' OR raw_line LIKE '%protoPayload%' OR raw_line LIKE '%Operation%' OR raw_line LIKE '%operationName%')
+       ORDER BY ts`,
+    )
+    .all(datasetId) as Row[];
+  const groups = new Map<string, { category: CloudControlHit['category']; actor: string; action: string; srcs: Set<string>; count: number; score: number; reason: string }>();
+  for (const r of rows) {
+    const rec = parseRawJson(r.raw_line);
+    if (!rec) continue;
+    const action = cloudAction(rec);
+    if (!action) continue;
+    const hit = cloudControlHit(rec, action);
+    if (!hit) continue;
+    const actor = cloudActor(rec) ?? 'unknown';
+    const src = String(r.src_ip ?? '').trim() || identityIp(rec) || '';
+    const key = `${hit.category}\u0000${actor}\u0000${action}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { category: hit.category, actor, action, srcs: new Set(), count: 0, score: hit.score, reason: hit.reason };
+      groups.set(key, g);
+    }
+    g.count++;
+    if (src) g.srcs.add(src);
+    g.score = Math.max(g.score, hit.score);
+  }
+  const findings: CloudControlFinding[] = [];
+  for (const g of groups.values()) {
+    const score = Math.min(95, g.score + (g.count > 1 ? 5 : 0));
+    findings.push({
+      category: g.category,
+      actor: g.actor,
+      action: g.action,
+      src_ip: [...g.srcs].sort().join(', '),
+      count: g.count,
+      score,
+      detail: `${g.reason} by '${g.actor}'${g.count > 1 ? ` (${g.count} times)` : ''} - ${g.category} (T1078.004 / T1098 / T1562.008 / T1530)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.count - a.count || a.action.localeCompare(b.action) || a.actor.localeCompare(b.actor));
+  return findings.slice(0, limit);
+}
+
+export function renderCloudControl(f: CloudControlFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`cloud control-plane: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  [${x.category}] ${x.actor}  ${x.action}${x.src_ip ? `  from ${x.src_ip}` : ''}`);
     console.log(`     ${c('gray', x.detail)}`);
   }
 }

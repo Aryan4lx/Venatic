@@ -7,7 +7,7 @@ import { listModels } from './models.js';
 import { listIntel } from './intel.js';
 
 export type DataSourceId =
-  | 'network-events' | 'dns-events' | 'http-events' | 'dns-baseline'
+  | 'network-events' | 'dns-events' | 'http-events' | 'identity-events' | 'cloud-events' | 'dns-baseline'
   | 'asset-inventory' | 'intel-feeds' | 'trained-models' | 'multi-window-history' | 'host-telemetry';
 
 export interface DataSourceStatus {
@@ -72,6 +72,8 @@ const SOURCES: { id: DataSourceId; label: string }[] = [
   { id: 'network-events', label: 'Network flow events (Zeek conn / SIEM traffic)' },
   { id: 'dns-events', label: 'DNS query events (Zeek dns / SIEM DNS)' },
   { id: 'http-events', label: 'HTTP request events (method/uri/status)' },
+  { id: 'identity-events', label: 'Identity sign-in events (Entra / O365 UAL / ConsoleLogin)' },
+  { id: 'cloud-events', label: 'Cloud control-plane audit events (CloudTrail / GCP / O365 UAL)' },
   { id: 'dns-baseline', label: 'DNS host baselines' },
   { id: 'asset-inventory', label: 'Declared asset inventory' },
   { id: 'intel-feeds', label: 'Tenant intel indicators' },
@@ -96,6 +98,9 @@ export const HUNT_ATTACK_MAP: Record<string, HuntAttackMapping> = {
   'rare-uri': { basis: 'inference', sources: ['http-events'] },
   dga: { basis: 'inference', sources: ['dns-events'] },
   'auth-brute': { basis: 'evidence', sources: ['http-events'] },
+  'dns-lookalike': { basis: 'evidence', sources: ['dns-events'] },
+  'auth-spray': { basis: 'evidence', sources: ['identity-events'] },
+  'cloud-control': { basis: 'evidence', sources: ['cloud-events'] },
   'fast-flux': { basis: 'inference', sources: ['dns-events'] },
   misconfig: { basis: 'evidence', sources: ['network-events', 'http-events'] },
   ingress: { basis: 'evidence', sources: ['network-events'] },
@@ -106,7 +111,11 @@ export const TECHNIQUES: readonly TechniqueDef[] = [
   { id: 'T1071.001', name: 'Web Protocols', tactics: ['command-and-control'], hunts: ['web', 'rare-uri'], sources: ['http-events'] },
   { id: 'T1071.004', name: 'DNS', tactics: ['command-and-control'], hunts: ['dnstunnel'], sources: ['dns-events'] },
   { id: 'T1046', name: 'Network Service Scanning', tactics: ['discovery'], hunts: ['scan'], sources: ['network-events'] },
-  { id: 'T1110', name: 'Brute Force', tactics: ['credential-access'], hunts: ['auth-brute'], sources: ['http-events'] },
+  { id: 'T1110', name: 'Brute Force', tactics: ['credential-access'], hunts: ['auth-brute', 'auth-spray'], sources: ['http-events', 'identity-events'] },
+  { id: 'T1583.001', name: 'Acquire Infrastructure: Domains', tactics: ['resource-development'], hunts: ['dns-lookalike'], sources: ['dns-events'] },
+  { id: 'T1078.004', name: 'Valid Accounts: Cloud Accounts', tactics: ['initial-access', 'persistence', 'privilege-escalation'], hunts: ['cloud-control'], sources: ['cloud-events'] },
+  { id: 'T1098', name: 'Account Manipulation', tactics: ['persistence', 'privilege-escalation'], hunts: ['cloud-control'], sources: ['cloud-events'] },
+  { id: 'T1562.008', name: 'Impair Defenses: Disable or Modify Cloud Logs', tactics: ['defense-evasion'], hunts: ['cloud-control'], sources: ['cloud-events'] },
   { id: 'T1041', name: 'Exfiltration Over C2 Channel', tactics: ['exfiltration'], hunts: ['exfil', 'transfer'], sources: ['network-events'] },
   { id: 'T1048', name: 'Exfiltration Over Alternative Protocol', tactics: ['exfiltration'], hunts: ['dnstunnel'], sources: ['dns-events'] },
   { id: 'T1105', name: 'Ingress Tool Transfer', tactics: ['command-and-control'], hunts: ['transfer', 'web'], sources: ['network-events', 'http-events'] },
@@ -145,7 +154,7 @@ export function attackCoverage(db: DatabaseSync, dbPath: string, tenant: string,
   const count = (sql: string, ...params: (string | number)[]): number => Number((db.prepare(sql).get(...params) as { n: number } | undefined)?.n ?? 0);
 
   const sources: DataSourceStatus[] = [];
-  let eventTotal = 0, dnsRows = 0, httpRows = 0;
+  let eventTotal = 0, dnsRows = 0, httpRows = 0, identityRows = 0, cloudRows = 0;
   if (eventsDs) {
     const row = db
       .prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN dst_host IS NOT NULL THEN 1 ELSE 0 END) AS dns, SUM(CASE WHEN uri IS NOT NULL THEN 1 ELSE 0 END) AS http FROM events WHERE dataset_id = ?")
@@ -153,6 +162,14 @@ export function attackCoverage(db: DatabaseSync, dbPath: string, tenant: string,
     eventTotal = Number(row?.n ?? 0);
     dnsRows = Number(row?.dns ?? 0);
     httpRows = Number(row?.http ?? 0);
+    identityRows = count(
+      "SELECT COUNT(*) AS n FROM events WHERE dataset_id = ? AND raw_line IS NOT NULL AND (raw_line LIKE '%userPrincipalName%' OR raw_line LIKE '%\"Operation\"%' OR raw_line LIKE '%ConsoleLogin%')",
+      eventsDs.id,
+    );
+    cloudRows = count(
+      "SELECT COUNT(*) AS n FROM events WHERE dataset_id = ? AND raw_line IS NOT NULL AND (raw_line LIKE '%eventName%' OR raw_line LIKE '%protoPayload%' OR raw_line LIKE '%\"Operation\"%' OR raw_line LIKE '%operationName%')",
+      eventsDs.id,
+    );
   }
 
   let dnsDatasets = 0, eventDatasets = 0, assets = 0, intel = 0, models = 0;
@@ -182,6 +199,16 @@ export function attackCoverage(db: DatabaseSync, dbPath: string, tenant: string,
         available = httpRows > 0;
         if (available) detail = `${httpRows.toLocaleString()} HTTP rows in ${dsLabel}`;
         else detail = eventsDs ? `no HTTP fields (uri) in ${dsLabel}` : 'no events dataset imported';
+        break;
+      case 'identity-events':
+        available = identityRows > 0;
+        if (available) detail = `${identityRows.toLocaleString()} identity sign-in rows in ${dsLabel}`;
+        else detail = eventsDs ? `no identity sign-in records in ${dsLabel}` : 'no events dataset imported';
+        break;
+      case 'cloud-events':
+        available = cloudRows > 0;
+        if (available) detail = `${cloudRows.toLocaleString()} cloud audit rows in ${dsLabel}`;
+        else detail = eventsDs ? `no cloud control-plane records in ${dsLabel}` : 'no events dataset imported';
         break;
       case 'dns-baseline':
         available = dnsDatasets > 0;

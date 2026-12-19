@@ -70,6 +70,12 @@ import {
   renderDga,
   huntAuthBrute,
   renderAuthBrute,
+  huntDnsLookalike,
+  renderDnsLookalike,
+  huntAuthSpray,
+  renderAuthSpray,
+  huntCloudControl,
+  renderCloudControl,
   huntFastFlux,
   renderFastFlux,
   huntIsoForest,
@@ -717,6 +723,15 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'auth-brute':
         renderAuthBrute(keep('auth-brute', huntAuthBrute(db, ds.id, { limit })), opts);
+        break;
+      case 'dns-lookalike':
+        renderDnsLookalike(keep('dns-lookalike', huntDnsLookalike(db, ds.id, { limit })), opts);
+        break;
+      case 'auth-spray':
+        renderAuthSpray(keep('auth-spray', huntAuthSpray(db, ds.id, { limit })), opts);
+        break;
+      case 'cloud-control':
+        renderCloudControl(keep('cloud-control', huntCloudControl(db, ds.id, { limit })), opts);
         break;
       case 'fast-flux':
         renderFastFlux(keep('fast-flux', huntFastFlux(db, ds.id, { limit })), opts);

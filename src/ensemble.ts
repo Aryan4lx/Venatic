@@ -1,7 +1,7 @@
 // Ensemble hunt: run every detector, merge into one ranked triage queue.
 // This is the "use all the tools, look at the combined result" view.
 import type { DatabaseSync } from 'node:sqlite';
-import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntFastFlux, huntIsoForest } from './hunts.js';
+import { huntBeaconing, huntLongConns, huntVolume, huntDnsTunnel, huntFftBeacons, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
 import { huntMisconfig } from './misconfig.js';
 import { tenantRanges } from './ranges.js';
@@ -98,6 +98,15 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
   }
   for (const p of huntAuthBrute(db, datasetId, { limit: 10 })) {
     rows.push({ hunt: 'auth-brute', subject: `${p.src} -> ${p.host}`, score: p.score, detail: p.detail });
+  }
+  for (const p of huntDnsLookalike(db, datasetId, { limit: 10 })) {
+    rows.push({ hunt: 'dns-lookalike', subject: p.domain, score: p.score, detail: p.detail });
+  }
+  for (const p of huntAuthSpray(db, datasetId, { limit: 10 })) {
+    rows.push({ hunt: 'auth-spray', subject: p.src_ip, score: p.score, detail: p.detail });
+  }
+  for (const p of huntCloudControl(db, datasetId, { limit: 10 })) {
+    rows.push({ hunt: 'cloud-control', subject: `${p.actor} ${p.action}`, score: p.score, detail: p.detail });
   }
   for (const p of huntFastFlux(db, datasetId, { limit: 10 })) {
     rows.push({ hunt: 'fast-flux', subject: p.qname, score: p.score, detail: p.detail });

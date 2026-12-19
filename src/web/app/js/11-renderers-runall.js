@@ -97,6 +97,30 @@ function renderFastFlux(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.qname)}</b></td><td class="num">${r.lookups}</td><td class="num">${r.distinctIps}</td><td class="num">${Math.round(r.churn * 100)}%</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+function renderDnsLookalike(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Lookalike domains (${rows.length})`, `
+    <p class="hint">queried base domains impersonating a brand through lookalike spelling, Punycode, edit distance or a brand plus lure keyword (T1583.001). Real brand domains stay quiet.</p>
+    <table><tr><th>score</th><th>domain</th><th>brand</th><th>kind</th><th class="num">lookups</th><th class="num">sources</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.domain)}</b></td><td>${esc(r.brand)}</td><td>${esc(r.kind)}</td><td class="num">${r.queries}</td><td class="num">${r.sources}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
+function renderAuthSpray(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Identity password spray (${rows.length})`, `
+    <p class="hint">one source failing identity sign-ins across many accounts: Entra sign-in, O365 UAL or CloudTrail ConsoleLogin records (T1110.003). A real user retries one account and succeeds.</p>
+    <table><tr><th>score</th><th>source</th><th class="num">failures</th><th class="num">accounts</th><th class="num">successes</th><th>sample users</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td class="num">${r.failures}</td><td class="num">${r.distinctUsers}</td><td class="num">${r.successes}</td><td class="hint">${esc(r.sampleUsers.join(', '))}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
+function renderCloudControl(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Cloud control-plane (${rows.length})`, `
+    <p class="hint">root activity, audit-log tampering, credential and permission changes, and public exposure from CloudTrail, GCP audit, O365 UAL and Entra records. Failed calls are ignored.</p>
+    <table><tr><th>score</th><th>category</th><th>actor</th><th>action</th><th>source</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.category)}</td><td><b>${esc(r.actor)}</b></td><td>${esc(r.action)}</td><td>${esc(r.src_ip)}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
 const HUNT_RENDERERS = {
   beaconing: (r) => renderBeaconing(r.findings),
   'fft-beacons': (r) => renderFftBeacons(r.findings),
@@ -118,6 +142,9 @@ const HUNT_RENDERERS = {
   'rare-uri': (r) => renderRareUri(r.findings),
   dga: (r) => renderDga(r.findings),
   'auth-brute': (r) => renderAuthBrute(r.findings),
+  'dns-lookalike': (r) => renderDnsLookalike(r.findings),
+  'auth-spray': (r) => renderAuthSpray(r.findings),
+  'cloud-control': (r) => renderCloudControl(r.findings),
   'fast-flux': (r) => renderFastFlux(r.findings),
   misconfig: (r) => renderMisconfig(r.findings),
   intel: (r) => renderIntelHits(r.findings),

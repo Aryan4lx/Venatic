@@ -330,6 +330,76 @@
     "tp": 1,
     "fp": 0
   },
+  "dns-lookalike": {
+    "findings": [
+      {
+        "domain": "paypa1.com",
+        "brand": "paypal",
+        "kind": "homoglyph",
+        "queries": 1,
+        "sources": 1,
+        "sampleSrc": "10.0.0.5",
+        "score": 80,
+        "detail": "1 lookup(s) from 1 source(s); base domain impersonates 'paypal' (homoglyph spelling) - lookalike domain for phishing or C2 (T1583.001)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "auth-spray": {
+    "findings": [
+      {
+        "src_ip": "203.0.113.66",
+        "attempts": 17,
+        "failures": 17,
+        "successes": 0,
+        "distinctUsers": 9,
+        "share": 1,
+        "sampleUsers": [
+          "user1@example.com",
+          "user2@example.com",
+          "user3@example.com"
+        ],
+        "score": 75,
+        "detail": "17 sign-in attempt(s) from one source failed 17 time(s) (100%) against 9 account(s); 0 success(es) - password spray across accounts (T1110.003)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "cloud-control": {
+    "findings": [
+      {
+        "category": "root-activity",
+        "actor": "root",
+        "action": "ConsoleLogin",
+        "src_ip": "203.0.113.50",
+        "count": 1,
+        "score": 90,
+        "detail": "root account performed ConsoleLogin by 'root' - root-activity (T1078.004 / T1098 / T1562.008 / T1530)"
+      },
+      {
+        "category": "public-exposure",
+        "actor": "jsmith",
+        "action": "AuthorizeSecurityGroupIngress",
+        "src_ip": "198.51.100.4",
+        "count": 1,
+        "score": 85,
+        "detail": "AuthorizeSecurityGroupIngress opens ingress to the internet (0.0.0.0/0) by 'jsmith' - public-exposure (T1078.004 / T1098 / T1562.008 / T1530)"
+      },
+      {
+        "category": "audit-tamper",
+        "actor": "jsmith",
+        "action": "StopLogging",
+        "src_ip": "198.51.100.4",
+        "count": 1,
+        "score": 85,
+        "detail": "StopLogging weakens or disables audit logging by 'jsmith' - audit-tamper (T1078.004 / T1098 / T1562.008 / T1530)"
+      }
+    ],
+    "tp": 3,
+    "fp": 0
+  },
   "fast-flux": {
     "findings": [
       {

@@ -367,6 +367,53 @@ export const EVAL_FIXTURES: EvalFixture[] = [
     },
   },
   {
+    hunt: 'dns-lookalike',
+    explanation: 'A host queries a digit-spoofed brand domain; the real brand domain stays quiet.',
+    adversarial: ['paypa1.com'],
+    benign: ['paypal.com', 'intranet.example'],
+    setup(ctx) {
+      const ds = events(ctx);
+      insertEvent(ctx.db, ds, { ts: 1000, src_ip: '10.0.0.5', dst_host: 'paypa1.com', qtype: 'A', rcode: 'NOERROR' });
+      insertEvent(ctx.db, ds, { ts: 1001, src_ip: '10.0.0.5', dst_host: 'paypal.com', qtype: 'A', rcode: 'NOERROR' });
+      insertEvent(ctx.db, ds, { ts: 1002, src_ip: '10.0.0.5', dst_host: 'intranet.example', qtype: 'A', rcode: 'NOERROR' });
+    },
+  },
+  {
+    hunt: 'auth-spray',
+    explanation: 'One source fails identity sign-ins across many accounts in Entra and O365 formats; a shared source with normal successes is not flagged.',
+    adversarial: ['203.0.113.66'],
+    benign: ['198.51.100.10'],
+    setup(ctx) {
+      const ds = events(ctx);
+      const failed = (i: number) => JSON.stringify({ createdDateTime: `2026-01-05T10:00:${String(i).padStart(2, '0')}Z`, userPrincipalName: `user${i}@example.com`, ipAddress: '203.0.113.66', status: { errorCode: 50126 } });
+      for (let i = 1; i <= 8; i++) {
+        insertEvent(ctx.db, ds, { ts: 1000 + i, src_ip: '203.0.113.66', raw_line: failed(i) });
+        insertEvent(ctx.db, ds, { ts: 1100 + i, src_ip: '203.0.113.66', raw_line: failed(i) });
+      }
+      insertEvent(ctx.db, ds, { ts: 1200, src_ip: '203.0.113.66', raw_line: JSON.stringify({ Operation: 'UserLoginFailed', UserId: 'user9@example.com', ClientIP: '203.0.113.66' }) });
+      for (let i = 1; i <= 6; i++) {
+        insertEvent(ctx.db, ds, { ts: 2000 + i, src_ip: '198.51.100.10', raw_line: JSON.stringify({ createdDateTime: `2026-01-05T11:00:0${i}Z`, userPrincipalName: `staff${i}@example.com`, ipAddress: '198.51.100.10', status: { errorCode: 0 } }) });
+      }
+      insertEvent(ctx.db, ds, { ts: 2100, src_ip: '198.51.100.10', raw_line: JSON.stringify({ Operation: 'UserLoginFailed', UserId: 'staff1@example.com', ClientIP: '198.51.100.10' }) });
+    },
+  },
+  {
+    hunt: 'cloud-control',
+    explanation: 'CloudTrail shows root console login, audit-log stop and internet-open ingress; failed tampering and private ingress stay quiet.',
+    adversarial: ['root account performed', 'StopLogging', '0.0.0.0/0'],
+    benign: ['GetObject', '10.0.0.0/8', 'failed-operator'],
+    params: { limit: '10' },
+    setup(ctx) {
+      const ds = events(ctx);
+      insertEvent(ctx.db, ds, { ts: 1000, src_ip: '203.0.113.50', raw_line: JSON.stringify({ eventName: 'ConsoleLogin', userIdentity: { type: 'Root', arn: 'arn:aws:iam::123456789012:root' }, sourceIPAddress: '203.0.113.50', responseElements: { ConsoleLogin: 'Success' } }) });
+      insertEvent(ctx.db, ds, { ts: 1001, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'StopLogging', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, sourceIPAddress: '198.51.100.4', requestParameters: { trailName: 'org-trail' } }) });
+      insertEvent(ctx.db, ds, { ts: 1002, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'AuthorizeSecurityGroupIngress', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, sourceIPAddress: '198.51.100.4', requestParameters: { ipPermissions: { items: [{ ipRanges: { items: [{ cidrIp: '0.0.0.0/0' }] }, fromPort: 22 }] } } }) });
+      insertEvent(ctx.db, ds, { ts: 1003, src_ip: '198.51.100.8', raw_line: JSON.stringify({ eventName: 'StopLogging', userIdentity: { type: 'IAMUser', userName: 'failed-operator' }, errorCode: 'AccessDenied' }) });
+      insertEvent(ctx.db, ds, { ts: 1004, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'AuthorizeSecurityGroupIngress', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, requestParameters: { ipPermissions: { items: [{ ipRanges: { items: [{ cidrIp: '10.0.0.0/8' }] }, fromPort: 22 }] } } }) });
+      insertEvent(ctx.db, ds, { ts: 1005, src_ip: '198.51.100.4', raw_line: JSON.stringify({ eventName: 'GetObject', userIdentity: { type: 'IAMUser', userName: 'jsmith' }, requestParameters: { bucketName: 'reports' } }) });
+    },
+  },
+  {
     hunt: 'fast-flux',
     explanation: 'A domain returns rotating A records while a benign CDN domain keeps a stable set.',
     adversarial: ['flux.evil-c2.net'],

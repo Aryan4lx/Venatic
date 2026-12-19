@@ -23,6 +23,9 @@ export type HuntRendererKey =
   | 'rare-uri'
   | 'dga'
   | 'auth-brute'
+  | 'auth-spray'
+  | 'dns-lookalike'
+  | 'cloud-control'
   | 'fast-flux'
   | 'iso-forest'
   | 'misconfig'
@@ -366,6 +369,54 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     supportsThresholds: true,
     supportsSchedules: true,
     renderer: 'auth-brute',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '',
+  },
+  {
+    id: 'dns-lookalike',
+    label: 'Lookalike domains',
+    family: 'dns',
+    purpose: 'Queried names impersonating a brand through lookalike spelling or script.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'dns-lookalike',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '',
+  },
+  {
+    id: 'auth-spray',
+    label: 'Identity password spray',
+    family: 'auth',
+    purpose: 'One source failing sign-ins across many identity accounts.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'auth-spray',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '',
+  },
+  {
+    id: 'cloud-control',
+    label: 'Cloud control-plane',
+    family: 'auth',
+    purpose: 'Root activity, audit-log tampering, credential changes and public exposure.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'cloud-control',
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '',
