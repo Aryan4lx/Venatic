@@ -439,14 +439,19 @@ the complete diff.
 
 ### Optional LLM briefing
 
-The dashboard Briefing button sends the current triage queue (first 100 rows)
-to an OpenAI-compatible chat completions endpoint for a written first-read.
-It is disabled unless `THREATHUNT_LLM_URL` and `THREATHUNT_LLM_MODEL` are set
-on the server process. By default the endpoint must be loopback (`localhost`,
-`127.0.0.1`, or `::1`) so findings stay on the machine. To send findings JSON
-to a remote endpoint, explicitly set `THREATHUNT_LLM_ALLOW_REMOTE=1`; only do
-that when you intend findings to leave the machine. Requests time out after
-120 seconds.
+The dashboard Briefing button first shows a preview of the exact prompt that
+would be sent to an OpenAI-compatible chat completions endpoint: only `hunt`,
+`subject`, `score` and `detail` from the first 100 triage-queue rows, with
+options to mask IPv4 addresses or omit detail text. Nothing is sent until you
+click Send, and the result is labelled as an untrusted suggestion to verify
+against raw events. It is disabled unless `THREATHUNT_LLM_URL` and
+`THREATHUNT_LLM_MODEL` are set on the server process. By default the endpoint
+must be loopback (`localhost`, `127.0.0.1`, or `::1`) so findings stay on the
+machine. To send findings JSON to a remote endpoint, explicitly set
+`THREATHUNT_LLM_ALLOW_REMOTE=1`; only do that when you intend findings to leave
+the machine. Requests time out after 120 seconds. `npm run eval:brief` grades a
+configured model against a synthetic analyst-written reference
+(`docs/BRIEFING_EVAL.md`).
 
 ## Tests
 

@@ -242,14 +242,57 @@ async function runAll() {
   }
 }
 
+let briefPreviewSeq = 0;
+
+function briefFraming() {
+  return '<div class="warn" role="note">Untrusted suggestion - model output can be wrong or manipulated by log-derived text. Verify every claim against raw events before acting.</div>';
+}
+
+function briefBody() {
+  return {
+    tenant: state.tenant,
+    datasetLabel: $('huntDs').value,
+    rows: queue.rows,
+    redaction: { maskIps: $('briefMaskIps')?.checked === true, omitDetail: $('briefOmitDetail')?.checked === true },
+  };
+}
+
 async function briefing() {
   const out = $('briefOut');
   if (!queue.rows?.length) { showError(out, new Error('run all hunts first - briefing sends the triage queue to the model')); return; }
+  const seq = ++briefPreviewSeq;
+  const body = briefBody();
   setBusy($('brief'), true);
-  out.innerHTML = '<div class="empty">briefing...</div>';
+  out.innerHTML = '<div class="empty">preparing preview...</div>';
   try {
-    const r = await apiPost('/api/brief', { tenant: state.tenant, datasetLabel: $('huntDs').value, rows: queue.rows });
-    setHtml(out, `<h2>LLM briefing</h2><div class="meta">${esc(r.model)} - ${esc(r.generated_at)}</div><div class="brief">${esc(r.brief)}</div>`);
+    const r = await apiPost('/api/brief/preview', body);
+    if (seq !== briefPreviewSeq) return;
+    const capped = r.totalRows > r.includedRows ? ` (first ${Number(r.includedRows)} of ${Number(r.totalRows)})` : '';
+    const remote = r.endpointLoopback ? '' : ' - remote endpoint allowed by THREATHUNT_LLM_ALLOW_REMOTE=1';
+    setHtml(out, `<h2>LLM briefing - preview</h2>${briefFraming()}
+      <div class="meta">${esc(r.model)} at ${esc(r.endpointHost)} - sending ${Number(r.includedRows)} findings${capped}${remote}</div>
+      <div class="brief-options">
+        <label><input type="checkbox" id="briefMaskIps" ${r.redaction.maskIps ? 'checked' : ''}> Mask IPv4 addresses in subject and detail</label>
+        <label><input type="checkbox" id="briefOmitDetail" ${r.redaction.omitDetail ? 'checked' : ''}> Omit detail text (send hunt, subject, score only)</label>
+      </div>
+      <details open><summary class="hint">Exact prompt that will be sent</summary><pre class="brief brief-preview">${esc(r.prompt)}</pre></details>
+      <div class="toolbar"><button class="primary" id="briefSend">Send to model</button><button id="briefCancel">Cancel</button></div>`);
+    $('briefMaskIps').onchange = briefing;
+    $('briefOmitDetail').onchange = briefing;
+    $('briefSend').onclick = sendBriefing;
+    $('briefCancel').onclick = () => { briefPreviewSeq++; setHtml(out, ''); };
+  } catch (err) { if (seq === briefPreviewSeq) showError(out, err); }
+  finally { setBusy($('brief'), false); }
+}
+
+async function sendBriefing() {
+  const out = $('briefOut');
+  const send = $('briefSend');
+  setBusy($('brief'), true);
+  setBusy(send, true);
+  try {
+    const r = await apiPost('/api/brief', briefBody());
+    setHtml(out, `<h2>LLM briefing</h2>${briefFraming()}<div class="meta">${esc(r.model)} - ${esc(r.generated_at)}</div><div class="brief">${esc(r.brief)}</div>`);
   } catch (err) { showError(out, err); }
   finally { setBusy($('brief'), false); }
 }

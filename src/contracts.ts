@@ -103,6 +103,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { method: 'POST', path: '/api/ml-proto-train', response: 'json' },
   { method: 'ANY', path: '/api/proto-scan', response: 'json' },
   { method: 'POST', path: '/api/evidence', response: 'download' },
+  { method: 'POST', path: '/api/brief/preview', response: 'json' },
   { method: 'POST', path: '/api/brief', response: 'json' },
   { method: 'ANY', path: '/', response: 'html' },
   { method: 'ANY', path: '/chart.umd.js', response: 'js' },

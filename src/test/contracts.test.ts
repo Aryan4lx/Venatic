@@ -102,6 +102,7 @@ const probes: Record<string, Probe> = {
   'POST /api/ml-proto-train': { status: 400, code: 'bad_request', run: () => jsonPost('/api/ml-proto-train', { tenant: 'acme', epochs: 0 }) },
   'GET /api/proto-scan': { status: 400, code: 'bad_request', run: () => get('/api/proto-scan?tenant=acme') },
   'POST /api/evidence': { status: 400, code: 'bad_request', run: () => jsonPost('/api/evidence', { tenant: 'acme', kind: 'nope' }) },
+  'POST /api/brief/preview': { status: 400, code: 'bad_request', run: () => jsonPost('/api/brief/preview', {}) },
   'POST /api/brief': { status: 400, code: 'bad_request', run: () => jsonPost('/api/brief', {}) },
   'GET /': { status: 200, run: () => get('/') },
   'GET /chart.umd.js': { status: 200, run: () => get('/chart.umd.js') },

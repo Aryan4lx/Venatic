@@ -24,7 +24,8 @@
     "th": "tsx src/index.ts",
     "test": "node --import tsx --test \"src/test/**/*.test.ts\"",
     "check": "tsc --noEmit && npm test && npm run build",
-    "bench:events": "node --import tsx scripts/bench-events.ts"
+    "bench:events": "node --import tsx scripts/bench-events.ts",
+    "eval:brief": "node --import tsx scripts/eval-brief.ts"
   },
   "dependencies": {
     "@tensorflow/tfjs": "^4.22.0",

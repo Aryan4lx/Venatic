@@ -1564,6 +1564,104 @@ test('POST /api/brief caps the prompt at 100 rows with a note', async () => {
   });
 });
 
+test('POST /api/brief/preview returns the exact prompt without calling the LLM, honouring redaction', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'BRIEF' } }] }) }));
+    const brief = await startBriefServer();
+    try {
+      process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+      process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+      const rows = briefRows.map((r) => ({ ...r, detectorVersion: 'v1', evidence: [{ dataset: 'secret-dataset' }] }));
+      const redaction = { maskIps: true };
+      const prev = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ tenant: 'acme', datasetLabel: 'week2', rows, redaction }),
+      });
+      const preview = await prev.json() as any;
+      assert.equal(prev.status, 200, preview.error);
+      assert.equal(llm.requests.length, 0, 'preview does not contact the LLM');
+      assert.equal(preview.model, 'mock-model');
+      assert.match(preview.endpointHost, /^127\.0\.0\.1:\d+$/);
+      assert.equal(preview.endpointLoopback, true);
+      assert.equal(preview.totalRows, 2);
+      assert.equal(preview.includedRows, 2);
+      assert.deepEqual(preview.redaction, { maskIps: true, omitDetail: false });
+      assert.match(preview.prompt, /untrusted data/i, 'prompt marks findings as untrusted data');
+      assert.ok(!preview.prompt.includes('203.0.113.66'), 'IPv4 masked in prompt');
+      assert.ok(!preview.prompt.includes('10.0.0.5'), 'source IPv4 masked in prompt');
+      assert.ok(preview.prompt.includes('[ip]'), 'mask placeholder present');
+      assert.ok(!preview.prompt.includes('secret-dataset'), 'non-allowlisted row fields are stripped');
+      const shown = JSON.parse(preview.prompt.split('FINDINGS JSON:\n')[1]) as Array<Record<string, unknown>>;
+      assert.deepEqual(Object.keys(shown[0]).sort(), ['detail', 'hunt', 'score', 'subject']);
+
+      const sent = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows, redaction });
+      assert.equal(sent.status, 200, sent.body.error);
+      assert.equal(JSON.parse(llm.requests[0]).messages[0].content, preview.prompt, 'preview is byte-identical to what is sent');
+    } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
+test('POST /api/brief/preview supports omitting detail and validates redaction input', async () => {
+  await withLlmEnv(async () => {
+    const brief = await startBriefServer();
+    try {
+      const res = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ tenant: 'acme', datasetLabel: 'week2', rows: briefRows, redaction: { omitDetail: true } }),
+      });
+      const preview = await res.json() as any;
+      assert.equal(res.status, 200, preview.error);
+      assert.deepEqual(preview.redaction, { maskIps: false, omitDetail: true });
+      assert.ok(!preview.prompt.includes('45 conns at 60s intervals'), 'detail omitted from prompt');
+      const shown = JSON.parse(preview.prompt.split('FINDINGS JSON:\n')[1]) as Array<{ detail: string }>;
+      assert.equal(shown[0].detail, '');
+
+      const bad = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ tenant: 'acme', datasetLabel: 'week2', rows: briefRows, redaction: { maskIps: 'yes' } }),
+      });
+      const err = await bad.json() as any;
+      assert.equal(bad.status, 400);
+      assert.match(err.error, /redaction\.maskIps must be a boolean/);
+    } finally {
+      brief.close();
+    }
+  });
+});
+
+test('POST /api/brief preview rejects unconfigured and non-loopback endpoints', async () => {
+  const brief = await startBriefServer();
+  const hadUrl = process.env.THREATHUNT_LLM_URL;
+  const hadModel = process.env.THREATHUNT_LLM_MODEL;
+  const hadAllow = process.env.THREATHUNT_LLM_ALLOW_REMOTE;
+  delete process.env.THREATHUNT_LLM_URL;
+  delete process.env.THREATHUNT_LLM_MODEL;
+  delete process.env.THREATHUNT_LLM_ALLOW_REMOTE;
+  const preview = (body: unknown) => fetch(`${brief.url}/api/brief/preview`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  try {
+    let res = await preview({ tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+    let err = await res.json() as any;
+    assert.equal(res.status, 400);
+    assert.ok(err.error.includes('THREATHUNT_LLM_URL'));
+    process.env.THREATHUNT_LLM_URL = 'https://example.com/v1/chat/completions';
+    process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+    res = await preview({ tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+    err = await res.json() as any;
+    assert.equal(res.status, 400);
+    assert.match(err.error, /loopback/);
+  } finally {
+    if (hadUrl === undefined) delete process.env.THREATHUNT_LLM_URL; else process.env.THREATHUNT_LLM_URL = hadUrl;
+    if (hadModel === undefined) delete process.env.THREATHUNT_LLM_MODEL; else process.env.THREATHUNT_LLM_MODEL = hadModel;
+    if (hadAllow === undefined) delete process.env.THREATHUNT_LLM_ALLOW_REMOTE; else process.env.THREATHUNT_LLM_ALLOW_REMOTE = hadAllow;
+    brief.close();
+  }
+});
+
 test('GET /api/hunts reports dataset compatibility and model readiness', async () => {
   const ready = await getJson('/api/hunts?tenant=acme&label=zeek-test');
   assert.equal(ready.status, 200);

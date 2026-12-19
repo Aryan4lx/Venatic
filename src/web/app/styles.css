@@ -53,6 +53,8 @@
   .up { color: var(--red); } .down { color: var(--green); }
   .meta { color: var(--muted); font-size: 12px; margin: 4px 0; }
   .brief { white-space: pre-wrap; padding: 10px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); margin: 10px 0; }
+  .brief-preview { max-height: 320px; overflow: auto; }
+  .brief-options label { display: flex; align-items: center; gap: 6px; margin: 4px 0; font-size: 13px; }
   .empty { color: var(--muted); padding: 14px 0; font-style: italic; }
   .error { color: var(--red); padding: 10px 14px; border: 1px solid var(--red); border-radius: 6px; background: #f8514911; margin: 10px 0; }
   .bad { color: var(--red); padding: 4px 0; }
