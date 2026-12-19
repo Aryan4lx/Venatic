@@ -1,11 +1,14 @@
 // Evidence packs: bounded, analyst-readable exports for a finding or the triage queue.
+import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { getBook } from './book.js';
 import { queryEvents, type EventRow } from './events.js';
 import { applyFeedbackEnsembleRows, listFeedback } from './feedback.js';
+import { HUNT_CATALOG, getHunt } from './huntcatalog.js';
 import { huntPayload, resolveEventsDataset } from './huntpayload.js';
+import type { Dataset } from './store.js';
 import { listThresholds } from './thresholds.js';
-import { huntMatches } from './suppressions.js';
+import { huntMatches, listSuppressions } from './suppressions.js';
 import type { FindingEvidenceRef } from './contracts.js';
 
 export const EVIDENCE_FORMATS = ['md', 'html', 'json'] as const;
@@ -25,6 +28,34 @@ export interface EvidenceRequest {
   format?: string;
   finding?: unknown;
   rawLimit?: number;
+  filters?: unknown;
+}
+
+export interface QueueViewFilters {
+  severity?: 'high' | 'medium' | 'low';
+  detector?: string;
+  search?: string;
+}
+
+export interface RunManifest {
+  schema: 'venatic.run.v1';
+  generatedAt: string;
+  tool: { name: string; version: string };
+  tenant: string;
+  kind: 'finding' | 'queue';
+  dataset: { id: number; label: string; kind: string; imported_at: string; row_count: number };
+  hunts: { hunt: string; version: number }[];
+  thresholds: { hunt: string; minScore: number }[];
+  suppressions: { id: number; hunt: string; pattern: string; note: string; createdAt: string }[];
+  feedback: { id: number; hunt: string; pattern: string; verdict: string; note: string; updatedAt: string }[];
+  filters: {
+    hunt: string;
+    label: string | null;
+    limit?: number;
+    offset?: number;
+    rawLimit: number;
+    view?: QueueViewFilters;
+  };
 }
 
 export interface EvidenceNote {
@@ -51,7 +82,7 @@ export interface EvidenceEvent extends EventRow {
 }
 
 export interface EvidencePack {
-  schema: 'venatic.evidence.v1';
+  schema: 'venatic.evidence.v2';
   generatedAt: string;
   tenant: string;
   dataset: { label: string; imported_at: string; row_count: number };
@@ -65,6 +96,7 @@ export interface EvidencePack {
     byHunt?: Record<string, number>;
   };
   thresholds: { hunt: string; minScore: number }[];
+  manifest: RunManifest;
   findings: EvidenceItem[];
   rawRows: EvidenceEvent[];
 }
@@ -72,6 +104,77 @@ export interface EvidencePack {
 const MAX_RAW_LIMIT = 50;
 const MAX_TOTAL_RAW_ROWS = 100;
 const QUEUE_FINDING_LIMIT = 100;
+let cachedVersion: string | undefined;
+
+function toolVersion(): string {
+  if (cachedVersion) return cachedVersion;
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown };
+    cachedVersion = typeof pkg.version === 'string' ? pkg.version : '0.0.0';
+  } catch {
+    cachedVersion = '0.0.0';
+  }
+  return cachedVersion;
+}
+
+function parseViewFilters(raw: unknown): QueueViewFilters | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('filters must be an object');
+  const f = raw as Record<string, unknown>;
+  const out: QueueViewFilters = {};
+  if (f.severity !== undefined && f.severity !== null && f.severity !== '' && f.severity !== 'all') {
+    if (f.severity !== 'high' && f.severity !== 'medium' && f.severity !== 'low') {
+      throw new Error(`invalid filters.severity '${String(f.severity)}' (use high, medium or low)`);
+    }
+    out.severity = f.severity;
+  }
+  if (f.detector !== undefined && f.detector !== null && f.detector !== '' && f.detector !== 'all') {
+    if (typeof f.detector !== 'string') throw new Error('filters.detector must be a string');
+    if (f.detector.length > 64) throw new Error('filters.detector is too long (max 64)');
+    out.detector = f.detector;
+  }
+  if (f.search !== undefined && f.search !== null) {
+    if (typeof f.search !== 'string') throw new Error('filters.search must be a string');
+    if (f.search.length > 200) throw new Error('filters.search is too long (max 200)');
+    const s = f.search.trim();
+    if (s) out.search = s;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function applyViewFilters(rows: EvidenceItem[], filters: QueueViewFilters): EvidenceItem[] {
+  const q = filters.search?.toLowerCase();
+  return rows.filter((r) => {
+    if (filters.severity === 'high' && !(r.score >= 70)) return false;
+    if (filters.severity === 'medium' && !(r.score >= 40 && r.score < 70)) return false;
+    if (filters.severity === 'low' && !(r.score < 40)) return false;
+    if (filters.detector && r.hunt !== filters.detector) return false;
+    if (q && !`${r.subject} ${r.detail}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+function manifestDataset(ds: Dataset): RunManifest['dataset'] {
+  return { id: ds.id, label: ds.label, kind: ds.kind, imported_at: ds.imported_at, row_count: ds.row_count };
+}
+
+function manifestRules(db: DatabaseSync, tenant: string, kind: 'finding' | 'queue', hunt: string | undefined): Pick<RunManifest, 'thresholds' | 'suppressions' | 'feedback'> {
+  const thresholds = filteredThresholds(db, tenant, kind === 'finding' ? hunt : undefined);
+  return {
+    thresholds,
+    suppressions: listSuppressions(db, tenant)
+      .filter((r) => kind === 'queue' || huntMatches(r.hunt, hunt ?? ''))
+      .map((r) => ({ id: r.id, hunt: r.hunt, pattern: r.pattern, note: r.note, createdAt: r.createdAt })),
+    feedback: listFeedback(db, tenant)
+      .filter((r) => kind === 'queue' || huntMatches(r.hunt, hunt ?? '', true))
+      .map((r) => ({ id: r.id, hunt: r.hunt, pattern: r.pattern, verdict: r.verdict, note: r.note, updatedAt: r.updatedAt })),
+  };
+}
+
+function manifestHunts(kind: 'finding' | 'queue', hunt: string | undefined): RunManifest['hunts'] {
+  if (kind === 'finding') return [{ hunt: hunt ?? '', version: getHunt(hunt ?? '')?.version ?? 1 }];
+  return HUNT_CATALOG.map((h) => ({ hunt: h.id, version: h.version }));
+}
 
 function requireText(value: unknown, name: string, max: number): string {
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${name} is required`);
@@ -186,6 +289,7 @@ function filteredThresholds(db: DatabaseSync, tenant: string, hunt?: string): { 
 }
 
 async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceRequest, rawLimit: number): Promise<EvidencePack> {
+  if (req.filters !== undefined && req.filters !== null) throw new Error('filters is only supported for queue exports');
   const ds = resolveEventsDataset(db, tenant, req.label ?? null);
   const input = parseFinding(req.finding);
   const notes = notesMap(db, tenant);
@@ -196,9 +300,22 @@ async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceReques
   const rawRows = rawLimit > 0
     ? queryEvents(db, tenant, { label: ds.label, q: subjectQuery(input.subject), limit: rawLimit }).events
     : [];
+  const generatedAt = new Date().toISOString();
+  const rules = manifestRules(db, tenant, 'finding', input.hunt);
+  const manifest: RunManifest = {
+    schema: 'venatic.run.v1',
+    generatedAt,
+    tool: { name: 'venatic', version: toolVersion() },
+    tenant,
+    kind: 'finding',
+    dataset: manifestDataset(ds),
+    hunts: manifestHunts('finding', input.hunt),
+    ...rules,
+    filters: { hunt: input.hunt, label: ds.label, rawLimit },
+  };
   return {
-    schema: 'venatic.evidence.v1',
-    generatedAt: new Date().toISOString(),
+    schema: 'venatic.evidence.v2',
+    generatedAt,
     tenant,
     dataset: datasetMeta(ds),
     kind: 'finding',
@@ -210,12 +327,15 @@ async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceReques
       belowThreshold: 0,
     },
     thresholds: filteredThresholds(db, tenant, input.hunt),
+    manifest,
     findings: [item],
     rawRows,
   };
 }
 
 async function queuePack(db: DatabaseSync, dbPath: string, tenant: string, req: EvidenceRequest, rawLimit: number): Promise<EvidencePack> {
+  const ds = resolveEventsDataset(db, tenant, req.label ?? null);
+  const viewFilters = parseViewFilters(req.filters);
   const params = new URLSearchParams({ hunt: 'ensemble', limit: String(QUEUE_FINDING_LIMIT) });
   if (req.label) params.set('label', req.label);
   const result = await huntPayload(db, dbPath, tenant, params) as {
@@ -226,9 +346,10 @@ async function queuePack(db: DatabaseSync, dbPath: string, tenant: string, req: 
   };
   if (!result.dataset || !result.findings || !Array.isArray(result.findings.rows)) throw new Error('ensemble did not return findings');
   const notes = notesMap(db, tenant);
-  const findings = result.findings.rows
+  const allFindings = result.findings.rows
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
     .map((r) => normalizeItem(r, notes));
+  const findings = viewFilters ? applyViewFilters(allFindings, viewFilters) : allFindings;
   const byHunt: Record<string, number> = {};
   for (const f of findings) byHunt[f.hunt] = (byHunt[f.hunt] ?? 0) + 1;
   const rawRows: EvidenceEvent[] = [];
@@ -236,15 +357,35 @@ async function queuePack(db: DatabaseSync, dbPath: string, tenant: string, req: 
     for (const f of findings) {
       if (rawRows.length >= MAX_TOTAL_RAW_ROWS) break;
       const limit = Math.min(rawLimit, MAX_TOTAL_RAW_ROWS - rawRows.length);
-      const ev = queryEvents(db, tenant, { label: result.dataset.label, q: subjectQuery(f.subject), limit }).events;
+      const ev = queryEvents(db, tenant, { label: ds.label, q: subjectQuery(f.subject), limit }).events;
       for (const e of ev) rawRows.push({ ...e, hunt: f.hunt, subject: f.subject });
     }
   }
-  return {
-    schema: 'venatic.evidence.v1',
-    generatedAt: new Date().toISOString(),
+  const generatedAt = new Date().toISOString();
+  const rules = manifestRules(db, tenant, 'queue', undefined);
+  const manifest: RunManifest = {
+    schema: 'venatic.run.v1',
+    generatedAt,
+    tool: { name: 'venatic', version: toolVersion() },
     tenant,
-    dataset: datasetMeta(result.dataset),
+    kind: 'queue',
+    dataset: manifestDataset(ds),
+    hunts: manifestHunts('queue', undefined),
+    ...rules,
+    filters: {
+      hunt: 'ensemble',
+      label: ds.label,
+      limit: QUEUE_FINDING_LIMIT,
+      offset: 0,
+      rawLimit,
+      ...(viewFilters ? { view: viewFilters } : {}),
+    },
+  };
+  return {
+    schema: 'venatic.evidence.v2',
+    generatedAt,
+    tenant,
+    dataset: datasetMeta(ds),
     kind: 'queue',
     counts: {
       findings: findings.length,
@@ -255,6 +396,7 @@ async function queuePack(db: DatabaseSync, dbPath: string, tenant: string, req: 
       byHunt,
     },
     thresholds: filteredThresholds(db, tenant),
+    manifest,
     findings,
     rawRows,
   };
@@ -287,6 +429,53 @@ function eventDst(e: EventRow): string {
 function eventSrc(e: EventRow): string {
   if (e.src_ip === null || e.src_ip === undefined) return '-';
   return e.src_port === null || e.src_port === undefined ? e.src_ip : `${e.src_ip}:${e.src_port}`;
+}
+
+function manifestFilterText(m: RunManifest): string {
+  const parts = [`hunt=${m.filters.hunt}`, `label=${m.filters.label ?? 'latest'}`];
+  if (m.filters.limit !== undefined) parts.push(`limit=${m.filters.limit}`);
+  if (m.filters.offset !== undefined) parts.push(`offset=${m.filters.offset}`);
+  parts.push(`rawLimit=${m.filters.rawLimit}`);
+  const v = m.filters.view;
+  if (v) {
+    if (v.severity) parts.push(`severity=${v.severity}`);
+    if (v.detector) parts.push(`detector=${v.detector}`);
+    if (v.search) parts.push(`search=${JSON.stringify(v.search)}`);
+  }
+  return parts.join('; ');
+}
+
+function manifestLines(m: RunManifest): string[] {
+  const lines = [
+    `- schema: ${m.schema}`,
+    `- tool: ${m.tool.name} ${m.tool.version}`,
+    `- generated: ${m.generatedAt}`,
+    `- dataset id: ${m.dataset.id} (${mdCell(m.dataset.label)}, kind ${mdCell(m.dataset.kind)}, ${m.dataset.row_count} rows, imported ${mdCell(m.dataset.imported_at)})`,
+    `- filters: ${mdCell(manifestFilterText(m))}`,
+    `- hunt versions: ${mdCell(m.hunts.map((h) => `${h.hunt}@${h.version}`).join(', '))}`,
+    `- suppressions applied: ${m.suppressions.length}`,
+  ];
+  for (const s of m.suppressions) lines.push(`  - ${mdCell(s.hunt)} / ${mdCell(s.pattern)}${s.note ? ` (${mdCell(s.note)})` : ''}`);
+  lines.push(`- feedback applied: ${m.feedback.length}`);
+  for (const f of m.feedback) lines.push(`  - ${mdCell(f.hunt)} / ${mdCell(f.pattern)} -> ${mdCell(f.verdict)}${f.note ? ` (${mdCell(f.note)})` : ''}`);
+  return lines;
+}
+
+function manifestHtml(m: RunManifest): string {
+  const list = (items: string[]): string => items.length ? `<ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>` : '';
+  const sup = list(m.suppressions.map((s) => `${esc(s.hunt)} / ${esc(s.pattern)}${s.note ? ` (${esc(s.note)})` : ''}`));
+  const fb = list(m.feedback.map((f) => `${esc(f.hunt)} / ${esc(f.pattern)} -&gt; ${esc(f.verdict)}${f.note ? ` (${esc(f.note)})` : ''}`));
+  return `<h2>Run manifest</h2>
+<ul>
+<li>schema: ${esc(m.schema)}</li>
+<li>tool: ${esc(m.tool.name)} ${esc(m.tool.version)}</li>
+<li>generated: ${esc(m.generatedAt)}</li>
+<li>dataset id: ${m.dataset.id} (${esc(m.dataset.label)}, kind ${esc(m.dataset.kind)}, ${m.dataset.row_count} rows, imported ${esc(m.dataset.imported_at)})</li>
+<li>filters: ${esc(manifestFilterText(m))}</li>
+<li>hunt versions: ${esc(m.hunts.map((h) => `${h.hunt}@${h.version}`).join(', '))}</li>
+<li>suppressions applied: ${m.suppressions.length}${sup}</li>
+<li>feedback applied: ${m.feedback.length}${fb}</li>
+</ul>`;
 }
 
 function rawEventTableMd(rows: EvidenceEvent[]): string {
@@ -347,6 +536,7 @@ function renderMarkdown(pack: EvidencePack): string {
   } else {
     lines.push('No thresholds configured.');
   }
+  lines.push('', '## Run manifest', '', ...manifestLines(pack.manifest));
   lines.push('', '## Findings', '', findingsMd(pack.findings));
   lines.push('## Selected raw rows', '', rawEventTableMd(pack.rawRows));
   return lines.join('\n');
@@ -408,6 +598,7 @@ th{background:#f4f4f4}code{font-family:ui-monospace,Consolas,monospace;font-size
 ${byHunt}
 <h2>Thresholds</h2>
 ${thresholds}
+${manifestHtml(pack.manifest)}
 <h2>Findings</h2>
 ${findingsHtml(pack.findings)}
 <h2>Selected raw rows</h2>

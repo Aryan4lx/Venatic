@@ -159,7 +159,11 @@ async function exportQueueEvidence() {
   const msg = $('qEvidenceMsg');
   if (!state.tenant || !queue.datasetLabel) { showError(msg, new Error('run all hunts first')); return; }
   const format = $('qEvidenceFormat').value;
-  await downloadEvidence({ tenant: state.tenant, label: queue.datasetLabel, kind: 'queue', format, rawLimit: 0 }, format, $('qEvidence'), msg);
+  const filters = {};
+  if ($('qSev').value !== 'all') filters.severity = $('qSev').value;
+  if ($('qDet').value !== 'all') filters.detector = $('qDet').value;
+  if ($('qSearch').value.trim()) filters.search = $('qSearch').value.trim();
+  await downloadEvidence({ tenant: state.tenant, label: queue.datasetLabel, kind: 'queue', format, rawLimit: 0, filters }, format, $('qEvidence'), msg);
 }
 
 function mountQueue() {

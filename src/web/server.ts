@@ -613,6 +613,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
             format: typeof b.format === 'string' ? b.format : undefined,
             finding: b.finding,
             rawLimit: typeof b.rawLimit === 'number' ? b.rawLimit : undefined,
+            filters: b.filters,
           };
           const result = await generateEvidence(db, dbPath, evidenceReq);
           let type = 'text/markdown; charset=utf-8';

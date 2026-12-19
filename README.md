@@ -144,6 +144,7 @@ th events -t acme -q example.com --limit 20 --json
 th events -t acme --proto tcp --csv events.csv # all matching rows; an explicit --limit caps the export
 
 # evidence packs for a finding or the current triage queue (md, html, or json)
+# JSON includes a run manifest (dataset id, hunt versions, thresholds, suppressions, feedback, filters)
 th evidence -t acme -l zeek-test --hunt beaconing --subject 203.0.113.66 --detail "beacon to 203.0.113.66:443" --score 70 --raw 5 --format md
 th evidence -t acme --kind queue --format json --raw 3 --out queue-evidence.json
 ```

@@ -7,6 +7,8 @@ import { openDb, createDataset, EventWriter, refreshRowCount } from '../store.js
 import { setFeedback } from '../feedback.js';
 import { saveNote } from '../book.js';
 import { setThreshold } from '../thresholds.js';
+import { addSuppression, removeSuppression } from '../suppressions.js';
+import { HUNT_CATALOG } from '../huntcatalog.js';
 import { evidenceFilename, formatEvidence, generateEvidence, type EvidencePack } from '../evidence.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'th-evidence-'));
@@ -34,7 +36,14 @@ test('generateEvidence finding pack includes feedback, note, threshold and selec
   assert.equal(out.format, 'json');
   assert.equal(out.filename, 'venatic-evidence-acme-ev1-finding.json');
   const pack = JSON.parse(out.body) as EvidencePack;
-  assert.equal(pack.schema, 'venatic.evidence.v1');
+  assert.equal(pack.schema, 'venatic.evidence.v2');
+  assert.equal(pack.manifest.schema, 'venatic.run.v1');
+  assert.equal(pack.manifest.dataset.id, ds.id);
+  assert.equal(pack.manifest.dataset.kind, 'events');
+  assert.deepEqual(pack.manifest.hunts, [{ hunt: 'beaconing', version: 1 }]);
+  assert.deepEqual(pack.manifest.filters, { hunt: 'beaconing', label: 'ev1', rawLimit: 1 });
+  assert.equal(pack.manifest.feedback.length, 1);
+  assert.equal(pack.manifest.feedback[0].verdict, 'confirmed');
   assert.equal(pack.kind, 'finding');
   assert.equal(pack.counts.findings, 1);
   assert.equal(pack.counts.rawRowsIncluded, 1);
@@ -53,7 +62,7 @@ test('generateEvidence finding pack includes feedback, note, threshold and selec
 
 test('formatEvidence Markdown table cells escape pipes and newlines', () => {
   const pack: EvidencePack = {
-    schema: 'venatic.evidence.v1',
+    schema: 'venatic.evidence.v2',
     generatedAt: '2026-01-01T00:00:00.000Z',
     tenant: 'acme',
     dataset: { label: 'ev1', imported_at: '2026-01-01', row_count: 1 },
@@ -62,6 +71,19 @@ test('formatEvidence Markdown table cells escape pipes and newlines', () => {
     counts: { findings: 1, rawRowsIncluded: 1, rawRowsPerFindingLimit: 1, suppressed: 0, belowThreshold: 0 },
     findings: [{ hunt: 'beaconing', subject: 'host', detail: 'plain', score: 1 }],
     rawRows: [{ id: 1, ts: 1000, src_ip: '10.0.0.5', dst_ip: '10.0.0.2', proto: 'tcp', raw_line: 'a|b\nnext' } as EvidencePack['rawRows'][number]],
+    manifest: {
+      schema: 'venatic.run.v1',
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      tool: { name: 'venatic', version: '0.1.0' },
+      tenant: 'acme',
+      kind: 'finding',
+      dataset: { id: 1, label: 'ev1', kind: 'events', imported_at: '2026-01-01', row_count: 1 },
+      hunts: [{ hunt: 'beaconing', version: 1 }],
+      thresholds: [],
+      suppressions: [],
+      feedback: [],
+      filters: { hunt: 'beaconing', label: 'ev1', rawLimit: 1 },
+    },
   };
   const md = formatEvidence(pack, 'md');
   assert.ok(md.includes('a\\|b next'));
@@ -96,6 +118,55 @@ test('generateEvidence validates input bounds', async () => {
   await assert.rejects(generateEvidence(db, dbPath, { tenant: 'acme', kind: 'finding', finding: { hunt: 'x' } }), /subject is required/);
   await assert.rejects(generateEvidence(db, dbPath, { tenant: 'acme', kind: 'finding', finding, rawLimit: 51 }), /invalid rawLimit/);
   await assert.rejects(generateEvidence(db, dbPath, { tenant: 'acme', kind: 'queue', rawLimit: -1 }), /invalid rawLimit/);
+  await assert.rejects(generateEvidence(db, dbPath, { tenant: 'acme', kind: 'queue', filters: 'nope' }), /filters must be an object/);
+  await assert.rejects(generateEvidence(db, dbPath, { tenant: 'acme', kind: 'queue', filters: { severity: 'urgent' } }), /invalid filters.severity/);
+  await assert.rejects(generateEvidence(db, dbPath, { tenant: 'acme', kind: 'queue', filters: { detector: 3 } }), /filters.detector must be a string/);
+  await assert.rejects(generateEvidence(db, dbPath, { tenant: 'acme', kind: 'queue', filters: { search: 'x'.repeat(201) } }), /filters.search is too long/);
+});
+
+test('finding and queue manifests record dataset id, hunt versions, rules and filters', async () => {
+  const sup = addSuppression(db, 'acme', { hunt: 'beaconing', pattern: '203.0.113.250', note: 'never matches fixture' });
+  try {
+    const findingOut = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'finding', format: 'md', finding, rawLimit: 1 });
+    assert.match(findingOut.body, /## Run manifest/);
+    assert.match(findingOut.body, new RegExp(`dataset id: ${ds.id}`));
+    assert.match(findingOut.body, /beaconing@1/);
+    assert.equal(findingOut.pack.manifest.suppressions.length, 1);
+    assert.equal(findingOut.pack.manifest.suppressions[0].pattern, '203.0.113.250');
+    const htmlOut = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'finding', format: 'html', finding, rawLimit: 1 });
+    assert.match(htmlOut.body, /<h2>Run manifest<\/h2>/);
+    assert.match(htmlOut.body, new RegExp(`dataset id: ${ds.id}`));
+
+    const all = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'queue', format: 'json', rawLimit: 0 });
+    assert.deepEqual(
+      all.pack.manifest.hunts.map((h) => h.hunt),
+      HUNT_CATALOG.map((h) => h.id),
+    );
+    assert.equal(all.pack.manifest.filters.hunt, 'ensemble');
+    assert.equal(all.pack.manifest.filters.limit, 100);
+    assert.equal(all.pack.manifest.filters.offset, 0);
+    assert.equal(all.pack.manifest.dataset.id, ds.id);
+    assert.ok(all.pack.manifest.feedback.length >= 1);
+    assert.ok(all.pack.manifest.thresholds.length >= 1);
+    assert.ok(all.pack.manifest.suppressions.some((s) => s.id === sup.id));
+
+    const first = all.pack.findings[0];
+    assert.ok(first, 'fixture queue has a finding');
+    const byDetector = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'queue', format: 'json', rawLimit: 0, filters: { detector: first.hunt } });
+    assert.ok(byDetector.pack.findings.length >= 1);
+    assert.ok(byDetector.pack.findings.every((f) => f.hunt === first.hunt));
+    assert.deepEqual(byDetector.pack.manifest.filters.view, { detector: first.hunt });
+
+    const bySearch = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'queue', format: 'json', rawLimit: 0, filters: { search: first.subject } });
+    assert.ok(bySearch.pack.findings.length >= 1);
+    assert.ok(bySearch.pack.findings.every((f) => `${f.subject} ${f.detail}`.toLowerCase().includes(first.subject.toLowerCase())));
+
+    const lowOnly = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'queue', format: 'json', rawLimit: 0, filters: { severity: 'low' } });
+    assert.ok(lowOnly.pack.findings.every((f) => f.score < 40));
+    assert.deepEqual(lowOnly.pack.manifest.filters.view, { severity: 'low' });
+  } finally {
+    removeSuppression(db, 'acme', sup.id);
+  }
 });
 
 test.after(() => {

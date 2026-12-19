@@ -1640,9 +1640,21 @@ test('POST /api/evidence returns Markdown and JSON evidence packs', async () => 
   assert.equal(jsonRes.status, 200);
   assert.match(jsonRes.headers.get('content-type') ?? '', /application\/json/);
   const pack = await jsonRes.json();
-  assert.equal(pack.schema, 'venatic.evidence.v1');
+  assert.equal(pack.schema, 'venatic.evidence.v2');
+  assert.equal(pack.manifest.schema, 'venatic.run.v1');
+  assert.equal(pack.manifest.filters.hunt, 'beaconing');
   assert.equal(pack.findings[0].subject, '203.0.113.66');
   assert.equal(pack.counts.rawRowsIncluded, 0);
+
+  const queueRes = await fetch(`${base}/api/evidence`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tenant: 'acme', label: 'zeek-test', kind: 'queue', format: 'json', rawLimit: 0, filters: { severity: 'high' } }),
+  });
+  assert.equal(queueRes.status, 200);
+  const queuePack = await queueRes.json();
+  assert.equal(queuePack.manifest.filters.view.severity, 'high');
+  assert.ok(queuePack.findings.every((f: any) => f.score >= 70));
 
   const missingFinding = await postJson('/api/evidence', { tenant: 'acme', kind: 'finding' });
   assert.equal(missingFinding.status, 400);
