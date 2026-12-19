@@ -10,6 +10,7 @@ import type { Dataset } from './store.js';
 import { listThresholds } from './thresholds.js';
 import { huntMatches, listSuppressions } from './suppressions.js';
 import type { FindingEvidenceRef } from './contracts.js';
+import type { PlaybookStep } from './playbooks.js';
 
 export const EVIDENCE_FORMATS = ['md', 'html', 'json'] as const;
 export type EvidenceFormat = (typeof EVIDENCE_FORMATS)[number];
@@ -56,6 +57,7 @@ export interface RunManifest {
     rawLimit: number;
     view?: QueueViewFilters;
   };
+  playbook?: { name: string; steps: PlaybookStep[] };
 }
 
 export interface EvidenceNote {
@@ -174,6 +176,25 @@ function manifestRules(db: DatabaseSync, tenant: string, kind: 'finding' | 'queu
 function manifestHunts(kind: 'finding' | 'queue', hunt: string | undefined): RunManifest['hunts'] {
   if (kind === 'finding') return [{ hunt: hunt ?? '', version: getHunt(hunt ?? '')?.version ?? 1 }];
   return HUNT_CATALOG.map((h) => ({ hunt: h.id, version: h.version }));
+}
+
+/** P3.7 run manifest used as the export/import vehicle for playbooks. */
+export function buildPlaybookManifest(db: DatabaseSync, tenant: string, label: string | null, playbook: { name: string; steps: PlaybookStep[] }): RunManifest {
+  const ds = resolveEventsDataset(db, tenant, label);
+  const generatedAt = new Date().toISOString();
+  const rules = manifestRules(db, tenant, 'queue', undefined);
+  return {
+    schema: 'venatic.run.v1',
+    generatedAt,
+    tool: { name: 'venatic', version: toolVersion() },
+    tenant,
+    kind: 'queue',
+    dataset: manifestDataset(ds),
+    hunts: manifestHunts('queue', undefined),
+    ...rules,
+    filters: { hunt: 'ensemble', label: ds.label, limit: QUEUE_FINDING_LIMIT, offset: 0, rawLimit: 0 },
+    playbook,
+  };
 }
 
 function requireText(value: unknown, name: string, max: number): string {

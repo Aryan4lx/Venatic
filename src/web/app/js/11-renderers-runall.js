@@ -165,7 +165,8 @@ const HUNT_RENDERERS = {
 async function runAll() {
   const out = $('huntOut');
   const label = $('huntDs').value;
-  if (!label || !state.tenant) return;
+  let ok = false;
+  if (!label || !state.tenant) return false;
   const gen = renderGen;
   clearQueue();
   queue.datasetLabel = label;
@@ -233,6 +234,7 @@ async function runAll() {
     if (state.tenant && label === state.datasetLabel) state.lastRun = run;
     state.running = null;
     updateContextBar();
+    ok = true;
   } catch (err) { if (gen === renderGen) showError(out, err); }
   finally {
     if (state.running && state.running.label === label) state.running = null;
@@ -240,6 +242,7 @@ async function runAll() {
     updateContextBar();
     renderOverview();
   }
+  return ok;
 }
 
 let briefPreviewSeq = 0;

@@ -1217,6 +1217,59 @@ test('book API stores tenant notes and saved views with validation and deletes',
   assert.deepEqual((await getJson('/api/book?tenant=book-ui')).body.queries, []);
 });
 
+// ---------- hunt playbooks (/api/playbooks) ----------
+
+test('playbooks API stores steps and per-dataset progress, exports with a run manifest and imports', async () => {
+  assert.equal((await getJson('/api/playbooks')).status, 400);
+  assert.deepEqual((await getJson('/api/playbooks?tenant=play-ui')).body.playbooks, []);
+  const bad = await postJson('/api/playbooks', { tenant: 'play-ui', name: 'empty', steps: [] });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /at least one step/);
+  const view = await postJson('/api/book/queries', { tenant: 'play-ui', name: 'High all', sev: 'high', detector: 'all', sort: 'score' });
+  assert.equal(view.status, 200);
+  const created = await postJson('/api/playbooks', {
+    tenant: 'play-ui', name: 'Weekly perimeter',
+    steps: [{ hunt: 'beaconing', view: 'High all', minScore: 60, note: 'fan-out' }, { hunt: 'dnstunnel' }],
+  });
+  assert.equal(created.status, 200);
+  const id = created.body.playbook.id;
+  assert.equal(created.body.playbook.steps[0].minScore, 60);
+  assert.equal((await getJson('/api/playbooks?tenant=play-ui')).body.playbooks.length, 1);
+  assert.deepEqual((await getJson('/api/playbooks?tenant=other-play')).body.playbooks, []);
+  const progress = await postJson('/api/playbooks/progress', { tenant: 'play-ui', id, datasetLabel: 'week1', stepIndex: 1 });
+  assert.equal(progress.status, 200);
+  assert.equal(progress.body.progress.completed, false);
+  const done = await postJson('/api/playbooks/progress', { tenant: 'play-ui', id, datasetLabel: 'week1', stepIndex: 2 });
+  assert.equal(done.body.progress.completed, true);
+  const badProgress = await postJson('/api/playbooks/progress', { tenant: 'play-ui', id, datasetLabel: 'week1', stepIndex: 9 });
+  assert.equal(badProgress.status, 400);
+  assert.match(badProgress.body.error, /between 0 and 2/);
+
+  const exportPb = await postJson('/api/playbooks', { tenant: 'acme', name: 'Acme weekly', steps: [{ hunt: 'beaconing', minScore: 70, note: 'check beacons' }] });
+  assert.equal(exportPb.status, 200);
+  const exported = await postJson('/api/playbooks/export', { tenant: 'acme', id: exportPb.body.playbook.id, label: 'zeek-test' });
+  assert.equal(exported.status, 200);
+  assert.equal(exported.body.schema, 'venatic.playbook.v1');
+  assert.equal(exported.body.manifest.schema, 'venatic.run.v1');
+  assert.equal(exported.body.manifest.dataset.label, 'zeek-test');
+  assert.equal(exported.body.manifest.playbook.name, 'Acme weekly');
+  assert.equal(exported.body.playbook.steps[0].minScore, 70);
+
+  const imported = await postJson('/api/playbooks/import', { tenant: 'play-ui', doc: exported.body });
+  assert.equal(imported.status, 200);
+  assert.equal(imported.body.playbook.name, 'Acme weekly');
+  assert.equal(imported.body.playbook.steps[0].minScore, 70);
+  assert.equal((await getJson('/api/playbooks?tenant=play-ui')).body.playbooks.length, 2);
+  const badImport = await postJson('/api/playbooks/import', { tenant: 'play-ui', doc: { schema: 'nope' } });
+  assert.equal(badImport.status, 400);
+
+  const wrongDelete = await postJson('/api/playbooks/delete', { tenant: 'other-play', id });
+  assert.equal(wrongDelete.status, 400);
+  const deleted = await postJson('/api/playbooks/delete', { tenant: 'play-ui', id });
+  assert.equal(deleted.status, 200);
+  assert.equal((await getJson('/api/playbooks?tenant=play-ui')).body.playbooks.length, 1);
+});
+
 // ---------- staged uploads (/api/stage + import cleanup) ----------
 
 async function postRaw(path: string, body: Buffer | string): Promise<{ status: number; body: any }> {

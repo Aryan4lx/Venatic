@@ -74,6 +74,7 @@ function selectActiveDataset(label, opts = {}) {
     setHtml($('briefOut'), '');
     corrLoadedKey = '';
     if (state.tab === 'correlation') loadCorrelation(true);
+    renderBook();
     renderOverview();
     setHtml($('evOut'), '');
     restoreEventFilters();

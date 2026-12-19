@@ -33,6 +33,7 @@ import { correlateFindings } from '../correlation.js';
 import { attackCoverage } from '../attack.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
+import { listPlaybooks, savePlaybook, removePlaybook, savePlaybookProgress, exportPlaybook, importPlaybook } from '../playbooks.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
 import { HUNT_CATALOG } from '../huntcatalog.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
@@ -889,6 +890,44 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           if (typeof b.tenant !== 'string' || b.tenant.trim() === '') throw new Error('tenant is required');
           const id = typeof b.id === 'number' ? b.id : Number(b.id);
           if (!removeSavedQuery(db, b.tenant.trim(), id)) throw new Error(`no saved view #${id}`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/playbooks': {
+          const tenant = requireTenant(url.searchParams.get('tenant'));
+          return sendJson(res, 200, { playbooks: listPlaybooks(db, tenant) });
+        }
+        case req.method === 'POST' && url.pathname === '/api/playbooks': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown; name?: unknown; steps?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const playbook = savePlaybook(db, tenant, { id: typeof b.id === 'number' ? b.id : undefined, name: String(b.name ?? ''), steps: b.steps });
+          return sendJson(res, 200, { ok: true, playbook });
+        }
+        case req.method === 'POST' && url.pathname === '/api/playbooks/progress': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown; datasetLabel?: unknown; stepIndex?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          const stepIndex = typeof b.stepIndex === 'number' ? b.stepIndex : Number(b.stepIndex);
+          const progress = savePlaybookProgress(db, tenant, id, typeof b.datasetLabel === 'string' ? b.datasetLabel : '', stepIndex);
+          return sendJson(res, 200, { ok: true, progress });
+        }
+        case req.method === 'POST' && url.pathname === '/api/playbooks/export': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown; label?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (b.label !== undefined && b.label !== null && typeof b.label !== 'string') throw new Error('label must be a string');
+          return sendJson(res, 200, exportPlaybook(db, tenant, id, typeof b.label === 'string' && b.label !== '' ? b.label : null));
+        }
+        case req.method === 'POST' && url.pathname === '/api/playbooks/import': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; doc?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const playbook = importPlaybook(db, tenant, b.doc);
+          return sendJson(res, 200, { ok: true, playbook });
+        }
+        case req.method === 'POST' && url.pathname === '/api/playbooks/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!removePlaybook(db, tenant, id)) throw new Error(`no playbook #${id}`);
           return sendJson(res, 200, { ok: true });
         }
         case req.method === 'GET' && url.pathname === '/api/intel': {

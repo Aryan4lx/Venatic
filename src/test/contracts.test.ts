@@ -58,6 +58,7 @@ interface ProbeCtx {
   suppressionId?: number;
   feedbackId?: number;
   queryId?: number;
+  playbookId?: number;
   intelId?: number;
   scheduleId?: number;
 }
@@ -77,6 +78,7 @@ async function createWithId(path: string, body: unknown, ctx: ProbeCtx, pick: (d
     if (path.startsWith('/api/suppressions')) ctx.suppressionId = id;
     else if (path.startsWith('/api/feedback')) ctx.feedbackId = id;
     else if (path.startsWith('/api/book/queries')) ctx.queryId = id;
+    else if (path.startsWith('/api/playbooks')) ctx.playbookId = id;
     else if (path.startsWith('/api/intel')) ctx.intelId = id;
     else if (path.startsWith('/api/schedules')) ctx.scheduleId = id;
   }
@@ -146,6 +148,28 @@ const probes: Record<string, Probe> = {
   'POST /api/book/queries/delete': {
     status: 200,
     run: (ctx) => jsonPost('/api/book/queries/delete', { tenant: 'contract-x', id: ctx.queryId }),
+  },
+  'GET /api/playbooks': { status: 200, run: () => get('/api/playbooks?tenant=contract-x') },
+  'POST /api/playbooks': {
+    status: 200,
+    run: (ctx) => createWithId('/api/playbooks', { tenant: 'contract-x', name: 'contract playbook', steps: [{ hunt: 'beaconing', note: 'contract step' }] }, ctx, (d) => d?.playbook?.id),
+  },
+  'POST /api/playbooks/progress': {
+    status: 200,
+    run: (ctx) => jsonPost('/api/playbooks/progress', { tenant: 'contract-x', id: ctx.playbookId, datasetLabel: 'week1', stepIndex: 1 }),
+  },
+  'POST /api/playbooks/export': {
+    status: 400,
+    code: 'bad_request',
+    run: (ctx) => jsonPost('/api/playbooks/export', { tenant: 'contract-x', id: ctx.playbookId }),
+  },
+  'POST /api/playbooks/import': {
+    status: 200,
+    run: () => jsonPost('/api/playbooks/import', { tenant: 'contract-x', doc: { schema: 'venatic.playbook.v1', playbook: { name: 'imported playbook', steps: [{ hunt: 'scan' }] } } }),
+  },
+  'POST /api/playbooks/delete': {
+    status: 200,
+    run: (ctx) => jsonPost('/api/playbooks/delete', { tenant: 'contract-x', id: ctx.playbookId }),
   },
   'GET /api/intel': { status: 200, run: () => get('/api/intel?tenant=contract-x') },
   'POST /api/intel': {

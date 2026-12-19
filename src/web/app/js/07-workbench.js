@@ -3,7 +3,7 @@
 const queue = { rows: [], datasetLabel: '', total: 0, page: 0, pageSize: 100 };
 function clearQueue() { queue.rows = []; queue.datasetLabel = ''; queue.total = 0; queue.page = 0; }
 const investigation = { finding: null, gen: 0 };
-const book = { notes: new Map(), views: [], editor: null, opener: null };
+const book = { notes: new Map(), views: [], playbooks: [], editor: null, opener: null, pbForm: null };
 const feedback = { rules: [] };
 function globMatch(pattern, value) {
   if (!/[*?]/.test(pattern)) return pattern.toLowerCase() === String(value).toLowerCase();
