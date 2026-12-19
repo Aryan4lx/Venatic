@@ -6,7 +6,7 @@ NEW, REMOVED, and CHANGED hostnames per customer. Diff imported Zeek event
 windows the same way to surface first-seen destinations. Import Zeek TSV logs
 (conn/dns/http), SIEM CSV exports (FortiOS/IIS), JSON/NDJSON exports (Sysmon,
 CloudTrail, Microsoft 365/Azure, or a normalized event schema) and syslog
-(FortiOS, IIS, pfSense filterlog, Cisco ASA), and run network hunts:
+(FortiOS, IIS, pfSense filterlog, Cisco ASA, Palo Alto PAN-OS, Juniper SRX RT_FLOW, Check Point), and run network hunts:
 beaconing, FFT beacon detection, long connections, volume outliers, DNS
 tunneling/DGA, DNS clustering, ML host anomalies, and an ensemble ranking.
 
@@ -255,9 +255,11 @@ th import-syslog fw.log.gz -t acme -l fw-jan1
   `EventData`, including network EventID 3, DNS EventID 22 answers, and
   process lines retained raw-only), AWS CloudTrail, Microsoft 365/Azure
   sign-in and audit records. Unrecognized objects are kept as raw-only events.
-- **Syslog** (optionally `.gz`): RFC 3164 and RFC 5424 frames, then inner
-  parsers for FortiOS KV (traffic/UTM), IIS/W3C, pfSense `filterlog`, and
-  Cisco ASA 302013-302016 build/teardown rows (zones, duration, bytes).
+- **Syslog** (optionally `.gz`): RFC 3164 and RFC 5424 frames (structured
+  data preserved), then inner parsers for FortiOS KV (traffic/UTM), IIS/W3C,
+  pfSense `filterlog`, Cisco ASA 302013-302016 build/teardown rows (zones,
+  duration, bytes), Palo Alto PAN-OS TRAFFIC/THREAT CSV, Juniper SRX RT_FLOW
+  (structured or text sessions), and Check Point (CEF or key/value fields).
   Unrecognized syslog lines are retained raw-only with the frame timestamp.
 - Both connectors report row and skipped counts, stream large files, and keep
   the original line/JSON object in `events.raw_line` (searchable, exportable,

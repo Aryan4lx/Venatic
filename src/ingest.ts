@@ -195,7 +195,10 @@ export async function ingestSyslogDataset(db: DatabaseSync, o: IngestOpts): Prom
   const result = await ingestEvents(db, o, defaultLabel, async (writer) => {
     const res = await readSyslog(o.target, (e) => writer.add(e));
     skipped = res.skipped;
-    const parts = [`fortinet: ${res.fortinet}`, `iis: ${res.iis}`, `pfsense: ${res.pfsense}`, `cisco: ${res.cisco}`];
+    const parts = [
+      `fortinet: ${res.fortinet}`, `iis: ${res.iis}`, `pfsense: ${res.pfsense}`, `cisco: ${res.cisco}`,
+      `paloalto: ${res.paloalto}`, `juniper: ${res.juniper}`, `checkpoint: ${res.checkpoint}`,
+    ];
     if (res.rawOnly > 0) parts.push(`raw-only retained: ${res.rawOnly}`);
     if (res.skipped > 0) parts.push(`skipped ${res.skipped} empty lines`);
     return parts.join(', ');

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { parseSyslogLine, parseFilterlog, parseCiscoAsa, readSyslog } from '../syslog.js';
+import { parseSyslogLine, parseFilterlog, parseCiscoAsa, parsePaloAlto, parseJuniperSrx, parseCheckpoint, readSyslog } from '../syslog.js';
 import { ingestSyslogDataset } from '../ingest.js';
 import { openDb } from '../store.js';
 import { queryEvents } from '../events.js';
@@ -24,6 +24,18 @@ const FORTI =
 
 const IIS =
   'Oct 31 18:28:29 WSUS IISWebLog 2026-10-31 14:57:47 W3SVC1343212632 WSUS 192.0.2.20 POST /ApiRemoting30/WebService.asmx - 8530 WSUS\\jdoe 192.0.2.20 HTTP/1.1 Mozilla/4.0 - - wsus:8530 200 0 0 711 1371 7';
+
+const PAN =
+  '<134>Oct 31 20:14:00 fw01 1,2026/10/31 20:14:00,0123456789,TRAFFIC,end,2026/10/31 20:14:00,192.0.2.10,203.0.113.5,0.0.0.0,0.0.0.0,allow-out,jdoe,,web-browsing,vsys1,trust,untrust,ethernet1/1,ethernet1/2,log-forwarding,12345,1,54321,443,tcp,allow,2048,1024,512,20,2026/10/31 20:14:00,0,0,0.0.0.0,1,0,0';
+
+const SRX =
+  '<14>1 2026-10-31T20:14:00.000Z srx01 RT_FLOW - ID47 [junos@2636.1.1.1.2.34 source-address="192.0.2.10" source-port="1234" destination-address="203.0.113.5" destination-port="443" protocol-id="6" policy-name="allow-out" source-zone-name="trust" destination-zone-name="untrust" application="junos-https"]';
+
+const CHECKPOINT =
+  '<134>Oct 31 20:14:00 fw01 CheckPoint: CEF:0|Check Point|VPN-1 & FireWall-1|1.0|Log|Accept|5|src=192.0.2.10 dst=203.0.113.5 spt=45123 dpt=443 proto=tcp';
+
+const CHECKPOINT_SD =
+  '<134>1 2026-10-31T20:14:00Z fw01 CheckPoint - Log - [action:"Accept"; src:"192.0.2.10"; dst:"203.0.113.5"; proto:"tcp"; src_port:"1234"; service:"https"]';
 
 test('parseSyslogLine maps RFC3164 pfSense filterlog rows', () => {
   const p = parseSyslogLine(PFSENSE, 2026);
@@ -80,6 +92,55 @@ test('parseSyslogLine maps FortiOS KV and IIS lines inside syslog frames', () =>
   assert.equal(iis.event.raw_line, IIS);
 });
 
+test('parseSyslogLine maps Palo Alto PAN-OS traffic CSV, Juniper SRX RT_FLOW and Check Point', () => {
+  const pan = parseSyslogLine(PAN, 2026);
+  assert.ok(pan);
+  assert.equal(pan.kind, 'paloalto');
+  assert.equal(pan.event.ts, Date.UTC(2026, 9, 31, 20, 14, 0));
+  assert.equal(pan.event.src_ip, '192.0.2.10');
+  assert.equal(pan.event.src_port, 54321);
+  assert.equal(pan.event.dst_ip, '203.0.113.5');
+  assert.equal(pan.event.dst_port, 443);
+  assert.equal(pan.event.proto, 'tcp');
+  assert.equal(pan.event.bytes_sent, 1024);
+  assert.equal(pan.event.bytes_recv, 512);
+  assert.equal(pan.event.src_zone, 'trust');
+  assert.equal(pan.event.dst_zone, 'untrust');
+  assert.equal(pan.event.raw_line, PAN);
+
+  const srx = parseSyslogLine(SRX, 2026);
+  assert.ok(srx);
+  assert.equal(srx.kind, 'juniper');
+  assert.equal(srx.event.ts, Date.parse('2026-10-31T20:14:00Z'));
+  assert.equal(srx.event.src_ip, '192.0.2.10');
+  assert.equal(srx.event.src_port, 1234);
+  assert.equal(srx.event.dst_ip, '203.0.113.5');
+  assert.equal(srx.event.dst_port, 443);
+  assert.equal(srx.event.proto, 'tcp');
+  assert.equal(srx.event.src_zone, 'trust');
+  assert.equal(srx.event.dst_zone, 'untrust');
+  assert.equal(srx.event.raw_line, SRX);
+
+  const cp = parseSyslogLine(CHECKPOINT, 2026);
+  assert.ok(cp);
+  assert.equal(cp.kind, 'checkpoint');
+  assert.equal(cp.event.src_ip, '192.0.2.10');
+  assert.equal(cp.event.src_port, 45123);
+  assert.equal(cp.event.dst_ip, '203.0.113.5');
+  assert.equal(cp.event.dst_port, 443);
+  assert.equal(cp.event.proto, 'tcp');
+  assert.equal(cp.event.raw_line, CHECKPOINT);
+
+  const cpSd = parseSyslogLine(CHECKPOINT_SD, 2026);
+  assert.ok(cpSd);
+  assert.equal(cpSd.kind, 'checkpoint');
+  assert.equal(cpSd.event.src_ip, '192.0.2.10');
+  assert.equal(cpSd.event.src_port, 1234);
+  assert.equal(cpSd.event.dst_port, 443);
+  assert.equal(cpSd.event.proto, 'tcp');
+  assert.equal(cpSd.event.raw_line, CHECKPOINT_SD);
+});
+
 test('parseSyslogLine handles RFC5424 structured data and retains unknown lines raw-only', () => {
   const rfc5424 = '<34>1 2026-10-31T20:14:00.000Z fw01 app - ID47 [exampleSDID@32473 iut="3" eventSource="App"] audit denied for jdoe';
   const p = parseSyslogLine(rfc5424, 2026);
@@ -103,6 +164,9 @@ test('parseFilterlog and parseCiscoAsa reject non-matching input', () => {
   assert.equal(parseFilterlog('filterlog: 1,2,3', null), null);
   assert.equal(parseCiscoAsa('%ASA-6-302013: Built inbound TCP connection 1 for malformed', null), null);
   assert.equal(parseCiscoAsa('%ASA-6-106100: access-list denied', null), null);
+  assert.equal(parsePaloAlto('1,2026/10/31 20:14:00,serial,TRAFFIC,end', null), null);
+  assert.equal(parseJuniperSrx('RT_FLOW_SESSION_CREATE: session created malformed', null), null);
+  assert.equal(parseCheckpoint('CheckPoint: src=not-an-ip dst=203.0.113.5', null), null);
 });
 
 test('readSyslog counts kinds, skips empty lines, and supports gzip', async () => {
@@ -111,17 +175,20 @@ test('readSyslog counts kinds, skips empty lines, and supports gzip', async () =
     const file = join(dir, 'fw.log.gz');
     writeFileSync(
       file,
-      gzipSync(Buffer.from([PFSENSE, '', ASA_BUILD, FORTI, '<13>Oct 31 18:00:00 host app: unknown'] .join('\n'), 'utf8')),
+      gzipSync(Buffer.from([PFSENSE, '', ASA_BUILD, FORTI, PAN, SRX, CHECKPOINT, '<13>Oct 31 18:00:00 host app: unknown'] .join('\n'), 'utf8')),
     );
     const rows: EventRow[] = [];
     const res = await readSyslog(file, (e) => rows.push(e), 2026);
-    assert.equal(res.rows, 4);
+    assert.equal(res.rows, 7);
     assert.equal(res.pfsense, 1);
     assert.equal(res.cisco, 1);
     assert.equal(res.fortinet, 1);
+    assert.equal(res.paloalto, 1);
+    assert.equal(res.juniper, 1);
+    assert.equal(res.checkpoint, 1);
     assert.equal(res.rawOnly, 1);
     assert.equal(res.skipped, 1);
-    assert.equal(rows.length, 4);
+    assert.equal(rows.length, 7);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -137,7 +204,7 @@ test('ingestSyslogDataset imports rows with counts and keeps raw lines searchabl
       const res = await ingestSyslogDataset(db, { tenant: 't', label: 'fw-sys', target: file });
       assert.equal(res.rows, 3);
       assert.equal(res.skipped, 1);
-      assert.match(res.summary.join('\n'), /fortinet: 0, iis: 0, pfsense: 1, cisco: 1, raw-only retained: 1, skipped 1 empty lines/);
+      assert.match(res.summary.join('\n'), /fortinet: 0, iis: 0, pfsense: 1, cisco: 1, paloalto: 0, juniper: 0, checkpoint: 0, raw-only retained: 1, skipped 1 empty lines/);
       const rows = db.prepare('SELECT src_ip, dst_ip, raw_line FROM events ORDER BY id').all() as { src_ip: string | null; dst_ip: string | null; raw_line: string }[];
       assert.equal(rows[0].src_ip, '192.0.2.10');
       assert.equal(rows[1].dst_ip, '10.0.0.5');

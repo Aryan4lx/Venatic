@@ -13,6 +13,9 @@ export interface SyslogReadResult {
   iis: number;
   pfsense: number;
   cisco: number;
+  paloalto: number;
+  juniper: number;
+  checkpoint: number;
   rawOnly: number;
   skipped: number; // empty lines
 }
@@ -24,6 +27,7 @@ const MONTHS = {
 interface Frame {
   ts: number | null;
   message: string;
+  tag: string;
 }
 
 function parse5424(rest: string): Frame | null {
@@ -43,10 +47,12 @@ function parse5424(rest: string): Frame | null {
   const rawTs = fields[0];
   const ms = rawTs === '-' ? NaN : Date.parse(rawTs);
   const ts = Number.isFinite(ms) ? ms : null;
+  let sd = '';
   if (s.startsWith('-')) {
     s = s.slice(1);
     if (s.startsWith(' ')) s = s.slice(1);
   } else {
+    const sdStart = s;
     while (s.startsWith('[')) {
       let depth = 0;
       let inQuote = false;
@@ -79,8 +85,9 @@ function parse5424(rest: string): Frame | null {
       s = s.slice(i);
       if (s.startsWith(' ')) s = s.slice(1);
     }
+    sd = sdStart.slice(0, sdStart.length - s.length).trim();
   }
-  return { ts, message: s };
+  return { ts, message: sd ? `${sd} ${s}` : s, tag: `${fields[2]} ${fields[4]}`.trim() };
 }
 
 function frameSyslog(line: string, year: number): Frame {
@@ -95,10 +102,10 @@ function frameSyslog(line: string, year: number): Frame {
       // RFC 3164 carries no year or zone: UTC, current year.
       // shortcut: year rollover within the last few days of December is approximated, upgrade if it matters.
       const ts = Date.UTC(year, mon, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]));
-      return { ts, message: m[6] };
+      return { ts, message: m[6], tag: '' };
     }
   }
-  return { ts: null, message: line.replace(/^<\d{1,3}>/, '') };
+  return { ts: null, message: line.replace(/^<\d{1,3}>/, ''), tag: '' };
 }
 
 const numOrNull = (s: string | undefined): number | null => {
@@ -159,7 +166,108 @@ export function parseCiscoAsa(msg: string, ts: number | null): EventRow | null {
   return row;
 }
 
-export type SyslogKind = 'fortinet' | 'iis' | 'pfsense' | 'cisco' | 'raw';
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const isIp = (s: string | null | undefined): s is string => !!s && (IPV4.test(s) || (s.includes(':') && /^[0-9a-fA-F:]+$/.test(s)));
+
+function normProto(s: string | undefined): string | null {
+  if (!s) return null;
+  const v = s.trim().toLowerCase().split('/')[0];
+  if (v === '6') return 'tcp';
+  if (v === '17') return 'udp';
+  if (v === '1') return 'icmp';
+  return /^[a-z0-9_-]+$/.test(v) ? v : null;
+}
+
+const SERVICE_PORTS: Record<string, number> = {
+  https: 443, http: 80, ssh: 22, dns: 53, smb: 445, rdp: 3389, ntp: 123,
+};
+
+function panTime(s: string | undefined): number | null {
+  const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(s ?? '');
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) : null;
+}
+
+/** Palo Alto PAN-OS traffic/threat CSV syslog (type at field 4, src/dst/ports/protocol/bytes at fixed positions). */
+export function parsePaloAlto(msg: string, ts: number | null): EventRow | null {
+  if (!/^\d+,\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2},/.test(msg)) return null;
+  const f = msg.split(',');
+  if (f.length < 30) return null;
+  const type = f[3]?.trim().toUpperCase();
+  if (type !== 'TRAFFIC' && type !== 'THREAT') return null;
+  const src = f[6]?.trim();
+  const dst = f[7]?.trim();
+  if (!isIp(src) || !isIp(dst)) return null;
+  const row: EventRow = {
+    ts: panTime(f[5]) ?? ts,
+    src_ip: src,
+    src_port: numOrNull(f[22]?.trim()),
+    dst_ip: dst,
+    dst_port: numOrNull(f[23]?.trim()),
+    proto: normProto(f[24]),
+    bytes_sent: numOrNull(f[27]?.trim()),
+    bytes_recv: numOrNull(f[28]?.trim()),
+  };
+  if (f[15]?.trim()) row.src_zone = f[15].trim();
+  if (f[16]?.trim()) row.dst_zone = f[16].trim();
+  return row;
+}
+
+function attr(msg: string, key: string): string | undefined {
+  const re = new RegExp(`(?:^|[\\s;,\\[])${key}\\s*[:=]\\s*"?([^"\\s;,\\]]+)`, 'i');
+  return re.exec(msg)?.[1];
+}
+
+/** Juniper SRX RT_FLOW syslog, both structured-data (@junos) and text session lines. */
+export function parseJuniperSrx(msg: string, ts: number | null): EventRow | null {
+  if (!/RT_FLOW/.test(msg)) return null;
+  let src = attr(msg, 'source-address');
+  let dst = attr(msg, 'destination-address');
+  let srcPort = attr(msg, 'source-port');
+  let dstPort = attr(msg, 'destination-port');
+  if (!src || !dst) {
+    const pair = /(\d{1,3}(?:\.\d{1,3}){3})\/(\d+)\s*->\s*(\d{1,3}(?:\.\d{1,3}){3})\/(\d+)/.exec(msg);
+    if (pair) [, src, srcPort, dst, dstPort] = pair;
+  }
+  if (!isIp(src) || !isIp(dst)) return null;
+  const row: EventRow = {
+    ts,
+    src_ip: src,
+    src_port: numOrNull(srcPort),
+    dst_ip: dst,
+    dst_port: numOrNull(dstPort),
+    proto: normProto(attr(msg, 'protocol-id') ?? attr(msg, 'protocol')),
+    bytes_sent: numOrNull(attr(msg, 'bytes-from-client')),
+    bytes_recv: numOrNull(attr(msg, 'bytes-from-server')),
+  };
+  const sz = attr(msg, 'source-zone-name');
+  const dz = attr(msg, 'destination-zone-name');
+  if (sz) row.src_zone = sz;
+  if (dz) row.dst_zone = dz;
+  return row;
+}
+
+/** Check Point syslog (CEF extension or key=value / key:"value" fields). */
+export function parseCheckpoint(msg: string, ts: number | null): EventRow | null {
+  if (!/CEF:|Check\s*Point|CheckPoint|VPN-1|FireWall-1/i.test(msg)) return null;
+  let body = msg;
+  const cef = /CEF:\d+\|([^|]*)\|([^|]*)\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|(.*)$/.exec(msg);
+  if (cef) body = cef[3];
+  const src = attr(body, 'src') ?? attr(body, 'source');
+  const dst = attr(body, 'dst') ?? attr(body, 'destination');
+  if (!isIp(src) || !isIp(dst)) return null;
+  const service = attr(body, 'service')?.toLowerCase();
+  const row: EventRow = {
+    ts,
+    src_ip: src,
+    src_port: numOrNull(attr(body, 'spt') ?? attr(body, 'src_port') ?? attr(body, 's_port')),
+    dst_ip: dst,
+    dst_port: numOrNull(attr(body, 'dpt') ?? attr(body, 'dst_port') ?? attr(body, 'd_port')) ?? (service ? SERVICE_PORTS[service] : undefined),
+    proto: normProto(attr(body, 'proto') ?? attr(body, 'protocol')),
+  };
+  return row;
+}
+
+export type SyslogKind = 'fortinet' | 'iis' | 'pfsense' | 'cisco' | 'paloalto' | 'juniper' | 'checkpoint' | 'raw';
 export interface SyslogParsed {
   event: EventRow;
   kind: SyslogKind;
@@ -171,6 +279,7 @@ export function parseSyslogLine(line: string, nowYear: number = new Date().getUT
   if (!trimmed) return null;
   const frame = frameSyslog(trimmed, nowYear);
   const msg = frame.message;
+  const probe = frame.tag ? `${frame.tag} ${msg}` : msg;
   let row: EventRow | null = null;
   let kind: SyslogKind = 'raw';
   if (msg.includes('IISWebLog')) {
@@ -184,6 +293,18 @@ export function parseSyslogLine(line: string, nowYear: number = new Date().getUT
   if (!row && /%ASA-\d-(302013|302014|302015|302016):/.test(msg)) {
     row = parseCiscoAsa(msg, frame.ts);
     if (row) kind = 'cisco';
+  }
+  if (!row && /^\d+,\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2},/.test(msg)) {
+    row = parsePaloAlto(msg, frame.ts);
+    if (row) kind = 'paloalto';
+  }
+  if (!row && /RT_FLOW/.test(probe)) {
+    row = parseJuniperSrx(probe, frame.ts);
+    if (row) kind = 'juniper';
+  }
+  if (!row && /CEF:|Check\s*Point|CheckPoint|VPN-1|FireWall-1/i.test(probe)) {
+    row = parseCheckpoint(probe, frame.ts);
+    if (row) kind = 'checkpoint';
   }
   if (!row && /\btype=/.test(msg)) {
     row = parseFortiKv(msg) ?? parseFortiKv(raw);
@@ -204,7 +325,7 @@ export async function readSyslog(
   const input = file.toLowerCase().endsWith('.gz') ? stream.pipe(createGunzip()) : stream;
   input.setEncoding('utf8');
   const rl = createInterface({ input, crlfDelay: Infinity });
-  const res: SyslogReadResult = { rows: 0, fortinet: 0, iis: 0, pfsense: 0, cisco: 0, rawOnly: 0, skipped: 0 };
+  const res: SyslogReadResult = { rows: 0, fortinet: 0, iis: 0, pfsense: 0, cisco: 0, paloalto: 0, juniper: 0, checkpoint: 0, rawOnly: 0, skipped: 0 };
   let streamError: Error | undefined;
   stream.on('error', (err) => {
     streamError = err;

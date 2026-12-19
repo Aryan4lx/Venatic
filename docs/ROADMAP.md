@@ -271,12 +271,13 @@ M = a few sessions, L = multi-session.
   fixtures, row-count/skip reporting, and raw-line retention where possible.
   Shipped slice: generic JSON/NDJSON connector (`src/jsonlogs.ts`: normalized
   schema + aliases, Sysmon/Windows event, CloudTrail, M365/Azure records,
-  raw-only retention) and syslog connector (`src/syslog.ts`: RFC 3164/5424,
-  FortiOS KV, IIS, pfSense filterlog, Cisco ASA build/teardown), wired into
-  CLI `import-json` / `import-syslog`, auto-detection, job dispatch, and the
-  dashboard Import panel with fixtures in `src/test/jsonlogs.test.ts` and
-  `src/test/syslog.test.ts`. Remaining: binary Windows Security EVTX, other
-  firewall formats, and additional cloud export shapes.
+  raw-only retention) and syslog connector (`src/syslog.ts`: RFC 3164/5424
+  with structured data, FortiOS KV, IIS, pfSense filterlog, Cisco ASA
+  build/teardown, Palo Alto PAN-OS traffic/threat CSV, Juniper SRX RT_FLOW,
+  Check Point CEF/key-value), wired into CLI `import-json` / `import-syslog`,
+  auto-detection, job dispatch, and the dashboard Import panel with fixtures
+  in `src/test/jsonlogs.test.ts` and `src/test/syslog.test.ts`. Remaining:
+  binary Windows Security EVTX and additional cloud export shapes.
 - [ ] **P3.6 Detection expansion with evidence budget.** DNS (homoglyph,
   resolver abuse), TLS/HTTP, identity/auth (password spray, impossible travel),
   exfil, lateral movement, and cloud control-plane hunts. Add only with
