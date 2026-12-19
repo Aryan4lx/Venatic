@@ -98,10 +98,10 @@ M = a few sessions, L = multi-session.
   "skipped: needs model" without HTTP 400 noise, and show per-hunt progress.
   Acceptance: zero console/network 4xx during a normal run-all on the seeded
   fixture; skipped reasons visible.
-- [ ] **P0.4 Add one verification command and CI.** (check script and workflow added; local `npm run check` green; CI run pending push) `npm run check` runs
-  `tsc --noEmit`, tests, and build/web-assets verification. Add CI workflow on
-  the public repo with synthetic fixtures only. Acceptance: fresh checkout
-  passes one command; CI green.
+- [x] **P0.4 Add one verification command and CI.** `npm run check` runs
+  `tsc --noEmit`, tests, and build/web-assets verification. CI workflow on the
+  public repo runs it on Node 22 with synthetic fixtures only; pushed and green
+  on main. Acceptance: fresh checkout passes one command; CI green.
 - [x] **P0.5 Repair plan/docs drift.** Keep `docs/PLAN.md` shipped history,
   link this roadmap from README, document recent exports/briefing, and keep
   public-safe design tokens in committed docs (no secrets or private paths).
