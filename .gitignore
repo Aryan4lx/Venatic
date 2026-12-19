@@ -14,10 +14,15 @@ research/
 # internal agent docs - never publish (privacy rule)
 AGENTS.md
 GLOSSARY.md
+.agents/
 .scratch/
 docs/agents/
 docs/adr/
 docs/superpowers/
+
+# local design/product build notes - never publish
+DESIGN.md
+PRODUCT.md
 
 .impeccable/
 .venv/

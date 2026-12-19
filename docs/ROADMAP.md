@@ -62,8 +62,7 @@ Audit snapshot:
   schedules, thresholds, suppression selectors) and server/CLI code. Adding a
   hunt is an edit in many places.
 - Tests exist, but there is no combined `check` script, no CI config, and no
-  committed browser test suite. Current verification depends on agent-run E2E
-  scripts in `.scratch/`.
+  committed browser test suite at the time of this audit.
 - Briefing calls an arbitrary `THREATHUNT_LLM_URL`, but its UI help says
   "nothing leaves the machine except the findings JSON itself". That wording,
   the env vars, and the feature are not documented in README/PRODUCT, and the
@@ -73,7 +72,7 @@ Audit snapshot:
   text search uses substring scans, and import/training/hunt work runs in the
   HTTP process with no job queue, progress, or cancellation.
 - `docs/PLAN.md` still labels Phase 2 "in progress" and does not cover the
-  latest export/briefing work. `DESIGN.md` exists locally but is gitignored.
+  latest export/briefing work.
 
 ## 3. Prioritized roadmap
 
