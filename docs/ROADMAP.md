@@ -359,13 +359,14 @@ Source: "Apply Team Threat Hunting with AI and Automation" (BSides CHS 2024,
 Kenneth Peeples, Red Hat) - a Kestrel / Kestrel-as-a-Service talk. Ideas that
 map onto venatic's local-first single-analyst scope:
 
-- **Hunt playbooks (candidate, extends P3.7).** Kestrel's huntflows are
+- **Hunt playbooks (shipped, extends P3.7).** Kestrel's huntflows are
   reusable, composable, resumable steps where each step's entity seeds the
-  next. venatic's Hunting book is notes + saved views only. Candidate: a named
-  playbook per tenant - ordered steps referencing existing hunts, saved
-  filters, threshold overrides and notes - resumable per dataset and
-  exportable/importable as JSON (the P3.7 run manifest is the vehicle). No new
-  hunting DSL.
+  next. Shipped as named tenant-scoped playbooks on the Hunting book tab:
+  ordered steps over existing hunts with optional saved view, threshold
+  override and note; progress resumes per events dataset and can be reset;
+  a step run reuses Run all hunts then applies the step's view, threshold and
+  hunt focus; export/import JSON (`venatic.playbook.v1`) carries the P3.7
+  `venatic.run.v1` manifest. No new hunting DSL.
 - **Indicators of Behavior (candidate, extends intel).** IOB (OCA `oca-iob`,
   STIX 2.1 extension) describes repeatable behavioral sequences tied to
   detection analytics, complementing atomic IOCs. venatic intel today is

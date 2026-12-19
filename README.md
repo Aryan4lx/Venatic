@@ -394,8 +394,12 @@ back to it
   Correlation merges findings across detectors by explicit IP/domain entity
   within the active dataset, showing each detector's independent vote and the
   entity's event activity timeline (no combined score, never merged across
-  datasets); the Hunting book tab keeps tenant-scoped notes on findings
-  and saved triage queue views for the next shift; the Schedules tab saves
+  datasets); the Hunting book tab keeps tenant-scoped notes on findings,
+  saved triage queue views for the next shift, and named hunt playbooks:
+  ordered steps over existing hunts with optional saved views, threshold
+  overrides and notes, resumable per events dataset, runnable step by step
+  through Run all hunts, and exportable/importable as JSON carrying a
+  `venatic.run.v1` manifest; the Schedules tab saves
   recurring hunt assignments and shows each run's last result plus recent run
   history; a DB-backed background worker runs imports, training, run-all hunts,
   and scheduled hunts with progress, cancel, retry, timeouts, restart recovery,
@@ -423,7 +427,9 @@ back to it
   `/api/schedule-runs?tenant=X&scheduleId=Y[&limit=&offset=]`,
   `/api/jobs?tenant=X[&limit=&offset=]`, `/api/job?tenant=X&id=N`,
   `POST /api/run-all`, `POST /api/jobs/cancel`, `POST /api/jobs/retry`,
-  `POST /api/evidence`) - long imports, training, run-all hunts, and schedule
+  `/api/playbooks`, `POST /api/playbooks`, `POST /api/playbooks/progress`,
+  `POST /api/playbooks/export`, `POST /api/playbooks/import`,
+  `POST /api/playbooks/delete`, `POST /api/evidence`) - long imports, training, run-all hunts, and schedule
   runs return `202` with a job id; poll `/api/job` for progress, result, or error.
   Paged endpoints return `{ rows, total, limit, offset }` (`/api/events` returns
   `{ dataset, events, total, limit, offset }`, `/api/diff` includes `limit` and
