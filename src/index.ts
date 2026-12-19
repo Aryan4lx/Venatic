@@ -101,6 +101,7 @@ import { listThresholds, setThreshold, removeThreshold, filterByThreshold, filte
 import { applyFeedbackDnsClusterResult, applyFeedbackEnsembleRows, applyFeedbackRows, listFeedback, setFeedback, removeFeedback } from './feedback.js';
 import { qualityReport } from './quality.js';
 import { correlateFindings } from './correlation.js';
+import { attackCoverage } from './attack.js';
 import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
@@ -1226,6 +1227,33 @@ async function cmdCorrelate(o: { tenant?: string; label?: string; minDetectors?:
   }
 }
 
+function cmdAttackCoverage(o: { tenant?: string; label?: string; json?: boolean; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const report = attackCoverage(db, dbPath, tenant, { dataset: o.label });
+    if (o.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log(`ATT&CK coverage for '${tenant}' on ${report.dataset ? `dataset '${report.dataset.label}'` : 'no events dataset'} (${report.summary.covered} covered, ${report.summary.blind} blind, ${report.summary.untested} untested of ${report.summary.total}):\n`);
+    for (const src of report.sources) console.log(`  ${src.available ? 'yes' : 'no '}  ${src.id.padEnd(22)} ${src.detail}`);
+    console.log('');
+    for (const t of report.techniques) {
+      const basis = t.basis ? ` [${t.basis}]` : '';
+      const hunts = t.hunts.length ? t.hunts.map((h) => `${h.id}${h.runnable ? '' : `(not runnable: ${h.reason})`}`).join(', ') : 'no detector';
+      console.log(`  ${t.status.padEnd(8)} ${t.id.padEnd(10)} ${t.name}${basis} - ${hunts || t.reason}`);
+    }
+    if (report.supportingHunts.length) {
+      console.log('\nsupporting hunts (not counted as technique coverage):');
+      console.log(`  ${report.supportingHunts.map((h) => `${h.id}${h.ready ? '' : ' (not ready)'}`).join(', ')}`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
 function scheduleLine(s: Schedule): string {
   const last = s.lastRunAt ? `${s.lastRunAt} ${s.lastStatus ?? ''}: ${s.lastMessage ?? ''}` : 'never run';
   return `  #${s.id}  ${s.hunt.padEnd(14)} ${(s.label || '(latest)').padEnd(16)} every ${String(s.everyMinutes).padStart(4)}m  ${s.enabled ? 'enabled' : 'disabled'}  ${last}`;
@@ -1843,6 +1871,15 @@ program
   .option('--json', 'print the report as JSON to stdout', false)
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; label?: string; minDetectors?: string; entity?: string; limit?: string; json?: boolean; db?: string }) => cmdCorrelate(o));
+
+program
+  .command('attack-coverage')
+  .description('map hunts to MITRE ATT&CK techniques and data sources; show covered, blind and untested areas')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--json', 'print the report as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; label?: string; json?: boolean; db?: string }) => cmdAttackCoverage(o));
 
 program
   .command('models')

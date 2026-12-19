@@ -119,6 +119,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { method: 'POST', path: '/api/suppressions/delete', response: 'json' },
   { method: 'GET', path: '/api/quality', response: 'json' },
   { method: 'GET', path: '/api/correlation', response: 'json' },
+  { method: 'GET', path: '/api/attack-coverage', response: 'json' },
   { method: 'GET', path: '/api/feedback', response: 'json' },
   { method: 'POST', path: '/api/feedback', response: 'json' },
   { method: 'POST', path: '/api/feedback/delete', response: 'json' },

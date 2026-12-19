@@ -258,9 +258,13 @@ M = a few sessions, L = multi-session.
   `GET /api/correlation`, CLI `th correlate`, and Investigate -> Correlation
   (per-entity detector votes plus event activity timeline; tenant-scoped hunts
   excluded, no combined score).
-- [ ] **P3.4 Attack coverage map.** Map hunts to MITRE ATT&CK techniques and
+- [x] **P3.4 Attack coverage map.** Map hunts to MITRE ATT&CK techniques and
   required data sources; show what is covered, untested, or blind due to absent
   logs. Keep Coverage honest about inference vs evidence.
+  Shipped with `src/attack.ts` (`attackCoverage`, `attackCoverageDrift`),
+  `GET /api/attack-coverage`, CLI `th attack-coverage`, and the ATT&CK coverage
+  map in Coverage & inventory (covered/blind/untested per technique, evidence
+  vs inference basis, supporting hunts listed separately).
 - [ ] **P3.5 Source connector roadmap.** Prioritize analyst demand: Windows
   Security EVTX/Sysmon, generic JSON/syslog, Microsoft 365/Azure/AWS exports,
   more firewall formats. Each connector has parser fixtures, row-count/skip

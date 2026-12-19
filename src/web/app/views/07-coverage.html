@@ -17,5 +17,12 @@
       <span class="help" tabindex="0" title="Three tenant-wide audits: which ranges each data source can see (and which are blind), where external egress concentrates (proxy/NAT chokepoints), and whether observed traffic and Zeek assets match the declared inventory.">?</span>
     </div>
     <div id="coverageOut"></div>
+    <h2>ATT&amp;CK coverage map</h2>
+    <p class="hint">Which techniques venatic has detectors for, whether each relies on direct evidence or statistical inference, and which areas are blind because the logs are not ingested. Supporting hunts are listed separately and never counted as technique coverage.</p>
+    <div class="toolbar">
+      <button id="runAttack" class="primary">Map ATT&amp;CK coverage</button>
+      <span class="help" tabindex="0" title="Maps hunts to ATT&CK techniques per data source. Sources are checked against the active dataset and tenant (events, DNS/HTTP fields, baselines, inventory, intel, models). A technique is covered when a mapped detector is runnable, blind when its required logs are absent, and untested when the logs exist but no runnable detector covers it.">?</span>
+    </div>
+    <div id="attackOut"><div class="empty">run the map to see technique coverage and blind spots for the active dataset</div></div>
   </section>
 

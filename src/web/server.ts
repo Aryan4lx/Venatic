@@ -30,6 +30,7 @@ import { listThresholds, setThreshold, removeThreshold } from '../thresholds.js'
 import { listFeedback, setFeedback, removeFeedback } from '../feedback.js';
 import { qualityReport } from '../quality.js';
 import { correlateFindings } from '../correlation.js';
+import { attackCoverage } from '../attack.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
@@ -714,6 +715,11 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
             limit: rawLimit == null || rawLimit === '' ? undefined : Number(rawLimit),
           });
           return sendJson(res, 200, report);
+        }
+        case req.method === 'GET' && url.pathname === '/api/attack-coverage': {
+          const tenant = url.searchParams.get('tenant');
+          if (!tenant) throw new Error('tenant is required');
+          return sendJson(res, 200, attackCoverage(db, dbPath, tenant, { dataset: url.searchParams.get('label') }));
         }
         case req.method === 'GET' && url.pathname === '/api/feedback': {
           const tenant = url.searchParams.get('tenant');

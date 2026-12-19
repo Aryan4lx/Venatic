@@ -114,6 +114,10 @@ th quality -t acme --days 30 --json
 th correlate -t acme -l zeek-test
 th correlate -t acme --entity 10.0.0.5 --json
 
+# ATT&CK coverage map: techniques covered, blind (logs absent) or untested, with evidence vs inference basis
+th attack-coverage -t acme -l zeek-test
+th attack-coverage -t acme --json
+
 # scheduled hunts (same table the dashboard timer runs)
 th schedule-add beaconing --every 60 -l zeek-test -t acme
 th schedule-list -t acme
@@ -373,6 +377,7 @@ back to it
   `/api/proto-scan?tenant=X&label=Y&threshold=Z&limit=N`, `/api/models?tenant=X`,
   `/api/quality?tenant=X[&days=N]`,
   `/api/correlation?tenant=X[&label=Y&minDetectors=N&entity=Z&limit=N]`,
+  `/api/attack-coverage?tenant=X[&label=Y]`,
   `/api/diagnostics`, `/api/activity?tenant=X[&kind=import|hunt|schedule&limit=&offset=]`,
   `/api/schedules`, `POST /api/schedules/run`,
   `/api/schedule-runs?tenant=X&scheduleId=Y[&limit=&offset=]`,
