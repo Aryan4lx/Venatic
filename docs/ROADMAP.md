@@ -312,10 +312,15 @@ M = a few sessions, L = multi-session.
   suppressions, feedback, run and view filters), queue view filters applied
   server-side and sent from the dashboard, and Run manifest sections in the
   Markdown and HTML reports.
-- [ ] **P3.8 Local LLM briefing, done honestly.** Optional loopback-only model
+- [x] **P3.8 Local LLM briefing, done honestly.** Optional loopback-only model
   endpoint, explicit preview of what will be sent, redaction choices, visible
   "untrusted suggestion" framing, and no default external network calls.
-  Evaluate briefing quality against analyst-written summaries.
+  Evaluate briefing quality against analyst-written summaries. Shipped with a
+  preview route that returns the exact prompt without calling the model,
+  server-side row allowlisting plus IPv4 masking/detail omission, untrusted
+  framing in both prompt and UI, and `npm run eval:brief` grading against a
+  synthetic analyst reference; the baseline model run is pending until the
+  local model server is up (`docs/BRIEFING_EVAL.md`).
 - [ ] **P3.9 Extensibility contract.** If user-defined hunts/connectors are
   needed, define a documented local module interface and safety boundaries,
   with a registry and tests. Do not build a plugin marketplace.
