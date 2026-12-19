@@ -304,10 +304,14 @@ M = a few sessions, L = multi-session.
   labeled eval fixture and golden output. DNS resolver bypass is already
   covered by the `misconfig` hunt (`dns-bypass`). Remaining: TLS/HTTP hunts
   only once a TLS connector exposes SNI/certificate fields.
-- [ ] **P3.7 Reproducible investigation exports.** Save/export a run manifest
+- [x] **P3.7 Reproducible investigation exports.** Save/export a run manifest
   (dataset IDs, hunt versions, thresholds, filters, feedback) and optionally
   render a shareable Markdown/HTML report for a ticket. Keep notebook starter
-  compatible.
+  compatible. Shipped with `venatic.evidence.v2` packs carrying a
+  `venatic.run.v1` manifest (dataset id/kind, hunt versions, thresholds,
+  suppressions, feedback, run and view filters), queue view filters applied
+  server-side and sent from the dashboard, and Run manifest sections in the
+  Markdown and HTML reports.
 - [ ] **P3.8 Local LLM briefing, done honestly.** Optional loopback-only model
   endpoint, explicit preview of what will be sent, redaction choices, visible
   "untrusted suggestion" framing, and no default external network calls.
@@ -343,3 +347,40 @@ M = a few sessions, L = multi-session.
 - Is a "case" a lightweight note/finding workspace or a real incident entity?
 - What is the largest real dataset the tool must stay comfortable on (100k,
   1M, 10M events)?
+
+## 6. External input queue
+
+Source: "Apply Team Threat Hunting with AI and Automation" (BSides CHS 2024,
+Kenneth Peeples, Red Hat) - a Kestrel / Kestrel-as-a-Service talk. Ideas that
+map onto venatic's local-first single-analyst scope:
+
+- **Hunt playbooks (candidate, extends P3.7).** Kestrel's huntflows are
+  reusable, composable, resumable steps where each step's entity seeds the
+  next. venatic's Hunting book is notes + saved views only. Candidate: a named
+  playbook per tenant - ordered steps referencing existing hunts, saved
+  filters, threshold overrides and notes - resumable per dataset and
+  exportable/importable as JSON (the P3.7 run manifest is the vehicle). No new
+  hunting DSL.
+- **Indicators of Behavior (candidate, extends intel).** IOB (OCA `oca-iob`,
+  STIX 2.1 extension) describes repeatable behavioral sequences tied to
+  detection analytics, complementing atomic IOCs. venatic intel today is
+  domain/IP/CIDR scanning only. Candidate: tenant-scoped behavior-indicator
+  records (hunt + parameters + pattern description + references), evaluated
+  with the existing hunt engine, shown in findings/evidence packs; local
+  schema first, optional STIX IOB import/export later.
+- **Notebook as pivot surface (candidate, extends P3.7).** venatic already ships
+  read-only `notebooks/hunt-starter.ipynb` and the JupyterLab venv. Candidate:
+  export the current finding/queue context as a ready-to-run notebook seed
+  (tenant, dataset, filter cells) so exploratory pivots stay reproducible and
+  can be promoted to a TS hunt with fixtures. Keep the DB read-only.
+- **LLM next-step suggestion (candidate, extends P3.8).** The talk calls an
+  OpenAI-compatible endpoint from a hunt step and continues the flow from the
+  response. venatic already has a loopback-default briefing. Candidate: an
+  optional "suggest next step" action on a finding/playbook using the same
+  env-var boundary, rendered as an untrusted suggestion and never auto-run.
+
+Explicitly not adopted from the talk: Kestrel's DSL and autocomplete (venatic
+uses a fixed, tested hunt catalog), Kestrel-as-a-Service / JupyterHub /
+Keycloak / Kubernetes multi-user deployment (single-analyst local, no accounts),
+and STIX-shifter live data-source pulls (file-import model; live streaming is a
+stated non-goal).
