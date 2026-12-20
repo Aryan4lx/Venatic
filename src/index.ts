@@ -119,6 +119,7 @@ import { qualityReport } from './quality.js';
 import { correlateFindings } from './correlation.js';
 import { attackCoverage } from './attack.js';
 import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
+import { evaluateIobs, listIobs, removeIob, saveIob } from './iobs.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
 import { getHunt } from './huntcatalog.js';
@@ -1177,6 +1178,105 @@ function cmdIntelImport(file: string, o: { tenant?: string; note?: string; db?: 
   }
 }
 
+function cmdIobAdd(o: { tenant?: string; id?: string; name?: string; hunt?: string; params?: string; minScore?: string; description?: string; refs?: string[]; disabled?: boolean; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  let params: unknown = undefined;
+  if (o.params !== undefined) {
+    try {
+      params = JSON.parse(o.params);
+    } catch {
+      throw new Error('--params must be valid JSON');
+    }
+  }
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const iob = saveIob(db, tenant, {
+      id: o.id,
+      name: o.name,
+      hunt: o.hunt,
+      params,
+      minScore: o.minScore,
+      description: o.description,
+      references: o.refs ?? [],
+      enabled: o.disabled ? false : true,
+    });
+    console.log(`behavior indicator #${iob.id} saved for '${iob.tenant}': ${iob.name} (${iob.hunt}${iob.enabled ? '' : ', disabled'})`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdIobList(o: { tenant?: string; db?: string; json?: boolean }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const iobs = listIobs(db, tenant);
+    if (o.json) {
+      console.log(JSON.stringify(iobs, null, 2));
+      return;
+    }
+    if (!iobs.length) {
+      console.log(`no behavior indicators for '${tenant}' - add one with: th iob-add -t ${tenant} --name <name> --hunt <hunt> --description <text>`);
+      return;
+    }
+    console.log(`behavior indicators for '${tenant}' (${iobs.length}):\n`);
+    for (const i of iobs) {
+      const extra = [i.minScore !== null ? `min score ${i.minScore}` : '', i.enabled ? '' : 'disabled'].filter(Boolean).join(', ');
+      console.log(`  #${i.id}  ${i.name}  [${i.hunt}]${extra ? `  (${extra})` : ''}`);
+      console.log(`      ${i.description}`);
+      if (i.references.length) console.log(c('gray', `      refs: ${i.references.join(', ')}`));
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdIobRemove(o: { tenant?: string; id?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const id = Number(o.id);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('invalid --id - expected a positive integer');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    if (!removeIob(db, tenant, id)) throw new Error(`no behavior indicator #${id} for tenant '${tenant}'`);
+    console.log(`behavior indicator #${id} removed for '${tenant}'`);
+  } finally {
+    db.close();
+  }
+}
+
+async function cmdIobEval(o: { tenant?: string; label?: string; id?: string; db?: string; json?: boolean }): Promise<void> {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  let id: number | undefined;
+  if (o.id !== undefined) {
+    id = Number(o.id);
+    if (!Number.isInteger(id) || id <= 0) throw new Error('invalid --id - expected a positive integer');
+  }
+  const dbPath = resolveDbPath(o.db);
+  const db = openDb(dbPath);
+  try {
+    const report = await evaluateIobs(db, dbPath, tenant, { label: o.label ?? null, ...(id !== undefined ? { id } : {}) });
+    if (o.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log('');
+    console.log(`tenant:   ${report.tenant}`);
+    console.log(`dataset:  ${report.dataset.label}  (imported ${report.dataset.imported_at}, ${report.dataset.row_count} events)`);
+    console.log('');
+    for (const r of report.results) {
+      if (r.error) console.log(`${c('red', 'error')}  #${r.iob.id} ${r.iob.name}: ${r.error}`);
+      else console.log(`#${r.iob.id} ${r.iob.name} (${r.iob.hunt}): ${r.counts.findings} finding${r.counts.findings === 1 ? '' : 's'}${r.counts.belowMinScore ? `, ${r.counts.belowMinScore} below min score` : ''}`);
+    }
+    console.log('');
+    console.log(`matching findings (${report.findings.length}):`);
+    for (const f of report.findings) {
+      console.log(`  score ${String(f.score).padStart(3)}  ${f.hunt}  ${f.subject}  [${f.iobs.map((x) => x.name).join(', ')}]`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
 function cmdUnsuppress(o: { tenant?: string; id?: string; db?: string }): void {
   const tenant = need(o.tenant, '--tenant <name> is required');
   const id = Number(o.id);
@@ -1909,6 +2009,47 @@ program
   .option('--note <text>', 'note stored with each imported indicator')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((file: string, o: { tenant?: string; note?: string; db?: string }) => cmdIntelImport(file, o));
+
+program
+  .command('iob-add')
+  .description('create or update a behavior indicator: a hunt with fixed parameters, description and references')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--name <text>', 'indicator name (unique per tenant)')
+  .requiredOption('--hunt <name>', 'hunt the indicator evaluates')
+  .requiredOption('--description <text>', 'what behavior the indicator describes')
+  .option('--params <json>', 'hunt parameters as JSON (e.g. \'{"min-conns":10}\')')
+  .option('--min-score <n>', 'drop findings scoring below this value (0-100)')
+  .option('--ref <text>', 'reference or ATT&CK mapping (repeatable)', (v: string, prev: string[]) => [...prev, v], [] as string[])
+  .option('--disabled', 'store the indicator disabled (skipped during evaluation)', false)
+  .option('--id <n>', 'update an existing indicator by id')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; name?: string; hunt?: string; params?: string; minScore?: string; description?: string; refs?: string[]; disabled?: boolean; db?: string }) => cmdIobAdd(o));
+
+program
+  .command('iob-list')
+  .description('list behavior indicators for a tenant')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('--json', 'print indicators as JSON to stdout', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; db?: string; json?: boolean }) => cmdIobList(o));
+
+program
+  .command('iob-remove')
+  .description('remove a behavior indicator by id')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .requiredOption('--id <n>', 'indicator id')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; id?: string; db?: string }) => cmdIobRemove(o));
+
+program
+  .command('iob-eval')
+  .description('evaluate enabled behavior indicators on an events dataset and list matching findings')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
+  .option('--id <n>', 'evaluate one indicator by id (including a disabled one)')
+  .option('--json', 'print the full evaluation report as JSON', false)
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((o: { tenant?: string; label?: string; id?: string; db?: string; json?: boolean }) => cmdIobEval(o));
 
 program
   .command('suppress')

@@ -6,6 +6,7 @@ import { queryEvents, type EventRow } from './events.js';
 import { applyFeedbackEnsembleRows, listFeedback } from './feedback.js';
 import { HUNT_CATALOG, getHunt } from './huntcatalog.js';
 import { huntPayload, resolveEventsDataset } from './huntpayload.js';
+import { evaluateIobs } from './iobs.js';
 import type { Dataset } from './store.js';
 import { listThresholds } from './thresholds.js';
 import { huntMatches, listSuppressions } from './suppressions.js';
@@ -58,6 +59,30 @@ export interface RunManifest {
     view?: QueueViewFilters;
   };
   playbook?: { name: string; steps: PlaybookStep[] };
+  iobs?: ManifestIob[];
+}
+
+export interface ManifestIob {
+  id: number;
+  name: string;
+  hunt: string;
+  params: Record<string, string | number>;
+  minScore: number | null;
+  description: string;
+  references: string[];
+}
+
+export interface EvidenceIobTag {
+  id: number;
+  name: string;
+}
+
+export interface PackIob {
+  id: number;
+  name: string;
+  hunt: string;
+  matched: number;
+  error?: string;
 }
 
 export interface EvidenceNote {
@@ -75,6 +100,7 @@ export interface EvidenceItem {
   feedbackPattern?: string;
   detectorVersion?: string;
   evidence?: FindingEvidenceRef[];
+  iobs?: EvidenceIobTag[];
   note?: EvidenceNote;
 }
 
@@ -99,6 +125,7 @@ export interface EvidencePack {
   };
   thresholds: { hunt: string; minScore: number }[];
   manifest: RunManifest;
+  iobs?: PackIob[];
   findings: EvidenceItem[];
   rawRows: EvidenceEvent[];
 }
@@ -309,7 +336,43 @@ function filteredThresholds(db: DatabaseSync, tenant: string, hunt?: string): { 
     .map((t) => ({ hunt: t.hunt, minScore: t.minScore }));
 }
 
-async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceRequest, rawLimit: number): Promise<EvidencePack> {
+function iobKey(hunt: string, subject: string): string {
+  return `${hunt}\u0000${subject}`;
+}
+
+async function iobsForPack(
+  db: DatabaseSync,
+  dbPath: string,
+  tenant: string,
+  label: string,
+  hunt?: string,
+): Promise<{ manifest: ManifestIob[]; summary: PackIob[]; tags: Map<string, EvidenceIobTag[]> }> {
+  const report = await evaluateIobs(db, dbPath, tenant, { label, ...(hunt ? { hunt } : {}) });
+  const manifest: ManifestIob[] = [];
+  const summary: PackIob[] = [];
+  const tags = new Map<string, EvidenceIobTag[]>();
+  for (const r of report.results) {
+    manifest.push({
+      id: r.iob.id,
+      name: r.iob.name,
+      hunt: r.iob.hunt,
+      params: r.iob.params,
+      minScore: r.iob.minScore,
+      description: r.iob.description,
+      references: r.iob.references,
+    });
+    summary.push({ id: r.iob.id, name: r.iob.name, hunt: r.iob.hunt, matched: r.findings.length, ...(r.error ? { error: r.error } : {}) });
+    for (const f of r.findings) {
+      const key = iobKey(String(f.hunt ?? ''), String(f.subject ?? ''));
+      const list = tags.get(key) ?? [];
+      if (!list.some((t) => t.id === r.iob.id)) list.push({ id: r.iob.id, name: r.iob.name });
+      tags.set(key, list);
+    }
+  }
+  return { manifest, summary, tags };
+}
+
+async function findingPack(db: DatabaseSync, dbPath: string, tenant: string, req: EvidenceRequest, rawLimit: number): Promise<EvidencePack> {
   if (req.filters !== undefined && req.filters !== null) throw new Error('filters is only supported for queue exports');
   const ds = resolveEventsDataset(db, tenant, req.label ?? null);
   const input = parseFinding(req.finding);
@@ -318,6 +381,9 @@ async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceReques
   const [annotated] = applyFeedbackEnsembleRows(listFeedback(db, tenant), [row]);
   const annotatedRow: Record<string, unknown> = { ...annotated };
   const item = normalizeItem(annotatedRow, notes);
+  const iobs = await iobsForPack(db, dbPath, tenant, ds.label, input.hunt);
+  const itemTags = iobs.tags.get(iobKey(item.hunt, item.subject));
+  if (itemTags) item.iobs = itemTags;
   const rawRows = rawLimit > 0
     ? queryEvents(db, tenant, { label: ds.label, q: subjectQuery(input.subject), limit: rawLimit }).events
     : [];
@@ -333,6 +399,7 @@ async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceReques
     hunts: manifestHunts('finding', input.hunt),
     ...rules,
     filters: { hunt: input.hunt, label: ds.label, rawLimit },
+    ...(iobs.manifest.length ? { iobs: iobs.manifest } : {}),
   };
   return {
     schema: 'venatic.evidence.v2',
@@ -349,6 +416,7 @@ async function findingPack(db: DatabaseSync, tenant: string, req: EvidenceReques
     },
     thresholds: filteredThresholds(db, tenant, input.hunt),
     manifest,
+    ...(iobs.summary.length ? { iobs: iobs.summary } : {}),
     findings: [item],
     rawRows,
   };
@@ -371,6 +439,11 @@ async function queuePack(db: DatabaseSync, dbPath: string, tenant: string, req: 
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
     .map((r) => normalizeItem(r, notes));
   const findings = viewFilters ? applyViewFilters(allFindings, viewFilters) : allFindings;
+  const iobs = await iobsForPack(db, dbPath, tenant, ds.label);
+  for (const f of findings) {
+    const tags = iobs.tags.get(iobKey(f.hunt, f.subject));
+    if (tags) f.iobs = tags;
+  }
   const byHunt: Record<string, number> = {};
   for (const f of findings) byHunt[f.hunt] = (byHunt[f.hunt] ?? 0) + 1;
   const rawRows: EvidenceEvent[] = [];
@@ -401,6 +474,7 @@ async function queuePack(db: DatabaseSync, dbPath: string, tenant: string, req: 
       rawLimit,
       ...(viewFilters ? { view: viewFilters } : {}),
     },
+    ...(iobs.manifest.length ? { iobs: iobs.manifest } : {}),
   };
   return {
     schema: 'venatic.evidence.v2',
@@ -418,6 +492,7 @@ async function queuePack(db: DatabaseSync, dbPath: string, tenant: string, req: 
     },
     thresholds: filteredThresholds(db, tenant),
     manifest,
+    ...(iobs.summary.length ? { iobs: iobs.summary } : {}),
     findings,
     rawRows,
   };
@@ -479,6 +554,13 @@ function manifestLines(m: RunManifest): string[] {
   for (const s of m.suppressions) lines.push(`  - ${mdCell(s.hunt)} / ${mdCell(s.pattern)}${s.note ? ` (${mdCell(s.note)})` : ''}`);
   lines.push(`- feedback applied: ${m.feedback.length}`);
   for (const f of m.feedback) lines.push(`  - ${mdCell(f.hunt)} / ${mdCell(f.pattern)} -> ${mdCell(f.verdict)}${f.note ? ` (${mdCell(f.note)})` : ''}`);
+  if (m.iobs?.length) {
+    lines.push(`- behavior indicators evaluated: ${m.iobs.length}`);
+    for (const i of m.iobs) {
+      const extra = [i.minScore !== null ? `min score ${i.minScore}` : '', i.references.length ? `refs: ${i.references.join(', ')}` : ''].filter(Boolean).join('; ');
+      lines.push(`  - ${mdCell(i.name)} (#${i.id}, hunt ${mdCell(i.hunt)}${extra ? `; ${mdCell(extra)}` : ''}): ${mdCell(i.description)}`);
+    }
+  }
   return lines;
 }
 
@@ -486,6 +568,9 @@ function manifestHtml(m: RunManifest): string {
   const list = (items: string[]): string => items.length ? `<ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>` : '';
   const sup = list(m.suppressions.map((s) => `${esc(s.hunt)} / ${esc(s.pattern)}${s.note ? ` (${esc(s.note)})` : ''}`));
   const fb = list(m.feedback.map((f) => `${esc(f.hunt)} / ${esc(f.pattern)} -&gt; ${esc(f.verdict)}${f.note ? ` (${esc(f.note)})` : ''}`));
+  const iobs = m.iobs?.length
+    ? `<li>behavior indicators evaluated: ${m.iobs.length}${list(m.iobs.map((i) => `${esc(i.name)} (#${i.id}, hunt ${esc(i.hunt)}${i.minScore !== null ? `, min score ${i.minScore}` : ''}): ${esc(i.description)}${i.references.length ? ` [refs: ${esc(i.references.join(', '))}]` : ''}`))}</li>`
+    : '';
   return `<h2>Run manifest</h2>
 <ul>
 <li>schema: ${esc(m.schema)}</li>
@@ -496,6 +581,7 @@ function manifestHtml(m: RunManifest): string {
 <li>hunt versions: ${esc(m.hunts.map((h) => `${h.hunt}@${h.version}`).join(', '))}</li>
 <li>suppressions applied: ${m.suppressions.length}${sup}</li>
 <li>feedback applied: ${m.feedback.length}${fb}</li>
+${iobs}
 </ul>`;
 }
 
@@ -520,6 +606,7 @@ function findingsMd(findings: EvidenceItem[]): string {
     parts.push('');
     parts.push(`- detail: ${f.detail || '-'}`);
     if (f.detectorVersion) parts.push(`- detector version: ${f.detectorVersion}`);
+    if (f.iobs?.length) parts.push(`- behavior indicators: ${f.iobs.map((i) => `${i.name} (#${i.id})`).join(', ')}`);
     if (f.baseScore !== undefined) parts.push(`- base score: ${f.baseScore}`);
     if (f.feedback) parts.push(`- disposition: ${f.feedback}${f.feedbackPattern ? ` (pattern: ${f.feedbackPattern})` : ''}`);
     if (f.note) parts.push(`- note (${f.note.updatedAt}): ${f.note.text.replace(/\r?\n/g, ' ')}`);
@@ -557,6 +644,10 @@ function renderMarkdown(pack: EvidencePack): string {
   } else {
     lines.push('No thresholds configured.');
   }
+  if (pack.iobs?.length) {
+    lines.push('', '## Behavior indicators', '', '| indicator | hunt | matched | error |', '| --- | --- | --- | --- |');
+    for (const i of pack.iobs) lines.push(`| ${mdCell(i.name)} | ${mdCell(i.hunt)} | ${i.matched} | ${mdCell(i.error)} |`);
+  }
   lines.push('', '## Run manifest', '', ...manifestLines(pack.manifest));
   lines.push('', '## Findings', '', findingsMd(pack.findings));
   lines.push('## Selected raw rows', '', rawEventTableMd(pack.rawRows));
@@ -580,6 +671,7 @@ function findingsHtml(findings: EvidenceItem[]): string {
   return findings.map((f, i) => {
     const bits = [`<p>${esc(f.detail || '-')}</p>`];
     if (f.detectorVersion) bits.push(`<p>Detector version: ${esc(f.detectorVersion)}</p>`);
+    if (f.iobs?.length) bits.push(`<p>Behavior indicators: ${esc(f.iobs.map((i) => `${i.name} (#${i.id})`).join(', '))}</p>`);
     if (f.baseScore !== undefined) bits.push(`<p>Base score: ${f.baseScore}</p>`);
     if (f.feedback) bits.push(`<p>Disposition: ${esc(f.feedback)}${f.feedbackPattern ? ` (pattern: ${esc(f.feedbackPattern)})` : ''}</p>`);
     if (f.note) bits.push(`<p>Note (${esc(f.note.updatedAt)}): ${esc(f.note.text)}</p>`);
@@ -595,6 +687,9 @@ function renderHtml(pack: EvidencePack): string {
   const thresholds = pack.thresholds.length
     ? `<table><tr><th>hunt</th><th>min score</th></tr>${pack.thresholds.map((t) => `<tr><td>${esc(t.hunt)}</td><td>${t.minScore}</td></tr>`).join('')}</table>`
     : '<p>No thresholds configured.</p>';
+  const packIobs = pack.iobs?.length
+    ? `<h2>Behavior indicators</h2><table><tr><th>indicator</th><th>hunt</th><th>matched</th><th>error</th></tr>${pack.iobs.map((i) => `<tr><td>${esc(i.name)}</td><td>${esc(i.hunt)}</td><td>${i.matched}</td><td>${esc(i.error ?? '-')}</td></tr>`).join('')}</table>`
+    : '';
   return `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Venatic evidence - ${esc(pack.tenant)} / ${esc(pack.dataset.label)}</title>
@@ -619,6 +714,7 @@ th{background:#f4f4f4}code{font-family:ui-monospace,Consolas,monospace;font-size
 ${byHunt}
 <h2>Thresholds</h2>
 ${thresholds}
+${packIobs}
 ${manifestHtml(pack.manifest)}
 <h2>Findings</h2>
 ${findingsHtml(pack.findings)}
@@ -640,7 +736,7 @@ export async function generateEvidence(db: DatabaseSync, dbPath: string, req: Ev
   if (req.kind !== 'finding' && req.kind !== 'queue') throw new Error("kind must be 'finding' or 'queue'");
   const rawLimit = parseRawLimit(req.rawLimit, req.kind === 'finding' ? 10 : 0);
   const pack = req.kind === 'finding'
-    ? await findingPack(db, tenant, req, rawLimit)
+    ? await findingPack(db, dbPath, tenant, req, rawLimit)
     : await queuePack(db, dbPath, tenant, req, rawLimit);
   return { format, filename: evidenceFilename(pack.tenant, pack.dataset.label, pack.kind, format), body: formatEvidence(pack, format), pack };
 }

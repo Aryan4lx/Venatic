@@ -34,6 +34,7 @@ import { attackCoverage } from '../attack.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { listPlaybooks, savePlaybook, removePlaybook, savePlaybookProgress, exportPlaybook, importPlaybook } from '../playbooks.js';
+import { listIobs, saveIob, removeIob, evaluateIobs } from '../iobs.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
 import { allHuntCatalog, localHuntErrors } from '../extensions.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
@@ -928,6 +929,35 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const tenant = requireTenant(b.tenant);
           const id = typeof b.id === 'number' ? b.id : Number(b.id);
           if (!removePlaybook(db, tenant, id)) throw new Error(`no playbook #${id}`);
+          return sendJson(res, 200, { ok: true });
+        }
+        case req.method === 'GET' && url.pathname === '/api/iobs': {
+          const tenant = requireTenant(url.searchParams.get('tenant'));
+          return sendJson(res, 200, { iobs: listIobs(db, tenant) });
+        }
+        case req.method === 'POST' && url.pathname === '/api/iobs': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown; name?: unknown; hunt?: unknown; params?: unknown; minScore?: unknown; description?: unknown; references?: unknown; enabled?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const iob = saveIob(db, tenant, { id: b.id, name: b.name, hunt: b.hunt, params: b.params, minScore: b.minScore, description: b.description, references: b.references, enabled: b.enabled });
+          return sendJson(res, 200, { ok: true, iob });
+        }
+        case req.method === 'POST' && url.pathname === '/api/iobs/evaluate': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; label?: unknown; id?: unknown };
+          const tenant = requireTenant(b.tenant);
+          if (b.label !== undefined && b.label !== null && typeof b.label !== 'string') throw new Error('label must be a string');
+          let id: number | undefined;
+          if (b.id !== undefined && b.id !== null) {
+            id = typeof b.id === 'number' ? b.id : Number(b.id);
+            if (!Number.isInteger(id) || id < 1) throw new Error('id must be a positive integer');
+          }
+          const report = await evaluateIobs(db, dbPath, tenant, { label: typeof b.label === 'string' && b.label !== '' ? b.label : null, ...(id !== undefined ? { id } : {}) });
+          return sendJson(res, 200, report);
+        }
+        case req.method === 'POST' && url.pathname === '/api/iobs/delete': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };
+          const tenant = requireTenant(b.tenant);
+          const id = typeof b.id === 'number' ? b.id : Number(b.id);
+          if (!removeIob(db, tenant, id)) throw new Error(`no behavior indicator #${id}`);
           return sendJson(res, 200, { ok: true });
         }
         case req.method === 'GET' && url.pathname === '/api/intel': {

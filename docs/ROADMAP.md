@@ -381,13 +381,16 @@ map onto venatic's local-first single-analyst scope:
   a step run reuses Run all hunts then applies the step's view, threshold and
   hunt focus; export/import JSON (`venatic.playbook.v1`) carries the P3.7
   `venatic.run.v1` manifest. No new hunting DSL.
-- **Indicators of Behavior (candidate, extends intel).** IOB (OCA `oca-iob`,
+- **Indicators of Behavior (shipped, extends intel).** IOB (OCA `oca-iob`,
   STIX 2.1 extension) describes repeatable behavioral sequences tied to
-  detection analytics, complementing atomic IOCs. venatic intel today is
-  domain/IP/CIDR scanning only. Candidate: tenant-scoped behavior-indicator
-  records (hunt + parameters + pattern description + references), evaluated
-  with the existing hunt engine, shown in findings/evidence packs; local
-  schema first, optional STIX IOB import/export later.
+  detection analytics, complementing atomic IOCs. venatic intel is
+  domain/IP/CIDR scanning only; shipped behavior indicators are tenant-scoped
+  records (hunt + validated parameters + pattern description + references),
+  evaluated with the same hunt engine, tagging matching findings and evidence
+  packs (JSON/Markdown/HTML manifest). Managed from the JSON API (`/api/iobs`,
+  `POST /api/iobs/evaluate`) and the CLI (`iob-add`, `iob-list`, `iob-eval`,
+  `iob-remove`); a dashboard management view is not built yet. Local schema
+  first; STIX IOB import/export remains future work.
 - **Notebook as pivot surface (candidate, extends P3.7).** venatic already ships
   read-only `notebooks/hunt-starter.ipynb` and the JupyterLab venv. Candidate:
   export the current finding/queue context as a ready-to-run notebook seed

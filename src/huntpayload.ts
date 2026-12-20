@@ -109,12 +109,13 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
   return runActivity(
     db,
     { tenant, kind: 'hunt', name: q.get('hunt') || 'unknown' },
-    () => huntPayloadInner(db, dbPath, tenant, q),
+    () => executeHunt(db, dbPath, tenant, q),
     huntActivityOutcome,
   );
 }
 
-async function huntPayloadInner(db: DatabaseSync, dbPath: string, tenant: string, q: URLSearchParams): Promise<unknown> {
+/** Run one hunt without recording an activity row (used by IOB evaluation and evidence packs). */
+export async function executeHunt(db: DatabaseSync, dbPath: string, tenant: string, q: URLSearchParams): Promise<unknown> {
   const name = q.get('hunt') ?? '';
   const def = getHunt(name) ?? getLocalHunt(name)?.def;
   if (!def) {

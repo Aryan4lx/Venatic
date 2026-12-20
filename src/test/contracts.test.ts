@@ -59,6 +59,7 @@ interface ProbeCtx {
   feedbackId?: number;
   queryId?: number;
   playbookId?: number;
+  iobId?: number;
   intelId?: number;
   scheduleId?: number;
 }
@@ -79,6 +80,7 @@ async function createWithId(path: string, body: unknown, ctx: ProbeCtx, pick: (d
     else if (path.startsWith('/api/feedback')) ctx.feedbackId = id;
     else if (path.startsWith('/api/book/queries')) ctx.queryId = id;
     else if (path.startsWith('/api/playbooks')) ctx.playbookId = id;
+    else if (path === '/api/iobs') ctx.iobId = id;
     else if (path.startsWith('/api/intel')) ctx.intelId = id;
     else if (path.startsWith('/api/schedules')) ctx.scheduleId = id;
   }
@@ -171,6 +173,16 @@ const probes: Record<string, Probe> = {
     status: 200,
     run: (ctx) => jsonPost('/api/playbooks/delete', { tenant: 'contract-x', id: ctx.playbookId }),
   },
+  'GET /api/iobs': { status: 200, run: () => get('/api/iobs?tenant=contract-x') },
+  'POST /api/iobs': {
+    status: 200,
+    run: (ctx) => createWithId('/api/iobs', { tenant: 'acme', name: 'contract iob', hunt: 'beaconing', params: { 'min-conns': 10 }, description: 'contract indicator' }, ctx, (d) => d?.iob?.id),
+  },
+  'POST /api/iobs/evaluate': {
+    status: 200,
+    run: (ctx) => jsonPost('/api/iobs/evaluate', { tenant: 'acme', label: 'zeek-test', id: ctx.iobId }),
+  },
+  'POST /api/iobs/delete': { status: 200, run: (ctx) => jsonPost('/api/iobs/delete', { tenant: 'acme', id: ctx.iobId }) },
   'GET /api/intel': { status: 200, run: () => get('/api/intel?tenant=contract-x') },
   'POST /api/intel': {
     status: 200,
