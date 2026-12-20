@@ -264,7 +264,7 @@ M = a few sessions, L = multi-session.
   `GET /api/attack-coverage`, CLI `th attack-coverage`, and the ATT&CK coverage
   map in Coverage & inventory (covered/blind/untested per technique, evidence
   vs inference basis, supporting hunts listed separately).
-- [ ] **P3.5 Source connector roadmap (in progress).** Prioritize analyst
+- [x] **P3.5 Source connector roadmap (shipped; further connectors on demand).** Prioritize analyst
   demand: Windows Security EVTX/Sysmon, generic JSON/syslog, Microsoft
   365/Azure/AWS exports, more firewall formats. Each connector has parser
   fixtures, row-count/skip reporting, and raw-line retention where possible.
@@ -288,7 +288,7 @@ M = a few sessions, L = multi-session.
   and AWS Security Hub `Findings` envelopes, with tests in
   `src/test/jsonlogs.test.ts`. Remaining: connector work only on analyst
   demand (no further shapes queued).
-- [ ] **P3.6 Detection expansion with evidence budget.** DNS (homoglyph,
+- [x] **P3.6 Detection expansion with evidence budget.** DNS (homoglyph,
   resolver abuse), TLS/HTTP, identity/auth (password spray, impossible travel),
   exfil, lateral movement, and cloud control-plane hunts. Add only with
   labeled fixtures and clear false-positive controls.
@@ -327,9 +327,17 @@ M = a few sessions, L = multi-session.
   framing in both prompt and UI, and `npm run eval:brief` grading against a
   synthetic analyst reference; the baseline model run is pending until the
   local model server is up (`docs/BRIEFING_EVAL.md`).
-- [ ] **P3.9 Extensibility contract.** If user-defined hunts/connectors are
+- [x] **P3.9 Extensibility contract.** If user-defined hunts/connectors are
   needed, define a documented local module interface and safety boundaries,
-  with a registry and tests. Do not build a plugin marketplace.
+  with a registry and tests. Do not build a plugin marketplace. Shipped the
+  v1 local hunt module contract in `docs/EXTENSIONS.md`: opt-in
+  `THREATHUNT_MODULE_DIR` loader (`src/extensions.ts`) that validates module
+  files, metadata and collisions with built-ins, passes a read-only SQLite
+  handle plus dataset context, validates/normalizes findings, and wires local
+  hunts into the catalog, readiness, run-all, schedules, CLI and API with a
+  generic dashboard renderer. Connectors remain built-in for now; modules are
+  trusted local code with no sandbox, documented explicitly. Tests in
+  `src/test/extensions.test.ts`.
 
 ### Later / explicit non-goals
 

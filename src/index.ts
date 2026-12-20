@@ -121,7 +121,8 @@ import { attackCoverage } from './attack.js';
 import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
-import { HUNT_NAMES, getHunt } from './huntcatalog.js';
+import { getHunt } from './huntcatalog.js';
+import { allHuntIds, getLocalHunt, runLocalHunt } from './extensions.js';
 
 interface CommonOpts {
   db?: string;
@@ -593,7 +594,8 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
   try {
     await (async () => {
     // tenant-level hunts learn across all datasets: -l/--limit must not steer (or crash) their lookup, and are not per-dataset knobs
-    const def = getHunt(name);
+    const localMod = getLocalHunt(name);
+    const def = localMod?.def ?? getHunt(name);
     const isTenant = def?.tenantOnly ?? false;
     if (isTenant) {
       const skip = [o.label ? '-l' : '', o.limit ? '--limit' : ''].filter(Boolean).join(' and ');
@@ -940,8 +942,25 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         if (!rows.length) console.log('no findings from any detector');
         break;
       }
-      default:
-        throw new Error(`unknown hunt '${name}'`);
+      default: {
+        if (!localMod) throw new Error(`unknown hunt '${name}'`);
+        const rows = keep(name, await runLocalHunt(localMod, {
+          dbPath,
+          tenant,
+          dataset: { id: ds.id, label: ds.label, row_count: ds.row_count, imported_at: ds.imported_at },
+          limit,
+        }));
+        if (o.json) return void console.log(JSON.stringify({ dataset: ds.label, findings: rows }, null, 2));
+        if (!rows.length) {
+          console.log(`no findings from local hunt '${name}'`);
+          break;
+        }
+        for (const f of rows) {
+          console.log(`${scoreColor(f.score)}  ${f.subject}`);
+          console.log(`    ${c('gray', f.detail)}`);
+        }
+        break;
+      }
     }
     })();
     recordActivity(db, { tenant, kind: 'hunt', name, dataset: o.label ?? null, status: 'ok', startedAtMs, message: 'completed' });
@@ -1644,8 +1663,8 @@ program
 
 program
   .command('hunt')
-  .description(`run a detection hunt over an events dataset (${HUNT_NAMES.join(', ')})`)
-  .addArgument(new Argument('<name>', 'which hunt to run').choices([...HUNT_NAMES]))
+  .description(`run a detection hunt over an events dataset (${allHuntIds().join(', ')})`)
+  .addArgument(new Argument('<name>', 'which hunt to run').choices([...allHuntIds()]))
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--from <label>', 'gaps hunt: older dataset label (default: second-newest events dataset)')

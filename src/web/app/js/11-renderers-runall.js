@@ -161,6 +161,15 @@ function renderHttpEncodedUri(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td>${esc(r.dst_ip)}</td><td>${esc(r.host || '-')}</td><td class="num">${r.requests}</td><td class="num">${r.uris}</td><td class="num">${r.maxLen}</td><td class="hint">${esc(r.sampleUri)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderCustomHunt(rows) {
+  if (!rows.length) return '';
+  const hunt = rows[0] && rows[0].hunt ? rows[0].hunt : 'local';
+  return huntSection(`Local module: ${esc(hunt)} (${rows.length})`, `
+    <table><tr><th>score</th><th>subject</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.subject)}</b></td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>
+    <div class="hint">local module hunt - operator-installed detector, not a built-in; verify before acting</div>`);
+}
+
 const HUNT_RENDERERS = {
   beaconing: (r) => renderBeaconing(r.findings),
   'fft-beacons': (r) => renderFftBeacons(r.findings),
@@ -196,6 +205,7 @@ const HUNT_RENDERERS = {
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),
   'iso-forest': (r) => renderIsoForest(r.findings),
+  custom: (r) => renderCustomHunt(r.findings || []),
 };
 
 async function runAll() {

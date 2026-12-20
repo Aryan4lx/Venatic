@@ -21,7 +21,8 @@ import { listSuppressions } from './suppressions.js';
 import { listFeedback, applyFeedbackRows, applyFeedbackEnsembleRows, applyFeedbackDnsClusterResult, feedbackImpacts } from './feedback.js';
 import { listThresholds, filterByThreshold, filterEnsembleByThresholds } from './thresholds.js';
 import { listModels } from './models.js';
-import { HUNT_CATALOG, HUNT_NAMES, getHunt } from './huntcatalog.js';
+import { HUNT_NAMES, getHunt } from './huntcatalog.js';
+import { allHuntCatalog, allHuntIds, getLocalHunt, runLocalHunt } from './extensions.js';
 import { toFinding } from './contracts.js';
 import { runActivity } from './activity.js';
 
@@ -36,7 +37,7 @@ export interface HuntReadiness {
 /** Per-hunt readiness for a tenant and optional dataset label: dataset compatibility plus trained model state. */
 export function huntReadiness(db: DatabaseSync, dbPath: string, tenant: string, label: string | null): HuntReadiness[] {
   const models = new Map(listModels(db, dbPath, tenant).map((m) => [m.kind, m]));
-  return HUNT_CATALOG.map((def): HuntReadiness => {
+  return allHuntCatalog().map((def): HuntReadiness => {
     const id = def.id;
     try {
       if (def.dataset === 'events-or-dns') resolveIntelDataset(db, tenant, label);
@@ -115,9 +116,9 @@ export async function huntPayload(db: DatabaseSync, dbPath: string, tenant: stri
 
 async function huntPayloadInner(db: DatabaseSync, dbPath: string, tenant: string, q: URLSearchParams): Promise<unknown> {
   const name = q.get('hunt') ?? '';
-  const def = getHunt(name);
+  const def = getHunt(name) ?? getLocalHunt(name)?.def;
   if (!def) {
-    throw new Error(`unknown hunt '${name}' (one of: ${HUNT_NAMES.join(', ')})`);
+    throw new Error(`unknown hunt '${name}' (one of: ${allHuntIds().join(', ')})`);
   }
   const label = q.get('label');
   let ds: Dataset;
@@ -328,8 +329,17 @@ async function huntPayloadInner(db: DatabaseSync, dbPath: string, tenant: string
       findings = { ...res, rows: tr.kept.map((r) => toFinding(r, ds)) };
       break;
     }
-    default:
-      throw new Error(`hunt '${name}' is declared in the catalog but has no executor yet`);
+    default: {
+      const local = getLocalHunt(name);
+      if (!local) throw new Error(`hunt '${name}' is declared in the catalog but has no executor yet`);
+      const rows = await runLocalHunt(local, {
+        dbPath,
+        tenant,
+        dataset: { id: ds.id, label: ds.label, row_count: ds.row_count, imported_at: ds.imported_at },
+        limit: num('limit') ?? 25,
+      });
+      findings = applyRows(name, rows);
+    }
   }
   return { dataset: meta, findings, ...hidden(), ...impactOut() };
 }

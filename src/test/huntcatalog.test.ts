@@ -50,6 +50,6 @@ test('app.html derives hunt selectors and renderers from the catalog', () => {
 
 test('CLI hunt choices come from the catalog', () => {
   const index = readFileSync(join(root, 'src', 'index.ts'), 'utf8');
-  assert.ok(index.includes('choices([...HUNT_NAMES])'), 'CLI argument choices use catalog ids');
+  assert.ok(index.includes('choices([...allHuntIds()])'), 'CLI argument choices use catalog ids');
   assert.equal(index.includes("const TENANT_ONLY = new Set("), false, 'tenant-only rules come from the catalog');
 });

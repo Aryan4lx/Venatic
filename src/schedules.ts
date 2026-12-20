@@ -2,7 +2,8 @@
 // optional dataset label) plus its cadence; the local dashboard timer runs due
 // schedules and records the last result on the row.
 import type { DatabaseSync } from 'node:sqlite';
-import { HUNT_NAMES, getHunt } from './huntcatalog.js';
+import { getHunt } from './huntcatalog.js';
+import { allHuntIds, getLocalHunt } from './extensions.js';
 import { huntPayload } from './huntpayload.js';
 import { activeJobForRef, enqueueJob, hasActiveJob, type Job } from './jobs.js';
 import { recordActivity } from './activity.js';
@@ -136,9 +137,9 @@ export function saveSchedule(db: DatabaseSync, tenant: string, input: ScheduleIn
   ensureTables(db);
   if (tenant.trim() === '') throw new Error('tenant is required');
   const hunt = input.hunt.trim();
-  const def = getHunt(hunt);
+  const def = getHunt(hunt) ?? getLocalHunt(hunt)?.def;
   if (!def || !def.supportsSchedules) {
-    throw new Error(`unknown hunt '${hunt}' (one of: ${HUNT_NAMES.join(', ')})`);
+    throw new Error(`unknown hunt '${hunt}' (one of: ${allHuntIds().join(', ')})`);
   }
   const label = (input.label ?? '').trim();
   if (label.length > 100) throw new Error('dataset label must be at most 100 characters');

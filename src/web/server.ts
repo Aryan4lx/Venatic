@@ -35,7 +35,7 @@ import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { listPlaybooks, savePlaybook, removePlaybook, savePlaybookProgress, exportPlaybook, importPlaybook } from '../playbooks.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
-import { HUNT_CATALOG } from '../huntcatalog.js';
+import { allHuntCatalog, localHuntErrors } from '../extensions.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
 import { generateEvidence, type EvidenceRequest } from '../evidence.js';
 import { csvRow } from '../csvout.js';
@@ -1042,10 +1042,17 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           const tenant = url.searchParams.get('tenant');
           if (!tenant) throw new Error('tenant is required');
           const label = url.searchParams.get('label');
-          return sendJson(res, 200, { tenant, datasetLabel: label, hunts: huntReadiness(db, dbPath, tenant, label), catalog: HUNT_CATALOG });
+          const extensionErrors = localHuntErrors();
+          return sendJson(res, 200, {
+            tenant,
+            datasetLabel: label,
+            hunts: huntReadiness(db, dbPath, tenant, label),
+            catalog: allHuntCatalog(),
+            ...(extensionErrors.length ? { extensionErrors } : {}),
+          });
         }
         case url.pathname === '/api/hunt-catalog': {
-          return sendJson(res, 200, { hunts: HUNT_CATALOG });
+          return sendJson(res, 200, { hunts: allHuntCatalog() });
         }
         case url.pathname === '/api/contracts': {
           return sendJson(res, 200, apiContracts());

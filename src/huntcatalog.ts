@@ -38,6 +38,7 @@ export type HuntRendererKey =
   | 'ml-lines'
   | 'ml-anomaly'
   | 'ensemble'
+  | 'custom'
   | 'queue-only';
 
 export interface HuntDefinition {

@@ -171,6 +171,17 @@ id lists in the CLI or app; an executor/renderer still has to exist before it
 can run. Contract tests fail if the registry, CLI choices, server catalog or
 UI render keys drift.
 
+### Local hunt modules
+
+Operators can add extra hunts without forking by pointing
+`THREATHUNT_MODULE_DIR` at a directory of small JavaScript modules (opt-in;
+unset means built-in catalog only). Modules get a read-only SQLite connection
+and must return `{ subject, score, detail }` findings; their metadata is
+validated and they must not reuse a built-in hunt id. Modules are trusted
+local code running in-process - not a sandbox - and connectors are not part of
+this surface. See [docs/EXTENSIONS.md](docs/EXTENSIONS.md) for the contract,
+install layout and safety boundary.
+
 ## Machine learning hunts
 
 Statistical hunts (`fft-beacons`, `dns-clusters`) are pure TypeScript. The

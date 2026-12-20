@@ -11,7 +11,7 @@ import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier } from 
 import { trainLineAutoencoder } from './loglines.js';
 import { trainAutoencoder } from './nn.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from './huntpayload.js';
-import { HUNT_CATALOG } from './huntcatalog.js';
+import { allHuntCatalog } from './extensions.js';
 import { runSchedule } from './schedules.js';
 import { rmStagedUpload, inStageRoot } from './staging.js';
 import type { Job, JobResult } from './jobs.js';
@@ -181,7 +181,7 @@ export async function handleRunAll(db: DatabaseSync, dbPath: string, b: { tenant
     progress(5 + Math.round(((i + 1) / Math.max(1, ready.length)) * 90), `hunting ${i + 1}/${ready.length}`);
   }
   return {
-    readiness: { tenant: b.tenant, datasetLabel: label, hunts, catalog: HUNT_CATALOG },
+    readiness: { tenant: b.tenant, datasetLabel: label, hunts, catalog: allHuntCatalog() },
     byHunt,
     errors,
   };
