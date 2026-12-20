@@ -78,6 +78,10 @@ import {
   renderCloudControl,
   huntImpossibleTravel,
   renderImpossibleTravel,
+  huntTlsWeak,
+  renderTlsWeak,
+  huntTlsNonStdPort,
+  renderTlsNonStdPort,
   huntFastFlux,
   renderFastFlux,
   huntIsoForest,
@@ -737,6 +741,12 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'impossible-travel':
         renderImpossibleTravel(keep('impossible-travel', huntImpossibleTravel(db, ds.id, { limit })), opts);
+        break;
+      case 'tls-weak':
+        renderTlsWeak(keep('tls-weak', huntTlsWeak(db, ds.id, { limit })), opts);
+        break;
+      case 'tls-nonstd-port':
+        renderTlsNonStdPort(keep('tls-nonstd-port', huntTlsNonStdPort(db, ds.id, { limit })), opts);
         break;
       case 'fast-flux':
         renderFastFlux(keep('fast-flux', huntFastFlux(db, ds.id, { limit })), opts);
@@ -1603,7 +1613,7 @@ program
 
 program
   .command('import-zeek')
-  .description('import Zeek TSV logs (conn/dns/http, raw or .gz; file or directory) as an events dataset')
+  .description('import Zeek TSV logs (conn/dns/http/ssl, raw or .gz; file or directory) as an events dataset')
   .argument('<target>', 'Zeek .log/.log.gz file or a directory containing them')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'dataset label (default: file/dir name without extension)')

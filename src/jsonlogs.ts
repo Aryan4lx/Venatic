@@ -223,7 +223,7 @@ const ALIASES = {
   src_port: ['srcport', 'sourceport'],
   dst_port: ['dstport', 'destinationport', 'destport'],
   proto: ['proto', 'protocol', 'transport', 'networktransport', 'protoname'],
-  dst_host: ['dsthost', 'desthost', 'destinationhost', 'qname', 'queryname', 'dnsquestionname', 'dnshost', 'httphost', 'clientrequesthost'],
+  dst_host: ['dsthost', 'desthost', 'destinationhost', 'qname', 'queryname', 'dnsquestionname', 'dnshost', 'httphost', 'clientrequesthost', 'sni', 'servername', 'tlsservername'],
   uri: ['uri', 'url', 'requesturi', 'uripath', 'csuristem', 'httptarget', 'targeturl', 'clientrequesturi'],
   method: ['method', 'httpmethod', 'requestmethod', 'csmethod', 'verb', 'clientrequestmethod'],
   status: ['status', 'statuscode', 'httpstatus', 'scstatus', 'responsecode', 'edgeresponsestatus'],
@@ -236,6 +236,11 @@ const ALIASES = {
   dns_answers: ['dnsanswers', 'queryresults', 'answers'],
   src_zone: ['srczone', 'srcintf', 'sourceinterface', 'srcinterface'],
   dst_zone: ['dstzone', 'dstintf', 'destinationinterface', 'dstinterface'],
+  tls_version: ['tlsversion', 'tlsprotocol', 'sslversion', 'protocolversion', 'tlsversionname'],
+  tls_cipher: ['tlscipher', 'ciphersuite', 'sslcipher', 'ciphername', 'cipher'],
+  tls_ja3: ['ja3', 'ja3hash', 'ja3fingerprint'],
+  tls_cert_subject: ['certsubject', 'tlssubject', 'subjectdn', 'certificatesubject'],
+  tls_cert_issuer: ['certissuer', 'tlsissuer', 'issuerdn', 'certificateissuer'],
 };
 
 export function mapJsonRecord(rec: JsonObject): EventRow {
@@ -275,6 +280,16 @@ export function mapJsonRecord(rec: JsonObject): EventRow {
   if (qtype) row.qtype = qtype;
   const answers = extractIps(pick(idx, ALIASES.dns_answers));
   if (answers) row.dns_answers = answers;
+  const tlsVersion = asStr(pick(idx, ALIASES.tls_version));
+  if (tlsVersion) row.tls_version = tlsVersion;
+  const tlsCipher = asStr(pick(idx, ALIASES.tls_cipher));
+  if (tlsCipher) row.tls_cipher = tlsCipher;
+  const tlsJa3 = asStr(pick(idx, ALIASES.tls_ja3));
+  if (tlsJa3) row.tls_ja3 = tlsJa3;
+  const tlsCertSubject = asStr(pick(idx, ALIASES.tls_cert_subject));
+  if (tlsCertSubject) row.tls_cert_subject = tlsCertSubject;
+  const tlsCertIssuer = asStr(pick(idx, ALIASES.tls_cert_issuer));
+  if (tlsCertIssuer) row.tls_cert_issuer = tlsCertIssuer;
   const srcZone = asStr(pick(idx, ALIASES.src_zone));
   if (srcZone) row.src_zone = srcZone;
   const dstZone = asStr(pick(idx, ALIASES.dst_zone));

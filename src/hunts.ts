@@ -2351,6 +2351,202 @@ export function renderImpossibleTravel(f: ImpossibleTravelFinding[], o: HuntOpts
   }
 }
 
+// ---------- TLS posture (weak protocol / self-signed cert) ----------
+
+export interface TlsWeakFinding {
+  dst_ip: string;
+  dst_port: number | null;
+  host: string;
+  weakVersions: string[];
+  selfSigned: boolean;
+  sessions: number;
+  sources: number;
+  sampleSrc: string;
+  score: number;
+  detail: string;
+}
+
+const WEAK_TLS_VERSIONS: Record<string, number> = {
+  sslv2: 88, ssl2: 88,
+  sslv3: 85, ssl3: 85,
+  tlsv10: 78, tlsv1: 78, tls1: 78, 'tls1.0': 78, tls10: 78,
+  tlsv11: 70, 'tls1.1': 70, tls11: 70,
+};
+
+/** Score a legacy TLS/SSL version name (Zeek TLSv10, OpenSSL TLSv1, 'TLS 1.0'), or null for current TLS. */
+export function weakTlsVersionScore(version: string): number | null {
+  const key = version.toLowerCase().replace(/[\s_-]+/g, '');
+  return WEAK_TLS_VERSIONS[key] ?? null;
+}
+
+function selfSignedCert(subject: string | null, issuer: string | null): boolean {
+  const s = (subject ?? '').trim();
+  if (!s) return false;
+  const i = (issuer ?? '').trim();
+  if (!i) return true;
+  const norm = (v: string) => v.toLowerCase().replace(/\s+/g, ' ').trim();
+  return norm(s) === norm(i);
+}
+
+/** Weak TLS posture on external endpoints: legacy protocol versions (SSLv2/SSLv3/TLS 1.0/TLS 1.1) or self-signed server certificates. Internal destinations are skipped because legacy internal TLS is asset hygiene, not a hunt signal. */
+export function huntTlsWeak(db: DatabaseSync, datasetId: number, opts: { limit?: number } = {}): TlsWeakFinding[] {
+  const limit = opts.limit ?? 25;
+  const rows = db
+    .prepare(
+      `SELECT dst_ip, dst_port, dst_host, src_ip, tls_version, tls_cert_subject, tls_cert_issuer
+       FROM events
+       WHERE dataset_id = ? AND dst_ip IS NOT NULL
+         AND (tls_version IS NOT NULL OR tls_cert_subject IS NOT NULL OR tls_cert_issuer IS NOT NULL)`,
+    )
+    .all(datasetId) as Row[];
+  const groups = new Map<
+    string,
+    { dst_ip: string; dst_port: number | null; host: string; versions: Set<string>; maxProtoScore: number; selfSigned: boolean; sessions: number; srcs: Set<string> }
+  >();
+  for (const r of rows) {
+    const dst = String(r.dst_ip ?? '').trim();
+    if (!dst || isPrivateV4(dst)) continue;
+    const rawPort = r.dst_port === null || r.dst_port === undefined ? null : Number(r.dst_port);
+    const port = rawPort !== null && Number.isFinite(rawPort) ? rawPort : null;
+    const host = String(r.dst_host ?? '').trim().toLowerCase();
+    const key = `${dst}\u0000${port ?? ''}\u0000${host}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { dst_ip: dst, dst_port: port, host, versions: new Set(), maxProtoScore: 0, selfSigned: false, sessions: 0, srcs: new Set() };
+      groups.set(key, g);
+    }
+    g.sessions++;
+    const src = String(r.src_ip ?? '').trim();
+    if (src) g.srcs.add(src);
+    const ver = String(r.tls_version ?? '').trim();
+    if (ver) {
+      const s = weakTlsVersionScore(ver);
+      if (s !== null) {
+        g.versions.add(ver);
+        g.maxProtoScore = Math.max(g.maxProtoScore, s);
+      }
+    }
+    if (selfSignedCert(r.tls_cert_subject == null ? null : String(r.tls_cert_subject), r.tls_cert_issuer == null ? null : String(r.tls_cert_issuer))) {
+      g.selfSigned = true;
+    }
+  }
+  const findings: TlsWeakFinding[] = [];
+  for (const g of groups.values()) {
+    const weakVersions = [...g.versions].sort();
+    if (!weakVersions.length && !g.selfSigned) continue;
+    const base = weakVersions.length ? g.maxProtoScore : 60;
+    const score = Math.min(95, base + (g.selfSigned ? 8 : 0) + (g.sessions >= 10 ? 5 : 0));
+    const endpoint = `${g.dst_ip}${g.dst_port !== null ? `:${g.dst_port}` : ''}`;
+    const problems = [weakVersions.length ? `legacy protocol ${weakVersions.join('/')}` : null, g.selfSigned ? 'self-signed certificate' : null]
+      .filter(Boolean)
+      .join(' and ');
+    findings.push({
+      dst_ip: g.dst_ip,
+      dst_port: g.dst_port,
+      host: g.host,
+      weakVersions,
+      selfSigned: g.selfSigned,
+      sessions: g.sessions,
+      sources: g.srcs.size,
+      sampleSrc: [...g.srcs].sort()[0] ?? '',
+      score,
+      detail: `external endpoint ${endpoint}${g.host ? ` (SNI ${g.host})` : ''} presented ${problems} across ${g.sessions} session(s) from ${g.srcs.size} source(s) - weak TLS posture`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.sessions - a.sessions || a.dst_ip.localeCompare(b.dst_ip) || (a.dst_port ?? 0) - (b.dst_port ?? 0) || a.host.localeCompare(b.host));
+  return findings.slice(0, limit);
+}
+
+export function renderTlsWeak(f: TlsWeakFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`weak TLS endpoints: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.dst_ip}${x.dst_port !== null ? `:${x.dst_port}` : ''}${x.host ? `  ${x.host}` : ''}${x.weakVersions.length ? `  ${x.weakVersions.join(',')}` : ''}${x.selfSigned ? c('yellow', '  [self-signed]') : ''}`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+// ---------- TLS on non-standard ports (T1571) ----------
+
+export interface TlsNonStdPortFinding {
+  dst_ip: string;
+  dst_port: number;
+  host: string;
+  sessions: number;
+  sources: number;
+  sampleSrc: string;
+  score: number;
+  detail: string;
+}
+
+// Ports that legitimately carry TLS in routine enterprise traffic; excluded so the hunt surfaces TLS on unusual ports.
+const COMMON_TLS_PORTS = new Set([443, 8443, 9443, 4443, 993, 995, 465, 587, 636, 853, 3389, 5986, 6443, 2376, 5222, 5061, 8883, 5671]);
+
+/** TLS on non-standard ports (T1571): external endpoints speaking TLS on ports not normally used for it, with at least minSessions connections to suppress one-off browsing noise. Internal services and standard TLS ports stay quiet. */
+export function huntTlsNonStdPort(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { limit?: number; minSessions?: number } = {},
+): TlsNonStdPortFinding[] {
+  const limit = opts.limit ?? 25;
+  const minSessions = opts.minSessions ?? 3;
+  const rows = db
+    .prepare(
+      `SELECT dst_ip, dst_port, dst_host, src_ip
+       FROM events
+       WHERE dataset_id = ? AND dst_ip IS NOT NULL AND dst_port IS NOT NULL
+         AND (lower(proto) = 'tls' OR tls_version IS NOT NULL OR tls_cipher IS NOT NULL OR tls_ja3 IS NOT NULL OR tls_cert_subject IS NOT NULL)`,
+    )
+    .all(datasetId) as Row[];
+  const groups = new Map<string, { dst_ip: string; dst_port: number; srcs: Set<string>; hosts: Map<string, number>; sessions: number }>();
+  for (const r of rows) {
+    const dst = String(r.dst_ip ?? '').trim();
+    if (!dst || isPrivateV4(dst)) continue;
+    const port = Number(r.dst_port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || COMMON_TLS_PORTS.has(port)) continue;
+    const key = `${dst}\u0000${port}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { dst_ip: dst, dst_port: port, srcs: new Set(), hosts: new Map(), sessions: 0 };
+      groups.set(key, g);
+    }
+    g.sessions++;
+    const src = String(r.src_ip ?? '').trim();
+    if (src) g.srcs.add(src);
+    const host = String(r.dst_host ?? '').trim().toLowerCase();
+    if (host) g.hosts.set(host, (g.hosts.get(host) ?? 0) + 1);
+  }
+  const findings: TlsNonStdPortFinding[] = [];
+  for (const g of groups.values()) {
+    if (g.sessions < minSessions) continue;
+    const host = [...g.hosts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? '';
+    const score = Math.min(80, 55 + (g.sessions >= 10 ? 10 : 0) + (g.srcs.size <= 2 ? 5 : 0));
+    findings.push({
+      dst_ip: g.dst_ip,
+      dst_port: g.dst_port,
+      host,
+      sessions: g.sessions,
+      sources: g.srcs.size,
+      sampleSrc: [...g.srcs].sort()[0] ?? '',
+      score,
+      detail: `external endpoint ${g.dst_ip}:${g.dst_port}${host ? ` (SNI ${host})` : ''} spoke TLS on a non-standard port across ${g.sessions} session(s) from ${g.srcs.size} source(s) - T1571 Non-Standard Port`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.sessions - a.sessions || a.dst_ip.localeCompare(b.dst_ip) || a.dst_port - b.dst_port);
+  return findings.slice(0, limit);
+}
+
+export function renderTlsNonStdPort(f: TlsNonStdPortFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`TLS on non-standard ports: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.dst_ip}:${x.dst_port}  ${x.host || '-'}  ${x.sessions} session(s)`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
 // ---------- isolation forest host outliers (ml) ----------
 export interface IsoFinding {
   ip: string;

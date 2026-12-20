@@ -418,6 +418,42 @@
     "tp": 1,
     "fp": 0
   },
+  "tls-weak": {
+    "findings": [
+      {
+        "dst_ip": "203.0.113.77",
+        "dst_port": 443,
+        "host": "legacy.example",
+        "weakVersions": [
+          "TLSv10"
+        ],
+        "selfSigned": true,
+        "sessions": 4,
+        "sources": 1,
+        "sampleSrc": "10.0.0.5",
+        "score": 86,
+        "detail": "external endpoint 203.0.113.77:443 (SNI legacy.example) presented legacy protocol TLSv10 and self-signed certificate across 4 session(s) from 1 source(s) - weak TLS posture"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "tls-nonstd-port": {
+    "findings": [
+      {
+        "dst_ip": "203.0.113.66",
+        "dst_port": 4444,
+        "host": "sync-update.example",
+        "sessions": 5,
+        "sources": 1,
+        "sampleSrc": "10.0.0.5",
+        "score": 60,
+        "detail": "external endpoint 203.0.113.66:4444 (SNI sync-update.example) spoke TLS on a non-standard port across 5 session(s) from 1 source(s) - T1571 Non-Standard Port"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
   "fast-flux": {
     "findings": [
       {

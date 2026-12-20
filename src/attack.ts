@@ -7,7 +7,7 @@ import { listModels } from './models.js';
 import { listIntel } from './intel.js';
 
 export type DataSourceId =
-  | 'network-events' | 'dns-events' | 'http-events' | 'identity-events' | 'cloud-events' | 'dns-baseline'
+  | 'network-events' | 'dns-events' | 'http-events' | 'tls-events' | 'identity-events' | 'cloud-events' | 'dns-baseline'
   | 'asset-inventory' | 'intel-feeds' | 'trained-models' | 'multi-window-history' | 'host-telemetry';
 
 export interface DataSourceStatus {
@@ -72,6 +72,7 @@ const SOURCES: { id: DataSourceId; label: string }[] = [
   { id: 'network-events', label: 'Network flow events (Zeek conn / SIEM traffic)' },
   { id: 'dns-events', label: 'DNS query events (Zeek dns / SIEM DNS)' },
   { id: 'http-events', label: 'HTTP request events (method/uri/status)' },
+  { id: 'tls-events', label: 'TLS session events (version/cipher/SNI/certificate)' },
   { id: 'identity-events', label: 'Identity sign-in events (Entra / O365 UAL / ConsoleLogin)' },
   { id: 'cloud-events', label: 'Cloud control-plane audit events (CloudTrail / GCP / O365 UAL)' },
   { id: 'dns-baseline', label: 'DNS host baselines' },
@@ -102,6 +103,8 @@ export const HUNT_ATTACK_MAP: Record<string, HuntAttackMapping> = {
   'auth-spray': { basis: 'evidence', sources: ['identity-events'] },
   'cloud-control': { basis: 'evidence', sources: ['cloud-events'] },
   'impossible-travel': { basis: 'evidence', sources: ['identity-events'] },
+  'tls-weak': { basis: 'evidence', sources: ['tls-events'] },
+  'tls-nonstd-port': { basis: 'evidence', sources: ['tls-events'] },
   'fast-flux': { basis: 'inference', sources: ['dns-events'] },
   misconfig: { basis: 'evidence', sources: ['network-events', 'http-events'] },
   ingress: { basis: 'evidence', sources: ['network-events'] },
@@ -125,6 +128,7 @@ export const TECHNIQUES: readonly TechniqueDef[] = [
   { id: 'T1133', name: 'External Remote Services', tactics: ['initial-access', 'persistence'], hunts: ['ingress'], sources: ['network-events'] },
   { id: 'T1190', name: 'Exploit Public-Facing Application', tactics: ['initial-access'], hunts: ['web', 'misconfig'], sources: ['http-events', 'network-events'] },
   { id: 'T1568', name: 'Dynamic Resolution', tactics: ['command-and-control'], hunts: ['ddns-c2', 'fast-flux'], sources: ['dns-events'] },
+  { id: 'T1571', name: 'Non-Standard Port', tactics: ['command-and-control', 'defense-evasion'], hunts: ['tls-nonstd-port'], sources: ['tls-events'] },
   { id: 'T1568.002', name: 'Domain Generation Algorithms', tactics: ['command-and-control'], hunts: ['dga', 'dns-clusters'], sources: ['dns-events'] },
   { id: 'T1059', name: 'Command and Scripting Interpreter', tactics: ['execution'], hunts: [], sources: ['host-telemetry'] },
   { id: 'T1003', name: 'OS Credential Dumping', tactics: ['credential-access'], hunts: [], sources: ['host-telemetry'] },
@@ -137,7 +141,7 @@ export const TECHNIQUES: readonly TechniqueDef[] = [
 // Hunts that support triage/visibility but do not claim a specific ATT&CK technique.
 export const SUPPORTING_HUNTS: readonly string[] = [
   'volume', 'policy', 'gaps', 'resp-outlier', 'pcr', 'intel', 'coverage',
-  'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble',
+  'chokepoints', 'inventory', 'drift', 'peers', 'epochs', 'ml-anomaly', 'ml-lines', 'iso-forest', 'ensemble', 'tls-weak',
 ];
 
 export interface AttackCoverageOptions {
@@ -156,14 +160,15 @@ export function attackCoverage(db: DatabaseSync, dbPath: string, tenant: string,
   const count = (sql: string, ...params: (string | number)[]): number => Number((db.prepare(sql).get(...params) as { n: number } | undefined)?.n ?? 0);
 
   const sources: DataSourceStatus[] = [];
-  let eventTotal = 0, dnsRows = 0, httpRows = 0, identityRows = 0, cloudRows = 0;
+  let eventTotal = 0, dnsRows = 0, httpRows = 0, tlsRows = 0, identityRows = 0, cloudRows = 0;
   if (eventsDs) {
     const row = db
-      .prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN dst_host IS NOT NULL THEN 1 ELSE 0 END) AS dns, SUM(CASE WHEN uri IS NOT NULL THEN 1 ELSE 0 END) AS http FROM events WHERE dataset_id = ?")
-      .get(eventsDs.id) as { n: number; dns: number | null; http: number | null } | undefined;
+      .prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN dst_host IS NOT NULL THEN 1 ELSE 0 END) AS dns, SUM(CASE WHEN uri IS NOT NULL THEN 1 ELSE 0 END) AS http, SUM(CASE WHEN lower(proto) = 'tls' OR tls_version IS NOT NULL OR tls_cipher IS NOT NULL OR tls_ja3 IS NOT NULL OR tls_cert_subject IS NOT NULL THEN 1 ELSE 0 END) AS tls FROM events WHERE dataset_id = ?")
+      .get(eventsDs.id) as { n: number; dns: number | null; http: number | null; tls: number | null } | undefined;
     eventTotal = Number(row?.n ?? 0);
     dnsRows = Number(row?.dns ?? 0);
     httpRows = Number(row?.http ?? 0);
+    tlsRows = Number(row?.tls ?? 0);
     identityRows = count(
       "SELECT COUNT(*) AS n FROM events WHERE dataset_id = ? AND raw_line IS NOT NULL AND (raw_line LIKE '%userPrincipalName%' OR raw_line LIKE '%\"Operation\"%' OR raw_line LIKE '%ConsoleLogin%')",
       eventsDs.id,
@@ -201,6 +206,11 @@ export function attackCoverage(db: DatabaseSync, dbPath: string, tenant: string,
         available = httpRows > 0;
         if (available) detail = `${httpRows.toLocaleString()} HTTP rows in ${dsLabel}`;
         else detail = eventsDs ? `no HTTP fields (uri) in ${dsLabel}` : 'no events dataset imported';
+        break;
+      case 'tls-events':
+        available = tlsRows > 0;
+        if (available) detail = `${tlsRows.toLocaleString()} TLS rows in ${dsLabel}`;
+        else detail = eventsDs ? `no TLS fields (tls_version/cipher/SNI/certificate) in ${dsLabel}` : 'no events dataset imported';
         break;
       case 'identity-events':
         available = identityRows > 0;

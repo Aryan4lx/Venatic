@@ -35,6 +35,11 @@ export interface EventRow {
   uri: string | null;
   status: number | null;
   user_agent: string | null;
+  tls_version: string | null;
+  tls_cipher: string | null;
+  tls_ja3: string | null;
+  tls_cert_subject: string | null;
+  tls_cert_issuer: string | null;
   src_zone: string | null;
   dst_zone: string | null;
   raw_line: string | null;
@@ -79,7 +84,7 @@ function parseWhen(raw: string, field: 'from' | 'to'): number {
 export const EVENT_CSV_COLUMNS = [
   'time_utc', 'src_ip', 'src_port', 'dst_ip', 'dst_port', 'dst_host', 'proto', 'duration_ms',
   'bytes_sent', 'bytes_recv', 'rcode', 'qtype', 'dns_answers', 'method', 'uri', 'status',
-  'user_agent', 'src_zone', 'dst_zone', 'raw_line',
+  'user_agent', 'tls_version', 'tls_cipher', 'tls_ja3', 'tls_cert_subject', 'tls_cert_issuer', 'src_zone', 'dst_zone', 'raw_line',
 ] as const;
 
 /** One CSV line for an event row; timestamps are UTC ISO strings and all event columns are included. */
@@ -158,8 +163,8 @@ function buildEventQuery(db: DatabaseSync, tenant: string, o: EventQueryOptions)
   if (q && !useFts) {
     // escape LIKE metacharacters so a literal % or _ searches for itself; trigram FTS needs at least 3 chars
     const pattern = `%${q.replace(/[!%_]/g, '!$&')}%`;
-    sql += " AND (src_ip LIKE ? ESCAPE '!' OR dst_ip LIKE ? ESCAPE '!' OR dst_host LIKE ? ESCAPE '!' OR uri LIKE ? ESCAPE '!' OR user_agent LIKE ? ESCAPE '!' OR dns_answers LIKE ? ESCAPE '!' OR raw_line LIKE ? ESCAPE '!')";
-    params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+    sql += " AND (src_ip LIKE ? ESCAPE '!' OR dst_ip LIKE ? ESCAPE '!' OR dst_host LIKE ? ESCAPE '!' OR uri LIKE ? ESCAPE '!' OR user_agent LIKE ? ESCAPE '!' OR dns_answers LIKE ? ESCAPE '!' OR tls_ja3 LIKE ? ESCAPE '!' OR tls_cert_subject LIKE ? ESCAPE '!' OR tls_cert_issuer LIKE ? ESCAPE '!' OR raw_line LIKE ? ESCAPE '!')";
+    params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
   }
   const countSql = sql.replace('SELECT events.* FROM', 'SELECT COUNT(*) AS n FROM');
   sql += ' ORDER BY ts DESC';

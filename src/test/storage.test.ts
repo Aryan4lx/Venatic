@@ -37,7 +37,7 @@ test('openDb migrates legacy databases to the current schema and backfills the e
   try {
     assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, SCHEMA_VERSION);
     const cols = db.prepare('PRAGMA table_info(events)').all() as { name: string }[];
-    for (const name of ['src_zone', 'dst_zone', 'dns_answers', 'raw_line']) assert.ok(cols.some((c) => c.name === name), name);
+    for (const name of ['src_zone', 'dst_zone', 'dns_answers', 'raw_line', 'tls_version', 'tls_cipher', 'tls_ja3', 'tls_cert_subject', 'tls_cert_issuer']) assert.ok(cols.some((c) => c.name === name), name);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events_fts WHERE events_fts MATCH '\"legacy\"'").get() as { n: number }).n, 1);
     db.prepare("UPDATE datasets SET kind = 'events' WHERE id = 1").run();
     const found = queryEvents(db, 'old', { label: 'legacy', q: 'legacy' });

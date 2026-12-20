@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { classifyLookalike, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel } from '../hunts.js';
+import { classifyLookalike, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntTlsWeak, huntTlsNonStdPort, weakTlsVersionScore } from '../hunts.js';
 import { openDb, createDataset } from '../store.js';
 import { insertEvent } from './evals/fixtures.js';
 
@@ -140,5 +140,52 @@ test('cloud control: flags root, audit tamper, identity change and public exposu
     assert.ok(!f.some((x) => JSON.stringify(x).includes('failed-operator')));
     assert.ok(!f.some((x) => x.action === 'GetObject'));
     assert.ok(!f.some((x) => x.detail.includes('10.0.0.0/8')));
+  });
+});
+
+test('weak TLS: flags external legacy protocol and self-signed certs, ignores current TLS and internal endpoints', () => {
+  assert.equal(weakTlsVersionScore('SSLv3'), 85);
+  assert.equal(weakTlsVersionScore('TLSv10'), 78);
+  assert.equal(weakTlsVersionScore('TLS 1.1'), 70);
+  assert.equal(weakTlsVersionScore('TLSv13'), null);
+  assert.equal(weakTlsVersionScore('TLSv12'), null);
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1, src_ip: '10.0.0.5', dst_ip: '203.0.113.77', dst_port: 443, proto: 'tls', dst_host: 'Legacy.Example', tls_version: 'TLSv10', tls_cert_subject: 'CN=legacy.example', tls_cert_issuer: 'CN=legacy.example' });
+    insertEvent(db, ds, { ts: 2, src_ip: '10.0.0.5', dst_ip: '203.0.113.77', dst_port: 443, proto: 'tls', dst_host: 'legacy.example', tls_version: 'TLSv10', tls_cert_subject: 'CN=legacy.example', tls_cert_issuer: 'CN=legacy.example' });
+    insertEvent(db, ds, { ts: 3, src_ip: '10.0.0.5', dst_ip: '203.0.113.88', dst_port: 443, proto: 'tls', dst_host: 'good.example', tls_version: 'TLSv13', tls_cert_subject: 'CN=good.example', tls_cert_issuer: 'CN=Example CA' });
+    insertEvent(db, ds, { ts: 4, src_ip: '10.0.0.6', dst_ip: '10.0.0.9', dst_port: 8443, proto: 'tls', tls_version: 'TLSv10', tls_cert_subject: 'CN=internal', tls_cert_issuer: 'CN=internal' });
+    insertEvent(db, ds, { ts: 5, src_ip: '10.0.0.5', dst_ip: '203.0.113.89', dst_port: 443, proto: 'tls', tls_version: 'TLSv12', tls_cert_subject: 'CN=self.example', tls_cert_issuer: 'CN=self.example' });
+    const f = huntTlsWeak(db, ds);
+    assert.equal(f.length, 2);
+    const legacy = f.find((x) => x.dst_ip === '203.0.113.77');
+    assert.equal(legacy?.sessions, 2);
+    assert.equal(legacy?.selfSigned, true);
+    assert.deepEqual(legacy?.weakVersions, ['TLSv10']);
+    assert.equal(legacy?.score, 86);
+    const selfSigned = f.find((x) => x.dst_ip === '203.0.113.89');
+    assert.equal(selfSigned?.selfSigned, true);
+    assert.equal(selfSigned?.score, 68);
+    assert.ok(!f.some((x) => x.dst_ip === '203.0.113.88' || x.dst_ip === '10.0.0.9'));
+  });
+});
+
+test('TLS non-standard ports: flags repeated external TLS on uncommon ports, ignores standard ports, internal hosts and one-offs', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 4; i++) {
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.66', dst_port: 4444, proto: 'tls', dst_host: 'sync-update.example', tls_version: 'TLSv12' });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.70', dst_port: 443, proto: 'tls', tls_version: 'TLSv13' });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.71', dst_port: 8443, proto: 'tls', tls_version: 'TLSv13' });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '10.0.0.9', dst_port: 4444, proto: 'tls', tls_version: 'TLSv12' });
+    }
+    insertEvent(db, ds, { ts: 10, src_ip: '10.0.0.5', dst_ip: '203.0.113.67', dst_port: 9000, proto: 'tls', tls_version: 'TLSv12' });
+    insertEvent(db, ds, { ts: 11, src_ip: '10.0.0.5', dst_ip: '203.0.113.67', dst_port: 9000, proto: 'tls', tls_version: 'TLSv12' });
+    const f = huntTlsNonStdPort(db, ds);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]?.dst_ip, '203.0.113.66');
+    assert.equal(f[0]?.dst_port, 4444);
+    assert.equal(f[0]?.sessions, 4);
+    assert.equal(f[0]?.host, 'sync-update.example');
+    assert.equal(f[0]?.score, 60);
+    assert.ok(!f.some((x) => x.dst_ip === '203.0.113.70' || x.dst_ip === '203.0.113.71' || x.dst_ip === '10.0.0.9' || x.dst_ip === '203.0.113.67'));
   });
 });

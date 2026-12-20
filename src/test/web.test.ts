@@ -843,7 +843,7 @@ test('eventsCsv exports UTC timestamps, quotes separators and neutralises formul
   }] as unknown as EventRow[];
   const csv = eventsCsv(rows);
   const [header, line] = csv.trimEnd().split('\r\n');
-  assert.equal(header, 'time_utc,src_ip,src_port,dst_ip,dst_port,dst_host,proto,duration_ms,bytes_sent,bytes_recv,rcode,qtype,dns_answers,method,uri,status,user_agent,src_zone,dst_zone,raw_line');
+  assert.equal(header, 'time_utc,src_ip,src_port,dst_ip,dst_port,dst_host,proto,duration_ms,bytes_sent,bytes_recv,rcode,qtype,dns_answers,method,uri,status,user_agent,tls_version,tls_cipher,tls_ja3,tls_cert_subject,tls_cert_issuer,src_zone,dst_zone,raw_line');
   assert.match(line, /^2026-10-31T10:00:00\.000Z,10\.0\.0\.5,51515,203\.0\.113\.66,443,c2\.example,tcp,12,500,5000,,,/);
   assert.ok(line.includes('/a,""b""'));
   assert.ok(line.includes(`'=HYPERLINK`)); // leading apostrophe stops spreadsheet evaluation
@@ -877,7 +877,7 @@ test('GET /api/events-csv streams all matching rows with BOM and filename', asyn
     const buf = new Uint8Array(await filtered.arrayBuffer());
     assert.deepEqual([...buf.slice(0, 3)], [0xEF, 0xBB, 0xBF]);
     const lines = new TextDecoder().decode(buf.slice(3)).trimEnd().split('\r\n');
-    assert.equal(lines[0], 'time_utc,src_ip,src_port,dst_ip,dst_port,dst_host,proto,duration_ms,bytes_sent,bytes_recv,rcode,qtype,dns_answers,method,uri,status,user_agent,src_zone,dst_zone,raw_line');
+    assert.equal(lines[0], 'time_utc,src_ip,src_port,dst_ip,dst_port,dst_host,proto,duration_ms,bytes_sent,bytes_recv,rcode,qtype,dns_answers,method,uri,status,user_agent,tls_version,tls_cipher,tls_ja3,tls_cert_subject,tls_cert_issuer,src_zone,dst_zone,raw_line');
     assert.equal(lines.length, 51);
     assert.ok(lines.slice(1).every((l) => l.includes(',10.8.0.1,')));
     assert.ok(lines.some((l) => l.endsWith(",'=1+1"))); // formula neutralised in streamed export too

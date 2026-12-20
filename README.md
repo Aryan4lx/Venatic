@@ -4,7 +4,7 @@ Threat hunting for SOC teams. Import DNS query logs your analysts export as
 CSV, then diff each new export against a stored baseline to instantly see
 NEW, REMOVED, and CHANGED hostnames per customer. Diff imported Zeek event
 windows the same way to surface first-seen destinations. Import Zeek TSV logs
-(conn/dns/http), SIEM CSV exports (FortiOS/IIS), JSON/NDJSON exports (Sysmon,
+(conn/dns/http/ssl), SIEM CSV exports (FortiOS/IIS), JSON/NDJSON exports (Sysmon,
 CloudTrail, Microsoft 365/Azure, GCP Cloud Audit Logs, Cloudflare Logpush, or a
 normalized event schema) and syslog
 (FortiOS, IIS, pfSense filterlog, Cisco ASA, Palo Alto PAN-OS, Juniper SRX RT_FLOW, Check Point), and run network hunts:
@@ -66,8 +66,9 @@ diff through `/api/diff-csv`.
 ## Zeek logs & hunts
 
 Import Zeek TSV logs (raw or .gz, a single file or a whole directory,
-recursively). Currently supported log types: `conn`, `dns`, `http` (others
-are skipped with a note).
+recursively). Currently supported log types: `conn`, `dns`, `http`, `ssl`
+(TLS version, cipher, SNI, JA3, certificate subject/issuer; others are skipped
+with a note).
 
 ```sh
 # import a directory of zeek logs as an events dataset
@@ -80,6 +81,8 @@ th hunt long-conns -t acme         # connections open for hours (default >= 1h)
 th hunt volume -t acme             # hosts moving the most bytes, vs median
 th hunt dnstunnel -t acme          # tunneling / DGA per base domain
 th hunt dns-clusters -t acme       # cluster the weird qnames for triage
+th hunt tls-weak -t acme           # external TLS with legacy versions or self-signed certs
+th hunt tls-nonstd-port -t acme    # TLS on ports not normally used for it (T1571)
 th hunt ml-anomaly -t acme         # hosts that fit the population worst
 th hunt ensemble -t acme           # all detectors merged into one queue
 

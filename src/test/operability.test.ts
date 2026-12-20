@@ -33,7 +33,7 @@ test('backupDatabase writes a verified copy, refuses overwrite without force, an
   const first = backupDatabase(db, dbPath, target);
   assert.equal(first.backupPath, target);
   assert.ok(first.bytes > 0);
-  assert.equal(first.schemaVersion, 2);
+  assert.equal(first.schemaVersion, 3);
   assert.deepEqual(datasetLabels(target), ['week1']);
 
   createDataset(db, 'acme', 'week2', 'dns');
@@ -68,7 +68,7 @@ test('restoreDatabase validates backups, refuses overwrite without force, and re
   const restored = restoreDatabase(backupPath, dbPath, { force: true });
   assert.equal(restored.restoredFrom, backupPath);
   assert.equal(restored.targetPath, dbPath);
-  assert.equal(restored.schemaVersion, 2);
+  assert.equal(restored.schemaVersion, 3);
   assert.equal(restored.datasets, 2);
   assert.equal(restored.events, 0);
   assert.ok(restored.bytes > 0);
@@ -118,8 +118,8 @@ test('doctorReport reports schema, integrity, counts, models, disk and staging',
 
   const report = doctorReport(db, dbPath, { stageRoot, nowMs: now });
   assert.equal(report.dbPath, dbPath);
-  assert.equal(report.schemaVersion, 2);
-  assert.equal(report.expectedSchemaVersion, 2);
+  assert.equal(report.schemaVersion, 3);
+  assert.equal(report.expectedSchemaVersion, 3);
   assert.equal(report.integrity, 'ok');
   assert.equal(report.integrityOk, true);
   assert.equal(report.checkedAt, new Date(now).toISOString());
@@ -195,7 +195,7 @@ test('GET /api/diagnostics serves the doctor report', async (t) => {
     schemaVersion: number; integrity: string; integrityOk: boolean; counts: { datasets: number };
     models: unknown[]; disk: { databaseBytes: number }; staging: { root: string };
   };
-  assert.equal(body.schemaVersion, 2);
+  assert.equal(body.schemaVersion, 3);
   assert.equal(body.integrity, 'ok');
   assert.equal(body.integrityOk, true);
   assert.equal(body.counts.datasets, 1);

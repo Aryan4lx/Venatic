@@ -108,6 +108,28 @@ test('mapJsonRecord maps normalized fields, aliases, and keeps compact raw JSON'
   assert.equal(r.raw_line, JSON.stringify(NORMALIZED));
 });
 
+test('mapJsonRecord maps TLS fields from normalized and vendor records', () => {
+  const tls = mapJsonRecord({
+    ts: '2026-10-31T10:00:00Z',
+    src_ip: '192.0.2.10',
+    dst_ip: '203.0.113.77',
+    dst_port: 443,
+    proto: 'tls',
+    server_name: 'Legacy.Example.',
+    tls_version: 'TLSv10',
+    cipher: 'TLS_RSA_WITH_AES_128_CBC_SHA',
+    ja3: 'abc123def',
+    tls_subject: 'CN=legacy.example',
+    tls_issuer: 'CN=legacy.example',
+  } as unknown as Record<string, never>);
+  assert.equal(tls.dst_host, 'legacy.example');
+  assert.equal(tls.tls_version, 'TLSv10');
+  assert.equal(tls.tls_cipher, 'TLS_RSA_WITH_AES_128_CBC_SHA');
+  assert.equal(tls.tls_ja3, 'abc123def');
+  assert.equal(tls.tls_cert_subject, 'CN=legacy.example');
+  assert.equal(tls.tls_cert_issuer, 'CN=legacy.example');
+});
+
 test('mapJsonRecord reads nested Sysmon network and DNS events', () => {
   const net = mapJsonRecord(SYSMON_NETWORK as unknown as Record<string, never>);
   assert.equal(net.ts, Date.parse('2026-10-31T10:01:00.500Z'));

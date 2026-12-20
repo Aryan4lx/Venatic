@@ -18,7 +18,7 @@ function unescapeZeek(s: string): string {
 }
 
 export interface ZeekHeader {
-  path: string; // zeek log type: conn, dns, http, ...
+  path: string; // zeek log type: conn, dns, http, ssl, ...
   fields: string[];
   sep: string;
   empty: string;
@@ -117,8 +117,22 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
       row.bytes_sent = num(get('request_body_len'));
       row.bytes_recv = num(get('response_body_len'));
       return row.src_ip ? row : null;
+    case 'ssl':
+      row.ts = ms('ts');
+      row.src_ip = str(get('id.orig_h'));
+      row.src_port = num(get('id.orig_p'));
+      row.dst_ip = str(get('id.resp_h'));
+      row.dst_port = num(get('id.resp_p'));
+      row.proto = 'tls';
+      row.dst_host = str(get('server_name'))?.replace(/:\d+$/, '').replace(/\.$/, '').toLowerCase() ?? null;
+      row.tls_version = str(get('version'));
+      row.tls_cipher = str(get('cipher'));
+      row.tls_ja3 = str(get('ja3'));
+      row.tls_cert_subject = str(get('subject'));
+      row.tls_cert_issuer = str(get('issuer'));
+      return row.src_ip && row.dst_ip ? row : null;
     default:
-      return null; // ssl, weird, files, ... - unsupported for now
+      return null; // weird, files, ... - unsupported for now
   }
 }
 
@@ -169,7 +183,7 @@ function mapAsset(h: ZeekHeader, data: string[]): ZeekAsset[] {
 
 export interface ZeekFileResult {
   file: string;
-  kind: string; // conn | dns | http | known_hosts | known_services | software | <skipped type>
+  kind: string; // conn | dns | http | ssl | known_hosts | known_services | software | <skipped type>
   rows: number;
   skipped: number;
 }

@@ -301,8 +301,12 @@ M = a few sessions, L = multi-session.
   countries faster than travel allows, haversine speed from Entra geo
   coordinates; failed and same-country sign-ins stay quiet). Each has a
   labeled eval fixture and golden output. DNS resolver bypass is already
-  covered by the `misconfig` hunt (`dns-bypass`). Remaining: TLS/HTTP hunts
-  only once a TLS connector exposes SNI/certificate fields.
+  covered by the `misconfig` hunt (`dns-bypass`). TLS connector and hunts
+  shipped: Zeek `ssl.log` (TLS version, cipher, SNI, JA3, certificate
+  subject/issuer) plus JSON TLS aliases and the `tls-weak` (external legacy
+  protocol or self-signed certificate) and `tls-nonstd-port` (TLS on
+  non-standard external ports, T1571) hunts, each with a labeled eval fixture
+  and golden output. Remaining: further HTTP hunts on analyst demand.
 - [x] **P3.7 Reproducible investigation exports.** Save/export a run manifest
   (dataset IDs, hunt versions, thresholds, filters, feedback) and optionally
   render a shareable Markdown/HTML report for a ticket. Keep notebook starter

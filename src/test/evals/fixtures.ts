@@ -21,6 +21,11 @@ export interface EvalRow {
   uri?: string;
   status?: number;
   user_agent?: string;
+  tls_version?: string;
+  tls_cipher?: string;
+  tls_ja3?: string;
+  tls_cert_subject?: string;
+  tls_cert_issuer?: string;
   src_zone?: string;
   dst_zone?: string;
   dns_answers?: string;
@@ -51,8 +56,9 @@ export function insertEvent(db: DatabaseSync, datasetId: number, row: EvalRow): 
     `INSERT INTO events (
       dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms,
       bytes_sent, bytes_recv, rcode, qtype, dns_answers, method, uri, status, user_agent,
+      tls_version, tls_cipher, tls_ja3, tls_cert_subject, tls_cert_issuer,
       src_zone, dst_zone, raw_line
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     datasetId,
     row.ts ?? null,
@@ -72,6 +78,11 @@ export function insertEvent(db: DatabaseSync, datasetId: number, row: EvalRow): 
     row.uri ?? null,
     row.status ?? null,
     row.user_agent ?? null,
+    row.tls_version ?? null,
+    row.tls_cipher ?? null,
+    row.tls_ja3 ?? null,
+    row.tls_cert_subject ?? null,
+    row.tls_cert_issuer ?? null,
     row.src_zone ?? null,
     row.dst_zone ?? null,
     row.raw_line ?? null,
@@ -431,6 +442,41 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       sign(1_000_000, 'benign@example.com', 'US', 'New York', 40.71, -74.0);
       sign(1_000_000 + 3600_000, 'benign@example.com', 'US', 'Boston', 42.36, -71.06);
       sign(1_000_000 + 7200_000, 'benign@example.com', 'FR', 'Paris', 48.85, 2.35, 50126);
+    },
+  },
+  {
+    hunt: 'tls-weak',
+    explanation: 'An external endpoint offers TLS 1.0 with a self-signed certificate; current TLS with a trusted issuer and internal legacy TLS are ignored.',
+    adversarial: ['203.0.113.77'],
+    benign: ['203.0.113.88', '10.0.0.9'],
+    setup(ctx) {
+      const ds = events(ctx);
+      for (let i = 0; i < 4; i++) {
+        insertEvent(ctx.db, ds, { ts: 1_000_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.77', dst_port: 443, proto: 'tls', dst_host: 'legacy.example', tls_version: 'TLSv10', tls_cipher: 'TLS_RSA_WITH_AES_128_CBC_SHA', tls_cert_subject: 'CN=legacy.example', tls_cert_issuer: 'CN=legacy.example' });
+      }
+      for (let i = 0; i < 4; i++) {
+        insertEvent(ctx.db, ds, { ts: 1_001_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.88', dst_port: 443, proto: 'tls', dst_host: 'good.example', tls_version: 'TLSv13', tls_cipher: 'TLS_AES_128_GCM_SHA256', tls_cert_subject: 'CN=good.example', tls_cert_issuer: 'CN=Example Trust CA' });
+      }
+      for (let i = 0; i < 4; i++) {
+        insertEvent(ctx.db, ds, { ts: 1_002_000 + i * 1000, src_ip: '10.0.0.6', dst_ip: '10.0.0.9', dst_port: 8443, proto: 'tls', tls_version: 'TLSv10', tls_cert_subject: 'CN=internal-app', tls_cert_issuer: 'CN=internal-app' });
+      }
+    },
+  },
+  {
+    hunt: 'tls-nonstd-port',
+    explanation: 'Repeated TLS sessions to an external endpoint on an uncommon port; TLS on standard ports and internal services are ignored.',
+    adversarial: ['203.0.113.66'],
+    benign: ['203.0.113.70', '203.0.113.71', '10.0.0.9'],
+    setup(ctx) {
+      const ds = events(ctx);
+      for (let i = 0; i < 5; i++) {
+        insertEvent(ctx.db, ds, { ts: 2_000_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.66', dst_port: 4444, proto: 'tls', dst_host: 'sync-update.example', tls_version: 'TLSv12' });
+      }
+      for (let i = 0; i < 5; i++) {
+        insertEvent(ctx.db, ds, { ts: 2_001_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.70', dst_port: 443, proto: 'tls', dst_host: 'www.example.com', tls_version: 'TLSv13' });
+        insertEvent(ctx.db, ds, { ts: 2_002_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.71', dst_port: 8443, proto: 'tls', dst_host: 'portal.example.com', tls_version: 'TLSv13' });
+        insertEvent(ctx.db, ds, { ts: 2_003_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '10.0.0.9', dst_port: 4444, proto: 'tls', tls_version: 'TLSv12' });
+      }
     },
   },
   {

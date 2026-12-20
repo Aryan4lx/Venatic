@@ -129,6 +129,22 @@ function renderImpossibleTravel(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.user)}</b></td><td>${esc([r.fromCity, r.fromCountry].filter(Boolean).join(', '))}</td><td>${esc([r.toCity, r.toCountry].filter(Boolean).join(', '))}</td><td class="num">${r.gapMinutes}m</td><td class="num">${r.distanceKm === null ? '-' : `${r.distanceKm.toLocaleString()} km`}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+function renderTlsWeak(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Weak TLS endpoints (${rows.length})`, `
+    <p class="hint">external TLS endpoints presenting legacy protocol versions (SSLv2/SSLv3/TLS 1.0/1.1) or self-signed certificates. Internal services and current TLS stay quiet.</p>
+    <table><tr><th>score</th><th>endpoint</th><th>SNI</th><th>weak versions</th><th>certificate</th><th class="num">sessions</th><th class="num">sources</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.dst_ip)}${r.dst_port === null ? '' : `:${r.dst_port}`}</b></td><td>${esc(r.host || '-')}</td><td>${esc((r.weakVersions || []).join(', ') || '-')}</td><td>${r.selfSigned ? 'self-signed' : 'trusted'}</td><td class="num">${r.sessions}</td><td class="num">${r.sources}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
+function renderTlsNonStdPort(rows) {
+  if (!rows.length) return '';
+  return huntSection(`TLS on non-standard ports (${rows.length})`, `
+    <p class="hint">external endpoints carrying TLS on ports not normally used for it (T1571). Standard TLS ports and internal services stay quiet.</p>
+    <table><tr><th>score</th><th>endpoint</th><th>SNI</th><th class="num">sessions</th><th class="num">sources</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.dst_ip)}:${r.dst_port}</b></td><td>${esc(r.host || '-')}</td><td class="num">${r.sessions}</td><td class="num">${r.sources}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
 const HUNT_RENDERERS = {
   beaconing: (r) => renderBeaconing(r.findings),
   'fft-beacons': (r) => renderFftBeacons(r.findings),
@@ -154,6 +170,8 @@ const HUNT_RENDERERS = {
   'auth-spray': (r) => renderAuthSpray(r.findings),
   'cloud-control': (r) => renderCloudControl(r.findings),
   'impossible-travel': (r) => renderImpossibleTravel(r.findings),
+  'tls-weak': (r) => renderTlsWeak(r.findings),
+  'tls-nonstd-port': (r) => renderTlsNonStdPort(r.findings),
   'fast-flux': (r) => renderFastFlux(r.findings),
   misconfig: (r) => renderMisconfig(r.findings),
   intel: (r) => renderIntelHits(r.findings),

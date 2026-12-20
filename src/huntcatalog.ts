@@ -27,6 +27,8 @@ export type HuntRendererKey =
   | 'dns-lookalike'
   | 'cloud-control'
   | 'impossible-travel'
+  | 'tls-weak'
+  | 'tls-nonstd-port'
   | 'fast-flux'
   | 'iso-forest'
   | 'misconfig'
@@ -437,6 +439,38 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '',
+  },
+  {
+    id: 'tls-weak',
+    label: 'Weak TLS endpoints',
+    family: 'traffic',
+    purpose: 'External TLS endpoints using legacy protocol versions or self-signed certificates.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'tls-weak',
+    version: 1,
+    defaultSeverity: 'medium',
+    optionsHelp: '',
+  },
+  {
+    id: 'tls-nonstd-port',
+    label: 'TLS on non-standard ports',
+    family: 'traffic',
+    purpose: 'External endpoints carrying TLS on ports not normally used for it.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'tls-nonstd-port',
+    version: 1,
+    defaultSeverity: 'medium',
+    optionsHelp: '--min-sessions, --limit',
   },
   {
     id: 'fast-flux',
