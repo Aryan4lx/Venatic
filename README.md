@@ -83,6 +83,8 @@ th hunt dnstunnel -t acme          # tunneling / DGA per base domain
 th hunt dns-clusters -t acme       # cluster the weird qnames for triage
 th hunt tls-weak -t acme           # external TLS with legacy versions or self-signed certs
 th hunt tls-nonstd-port -t acme    # TLS on ports not normally used for it (T1571)
+th hunt http-nonstd-port -t acme   # external HTTP on ports not normally used for it (T1571)
+th hunt http-encoded-uri -t acme   # base64-shaped payloads in URL paths and query strings (T1132.001)
 th hunt ml-anomaly -t acme         # hosts that fit the population worst
 th hunt ensemble -t acme           # all detectors merged into one queue
 

@@ -306,7 +306,10 @@ M = a few sessions, L = multi-session.
   subject/issuer) plus JSON TLS aliases and the `tls-weak` (external legacy
   protocol or self-signed certificate) and `tls-nonstd-port` (TLS on
   non-standard external ports, T1571) hunts, each with a labeled eval fixture
-  and golden output. Remaining: further HTTP hunts on analyst demand.
+  and golden output. HTTP hunts shipped: `http-nonstd-port` (external HTTP on
+  non-standard ports, T1571) and `http-encoded-uri` (base64-shaped payloads in
+  URL paths and query strings, T1132.001/T1027), each with a labeled eval
+  fixture and golden output. P3.6 detection expansion complete.
 - [x] **P3.7 Reproducible investigation exports.** Save/export a run manifest
   (dataset IDs, hunt versions, thresholds, filters, feedback) and optionally
   render a shareable Markdown/HTML report for a ticket. Keep notebook starter

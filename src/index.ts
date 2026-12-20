@@ -82,6 +82,10 @@ import {
   renderTlsWeak,
   huntTlsNonStdPort,
   renderTlsNonStdPort,
+  huntHttpNonStdPort,
+  renderHttpNonStdPort,
+  huntHttpEncodedUri,
+  renderHttpEncodedUri,
   huntFastFlux,
   renderFastFlux,
   huntIsoForest,
@@ -747,6 +751,12 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'tls-nonstd-port':
         renderTlsNonStdPort(keep('tls-nonstd-port', huntTlsNonStdPort(db, ds.id, { limit })), opts);
+        break;
+      case 'http-nonstd-port':
+        renderHttpNonStdPort(keep('http-nonstd-port', huntHttpNonStdPort(db, ds.id, { limit, minConns: o.minConns ? parseInt(o.minConns, 10) : undefined })), opts);
+        break;
+      case 'http-encoded-uri':
+        renderHttpEncodedUri(keep('http-encoded-uri', huntHttpEncodedUri(db, ds.id, { limit, minRequests: o.minConns ? parseInt(o.minConns, 10) : undefined })), opts);
         break;
       case 'fast-flux':
         renderFastFlux(keep('fast-flux', huntFastFlux(db, ds.id, { limit })), opts);

@@ -480,6 +480,49 @@ export const EVAL_FIXTURES: EvalFixture[] = [
     },
   },
   {
+    hunt: 'http-nonstd-port',
+    explanation: 'Repeated HTTP requests to an external endpoint on an uncommon port; HTTP on standard web ports, internal services and two-request noise are ignored.',
+    adversarial: ['203.0.113.66'],
+    benign: ['203.0.113.70', '10.0.0.9', '203.0.113.67'],
+    setup(ctx) {
+      const ds = events(ctx);
+      for (let i = 0; i < 5; i++) {
+        insertEvent(ctx.db, ds, { ts: 3_000_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.66', dst_port: 4444, dst_host: 'sync-update.example', method: 'GET', uri: '/api/status', status: 200 });
+        insertEvent(ctx.db, ds, { ts: 3_001_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.70', dst_port: 8080, dst_host: 'portal.example.com', method: 'GET', uri: '/', status: 200 });
+        insertEvent(ctx.db, ds, { ts: 3_002_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '10.0.0.9', dst_port: 4444, dst_host: 'internal-app', method: 'GET', uri: '/health', status: 200 });
+      }
+      for (let i = 0; i < 2; i++) {
+        insertEvent(ctx.db, ds, { ts: 3_003_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.67', dst_port: 9000, dst_host: 'oneoff.example', method: 'GET', uri: '/ping', status: 200 });
+      }
+    },
+  },
+  {
+    hunt: 'http-encoded-uri',
+    explanation: 'An internal host sends repeated base64-shaped payloads in URL query strings to an external host; normal URLs, hex IDs, JWTs, static assets, internal-only pairs and one-off requests are ignored.',
+    adversarial: ['203.0.113.80'],
+    benign: ['203.0.113.81', '203.0.113.82', '10.0.0.9'],
+    setup(ctx) {
+      const ds = events(ctx);
+      const payloads = [
+        'eyJ1c2VyIjoianNtaXRoIiwic3RhZ2UiOiJwYXlyb2xsLTIwMjYuemlwIiwic2VxIjoxfQ==',
+        'eyJ1c2VyIjoianNtaXRoIiwic3RhZ2UiOiJwYXlyb2xsLTIwMjYuemlwIiwic2VxIjoyfQ==',
+        'eyJ1c2VyIjoianNtaXRoIiwic3RhZ2UiOiJwYXlyb2xsLTIwMjYuemlwIiwic2VxIjozfQ==',
+      ];
+      for (let i = 0; i < 6; i++) {
+        insertEvent(ctx.db, ds, { ts: 4_000_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.80', dst_port: 443, dst_host: 'telemetry-sync.example', method: 'GET', uri: `/collect?d=${payloads[i % 3]}`, status: 200 });
+      }
+      const hex = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
+      const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqc21pdGgifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+      for (let i = 0; i < 4; i++) {
+        insertEvent(ctx.db, ds, { ts: 4_001_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.81', dst_port: 443, dst_host: 'www.example.com', method: 'GET', uri: `/files/${hex}`, status: 200 });
+        insertEvent(ctx.db, ds, { ts: 4_002_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.81', dst_port: 443, dst_host: 'www.example.com', method: 'GET', uri: `/search?q=threat+hunting&token=${jwt}`, status: 200 });
+        insertEvent(ctx.db, ds, { ts: 4_003_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.81', dst_port: 443, dst_host: 'www.example.com', method: 'GET', uri: '/assets/app.AbCdEf1234567890GhIjKlMnOpQrStUvWxYz0123456789-bundle.js', status: 200 });
+        insertEvent(ctx.db, ds, { ts: 4_004_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '10.0.0.9', dst_port: 80, dst_host: 'internal-app', method: 'GET', uri: `/internal?d=${payloads[0]}`, status: 200 });
+      }
+      insertEvent(ctx.db, ds, { ts: 4_005_000, src_ip: '10.0.0.5', dst_ip: '203.0.113.82', dst_port: 443, dst_host: 'oneoff.example', method: 'GET', uri: `/once?d=${payloads[0]}`, status: 200 });
+    },
+  },
+  {
     hunt: 'fast-flux',
     explanation: 'A domain returns rotating A records while a benign CDN domain keeps a stable set.',
     adversarial: ['flux.evil-c2.net'],

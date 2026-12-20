@@ -2547,6 +2547,209 @@ export function renderTlsNonStdPort(f: TlsNonStdPortFinding[], o: HuntOpts): voi
   }
 }
 
+// ---------- HTTP on non-standard ports (T1571) ----------
+
+export interface HttpNonStdPortFinding {
+  dst_ip: string;
+  dst_port: number;
+  host: string;
+  requests: number;
+  sources: number;
+  sampleSrc: string;
+  score: number;
+  detail: string;
+}
+
+// Ports that legitimately carry HTTP in routine enterprise traffic; excluded so the hunt surfaces HTTP on unusual ports.
+const COMMON_HTTP_PORTS = new Set([80, 443, 3000, 5000, 8000, 8001, 8008, 8080, 8081, 8088, 8443, 8888, 9000, 9090]);
+
+/** HTTP on non-standard ports (T1571): external endpoints receiving HTTP requests on ports not normally used for the web, with at least minConns requests to suppress one-off noise. Internal services and standard web ports stay quiet. */
+export function huntHttpNonStdPort(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { limit?: number; minConns?: number } = {},
+): HttpNonStdPortFinding[] {
+  const limit = opts.limit ?? 25;
+  const minConns = opts.minConns ?? 3;
+  const rows = db
+    .prepare(
+      `SELECT dst_ip, dst_port, dst_host, src_ip
+       FROM events
+       WHERE dataset_id = ? AND uri IS NOT NULL AND dst_ip IS NOT NULL AND dst_port IS NOT NULL`,
+    )
+    .all(datasetId) as Row[];
+  const groups = new Map<string, { dst_ip: string; dst_port: number; srcs: Set<string>; hosts: Map<string, number>; requests: number }>();
+  for (const r of rows) {
+    const dst = String(r.dst_ip ?? '').trim();
+    if (!dst || isPrivateV4(dst)) continue;
+    const port = Number(r.dst_port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || COMMON_HTTP_PORTS.has(port)) continue;
+    const key = `${dst}\u0000${port}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { dst_ip: dst, dst_port: port, srcs: new Set(), hosts: new Map(), requests: 0 };
+      groups.set(key, g);
+    }
+    g.requests++;
+    const src = String(r.src_ip ?? '').trim();
+    if (src) g.srcs.add(src);
+    const host = String(r.dst_host ?? '').trim().toLowerCase();
+    if (host) g.hosts.set(host, (g.hosts.get(host) ?? 0) + 1);
+  }
+  const findings: HttpNonStdPortFinding[] = [];
+  for (const g of groups.values()) {
+    if (g.requests < minConns) continue;
+    const host = [...g.hosts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? '';
+    const score = Math.min(80, 55 + (g.requests >= 10 ? 10 : 0) + (g.srcs.size <= 2 ? 5 : 0));
+    findings.push({
+      dst_ip: g.dst_ip,
+      dst_port: g.dst_port,
+      host,
+      requests: g.requests,
+      sources: g.srcs.size,
+      sampleSrc: [...g.srcs].sort()[0] ?? '',
+      score,
+      detail: `external endpoint ${g.dst_ip}:${g.dst_port}${host ? ` (${host})` : ''} served HTTP on a non-standard port across ${g.requests} request(s) from ${g.srcs.size} source(s) - T1571 Non-Standard Port`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.requests - a.requests || a.dst_ip.localeCompare(b.dst_ip) || a.dst_port - b.dst_port);
+  return findings.slice(0, limit);
+}
+
+export function renderHttpNonStdPort(f: HttpNonStdPortFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`HTTP on non-standard ports: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.dst_ip}:${x.dst_port}  ${x.host || '-'}  ${x.requests} request(s)`);
+    console.log(`     ${c('gray', x.detail)}`);
+  }
+}
+
+// ---------- base64-shaped URI payloads (T1132.001 / T1027) ----------
+
+export interface HttpEncodedUriFinding {
+  src_ip: string;
+  dst_ip: string;
+  host: string;
+  requests: number;
+  uris: number;
+  maxLen: number;
+  sampleUri: string;
+  sampleSegment: string;
+  score: number;
+  detail: string;
+}
+
+// A base64-shaped URI token: long, base64 charset, mixed case plus a digit or padding, and high entropy. Plain slugs, lowercase hex IDs and dotted JWTs (dots fail the charset) stay quiet.
+function isBase64Shaped(tok: string): boolean {
+  if (tok.length < 32 || tok.length > 4096) return false;
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(tok)) return false;
+  const upper = /[A-Z]/.test(tok);
+  const lower = /[a-z]/.test(tok);
+  if (!upper || !lower) return false;
+  if (!/[0-9]/.test(tok) && !tok.endsWith('=')) return false;
+  return entropy(tok) >= 3.5;
+}
+
+/** Return the base64-shaped payload tokens found in a URI path or query string. */
+export function encodedUriSegments(uri: string): string[] {
+  const clean = uri.split('#')[0];
+  const qIdx = clean.indexOf('?');
+  const path = qIdx === -1 ? clean : clean.slice(0, qIdx);
+  const query = qIdx === -1 ? '' : clean.slice(qIdx + 1);
+  const tokens: string[] = [];
+  for (const seg of path.split(/[/;]/)) tokens.push(seg);
+  for (const pair of query.split('&')) {
+    const eq = pair.indexOf('=');
+    if (eq === -1) tokens.push(pair);
+    else {
+      tokens.push(pair.slice(0, eq));
+      tokens.push(pair.slice(eq + 1));
+    }
+  }
+  return [...new Set(tokens.filter(isBase64Shaped))];
+}
+
+/** Base64-shaped payloads in HTTP URIs (T1132.001/T1027): encoded C2 check-ins and chunked data exfiltration carried in URL paths or query strings, aggregated per source/destination pair. Static assets, internal-only pairs, plain slugs, hex IDs and JWTs stay quiet. */
+export function huntHttpEncodedUri(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { limit?: number; minRequests?: number } = {},
+): HttpEncodedUriFinding[] {
+  const limit = opts.limit ?? 25;
+  const minRequests = opts.minRequests ?? 2;
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, dst_host, uri, COUNT(*) AS n
+       FROM events
+       WHERE dataset_id = ? AND uri IS NOT NULL AND src_ip IS NOT NULL AND dst_ip IS NOT NULL
+       GROUP BY src_ip, dst_ip, dst_host, uri`,
+    )
+    .all(datasetId) as Row[];
+  const groups = new Map<
+    string,
+    { src_ip: string; dst_ip: string; hosts: Map<string, number>; requests: number; uris: Set<string>; maxLen: number; sampleUri: string; sampleSegment: string }
+  >();
+  for (const r of rows) {
+    const src = String(r.src_ip ?? '').trim();
+    const dst = String(r.dst_ip ?? '').trim();
+    if (!src || !dst || (isPrivateV4(src) && isPrivateV4(dst))) continue;
+    const uri = String(r.uri ?? '');
+    if (STATIC_URI_RE.test(uri.split(/[?#]/)[0])) continue;
+    const segments = encodedUriSegments(uri);
+    if (!segments.length) continue;
+    const key = `${src}\u0000${dst}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { src_ip: src, dst_ip: dst, hosts: new Map(), requests: 0, uris: new Set(), maxLen: 0, sampleUri: '', sampleSegment: '' };
+      groups.set(key, g);
+    }
+    const n = Number(r.n);
+    g.requests += n;
+    g.uris.add(uri);
+    const host = String(r.dst_host ?? '').trim().toLowerCase();
+    if (host) g.hosts.set(host, (g.hosts.get(host) ?? 0) + n);
+    const longest = segments.reduce((a, b) => (b.length > a.length ? b : a));
+    if (longest.length > g.maxLen) {
+      g.maxLen = longest.length;
+      g.sampleUri = uri.length > 120 ? `${uri.slice(0, 117)}...` : uri;
+      g.sampleSegment = longest.length > 60 ? `${longest.slice(0, 57)}...` : longest;
+    }
+  }
+  const findings: HttpEncodedUriFinding[] = [];
+  for (const g of groups.values()) {
+    if (g.requests < minRequests) continue;
+    const host = [...g.hosts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? '';
+    const score = Math.min(85, 55 + (g.requests >= 5 ? 10 : 0) + (g.maxLen >= 64 ? 8 : 0) + (g.uris.size >= 3 ? 5 : 0));
+    findings.push({
+      src_ip: g.src_ip,
+      dst_ip: g.dst_ip,
+      host,
+      requests: g.requests,
+      uris: g.uris.size,
+      maxLen: g.maxLen,
+      sampleUri: g.sampleUri,
+      sampleSegment: g.sampleSegment,
+      score,
+      detail: `${g.src_ip} -> ${g.dst_ip}${host ? ` (${host})` : ''} carried base64-shaped URI payloads across ${g.requests} request(s) and ${g.uris.size} URI(s), longest segment ${g.maxLen} chars - data encoded in URL (T1132.001)`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.requests - a.requests || b.maxLen - a.maxLen || a.src_ip.localeCompare(b.src_ip) || a.dst_ip.localeCompare(b.dst_ip));
+  return findings.slice(0, limit);
+}
+
+export function renderHttpEncodedUri(f: HttpEncodedUriFinding[], o: HuntOpts): void {
+  if (o.json) return void console.log(JSON.stringify(f, null, 2));
+  console.log(`HTTP URIs with encoded payloads: ${f.length}\n`);
+  for (const x of f) {
+    const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 50 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
+    console.log(`${sev}  ${x.src_ip} -> ${x.dst_ip}${x.host ? `  ${x.host}` : ''}  ${x.requests} request(s), ${x.uris} URI(s)`);
+    console.log(`     ${c('gray', x.detail)}`);
+    console.log(`     ${c('gray', x.sampleUri)}`);
+  }
+}
+
 // ---------- isolation forest host outliers (ml) ----------
 export interface IsoFinding {
   ip: string;

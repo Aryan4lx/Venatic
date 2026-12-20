@@ -454,6 +454,40 @@
     "tp": 1,
     "fp": 0
   },
+  "http-nonstd-port": {
+    "findings": [
+      {
+        "dst_ip": "203.0.113.66",
+        "dst_port": 4444,
+        "host": "sync-update.example",
+        "requests": 5,
+        "sources": 1,
+        "sampleSrc": "10.0.0.5",
+        "score": 60,
+        "detail": "external endpoint 203.0.113.66:4444 (sync-update.example) served HTTP on a non-standard port across 5 request(s) from 1 source(s) - T1571 Non-Standard Port"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
+  "http-encoded-uri": {
+    "findings": [
+      {
+        "src_ip": "10.0.0.5",
+        "dst_ip": "203.0.113.80",
+        "host": "telemetry-sync.example",
+        "requests": 6,
+        "uris": 3,
+        "maxLen": 72,
+        "sampleUri": "/collect?d=eyJ1c2VyIjoianNtaXRoIiwic3RhZ2UiOiJwYXlyb2xsLTIwMjYuemlwIiwic2VxIjoxfQ==",
+        "sampleSegment": "eyJ1c2VyIjoianNtaXRoIiwic3RhZ2UiOiJwYXlyb2xsLTIwMjYuemlwI...",
+        "score": 78,
+        "detail": "10.0.0.5 -> 203.0.113.80 (telemetry-sync.example) carried base64-shaped URI payloads across 6 request(s) and 3 URI(s), longest segment 72 chars - data encoded in URL (T1132.001)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
+  },
   "fast-flux": {
     "findings": [
       {

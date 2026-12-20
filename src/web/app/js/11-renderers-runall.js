@@ -145,6 +145,22 @@ function renderTlsNonStdPort(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.dst_ip)}:${r.dst_port}</b></td><td>${esc(r.host || '-')}</td><td class="num">${r.sessions}</td><td class="num">${r.sources}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+function renderHttpNonStdPort(rows) {
+  if (!rows.length) return '';
+  return huntSection(`HTTP on non-standard ports (${rows.length})`, `
+    <p class="hint">external endpoints serving HTTP on ports not normally used for the web (T1571). Standard web ports and internal services stay quiet.</p>
+    <table><tr><th>score</th><th>endpoint</th><th>host</th><th class="num">requests</th><th class="num">sources</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.dst_ip)}:${r.dst_port}</b></td><td>${esc(r.host || '-')}</td><td class="num">${r.requests}</td><td class="num">${r.sources}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.sampleSrc)}">events</button></td></tr>`).join('')}</table>`);
+}
+
+function renderHttpEncodedUri(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Encoded HTTP URI payloads (${rows.length})`, `
+    <p class="hint">base64-shaped payloads carried in URL paths or query strings (T1132.001): encoded C2 check-ins and chunked data exfiltration over HTTP. Plain slugs, lowercase hex IDs and dotted JWTs stay quiet.</p>
+    <table><tr><th>score</th><th>source</th><th>destination</th><th>host</th><th class="num">requests</th><th class="num">URIs</th><th class="num">longest</th><th>sample URI</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td>${esc(r.dst_ip)}</td><td>${esc(r.host || '-')}</td><td class="num">${r.requests}</td><td class="num">${r.uris}</td><td class="num">${r.maxLen}</td><td class="hint">${esc(r.sampleUri)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
 const HUNT_RENDERERS = {
   beaconing: (r) => renderBeaconing(r.findings),
   'fft-beacons': (r) => renderFftBeacons(r.findings),
@@ -172,6 +188,8 @@ const HUNT_RENDERERS = {
   'impossible-travel': (r) => renderImpossibleTravel(r.findings),
   'tls-weak': (r) => renderTlsWeak(r.findings),
   'tls-nonstd-port': (r) => renderTlsNonStdPort(r.findings),
+  'http-nonstd-port': (r) => renderHttpNonStdPort(r.findings),
+  'http-encoded-uri': (r) => renderHttpEncodedUri(r.findings),
   'fast-flux': (r) => renderFastFlux(r.findings),
   misconfig: (r) => renderMisconfig(r.findings),
   intel: (r) => renderIntelHits(r.findings),

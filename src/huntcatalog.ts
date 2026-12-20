@@ -29,6 +29,8 @@ export type HuntRendererKey =
   | 'impossible-travel'
   | 'tls-weak'
   | 'tls-nonstd-port'
+  | 'http-nonstd-port'
+  | 'http-encoded-uri'
   | 'fast-flux'
   | 'iso-forest'
   | 'misconfig'
@@ -471,6 +473,38 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'medium',
     optionsHelp: '--min-sessions, --limit',
+  },
+  {
+    id: 'http-nonstd-port',
+    label: 'HTTP on non-standard ports',
+    family: 'web',
+    purpose: 'External HTTP endpoints on ports not normally used for the web.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'http-nonstd-port',
+    version: 1,
+    defaultSeverity: 'medium',
+    optionsHelp: '--min-conns, --limit',
+  },
+  {
+    id: 'http-encoded-uri',
+    label: 'Encoded HTTP URI payloads',
+    family: 'web',
+    purpose: 'Base64-shaped payloads carried in URL paths or query strings.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'http-encoded-uri',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '--min-conns, --limit',
   },
   {
     id: 'fast-flux',

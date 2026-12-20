@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { classifyLookalike, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntTlsWeak, huntTlsNonStdPort, weakTlsVersionScore } from '../hunts.js';
+import { classifyLookalike, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntTlsWeak, huntTlsNonStdPort, weakTlsVersionScore, huntHttpNonStdPort, huntHttpEncodedUri, encodedUriSegments } from '../hunts.js';
 import { openDb, createDataset } from '../store.js';
 import { insertEvent } from './evals/fixtures.js';
 
@@ -187,5 +187,53 @@ test('TLS non-standard ports: flags repeated external TLS on uncommon ports, ign
     assert.equal(f[0]?.host, 'sync-update.example');
     assert.equal(f[0]?.score, 60);
     assert.ok(!f.some((x) => x.dst_ip === '203.0.113.70' || x.dst_ip === '203.0.113.71' || x.dst_ip === '10.0.0.9' || x.dst_ip === '203.0.113.67'));
+  });
+});
+
+test('HTTP non-standard ports: flags repeated external HTTP on uncommon ports, ignores standard web ports, internal hosts and two-request noise', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 4; i++) {
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.66', dst_port: 4444, dst_host: 'sync-update.example', method: 'GET', uri: '/api/status', status: 200 });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.70', dst_port: 443, method: 'GET', uri: '/', status: 200 });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.71', dst_port: 8080, method: 'GET', uri: '/', status: 200 });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '10.0.0.9', dst_port: 4444, method: 'GET', uri: '/health', status: 200 });
+    }
+    insertEvent(db, ds, { ts: 10, src_ip: '10.0.0.5', dst_ip: '203.0.113.67', dst_port: 9000, method: 'GET', uri: '/ping', status: 200 });
+    insertEvent(db, ds, { ts: 11, src_ip: '10.0.0.5', dst_ip: '203.0.113.67', dst_port: 9000, method: 'GET', uri: '/ping', status: 200 });
+    const f = huntHttpNonStdPort(db, ds);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]?.dst_ip, '203.0.113.66');
+    assert.equal(f[0]?.dst_port, 4444);
+    assert.equal(f[0]?.requests, 4);
+    assert.equal(f[0]?.host, 'sync-update.example');
+    assert.equal(f[0]?.score, 60);
+    assert.ok(!f.some((x) => x.dst_ip === '203.0.113.70' || x.dst_ip === '203.0.113.71' || x.dst_ip === '10.0.0.9' || x.dst_ip === '203.0.113.67'));
+  });
+});
+
+test('encoded HTTP URIs: matches base64-shaped payloads and ignores hex IDs, dotted JWTs, static assets, internal pairs and one-offs', () => {
+  const payload = 'eyJ1c2VyIjoianNtaXRoIiwic3RhZ2UiOiJwYXlyb2xsLTIwMjYuemlwIiwic2VxIjoxfQ==';
+  assert.deepEqual(encodedUriSegments(`/collect?d=${payload}`), [payload]);
+  assert.deepEqual(encodedUriSegments('/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'), []);
+  assert.deepEqual(encodedUriSegments('/search?token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqc21pdGgifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'), []);
+  assert.deepEqual(encodedUriSegments('/assets/app.AbCdEf1234567890GhIjKlMnOpQrStUvWxYz0123456789-bundle.js'), []);
+  assert.deepEqual(encodedUriSegments('/normal/path/with-a-long-kebab-case-slug-name-that-is-not-encoded'), []);
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 6; i++) {
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.80', dst_host: 'telemetry-sync.example', uri: `/collect?d=${payload}`, status: 200 });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '203.0.113.81', dst_host: 'www.example.com', uri: '/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', status: 200 });
+      insertEvent(db, ds, { ts: i, src_ip: '10.0.0.5', dst_ip: '10.0.0.9', dst_host: 'internal-app', uri: `/internal?d=${payload}`, status: 200 });
+    }
+    insertEvent(db, ds, { ts: 10, src_ip: '10.0.0.5', dst_ip: '203.0.113.82', dst_host: 'oneoff.example', uri: `/once?d=${payload}`, status: 200 });
+    const f = huntHttpEncodedUri(db, ds);
+    assert.equal(f.length, 1);
+    assert.equal(f[0]?.src_ip, '10.0.0.5');
+    assert.equal(f[0]?.dst_ip, '203.0.113.80');
+    assert.equal(f[0]?.host, 'telemetry-sync.example');
+    assert.equal(f[0]?.requests, 6);
+    assert.equal(f[0]?.uris, 1);
+    assert.equal(f[0]?.maxLen, payload.length);
+    assert.equal(f[0]?.score, 73);
+    assert.ok(!f.some((x) => x.dst_ip === '203.0.113.81' || x.dst_ip === '10.0.0.9' || x.dst_ip === '203.0.113.82'));
   });
 });
