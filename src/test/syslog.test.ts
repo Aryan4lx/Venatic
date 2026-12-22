@@ -308,6 +308,56 @@ test('parseCheckpoint maps CEF and KV verdict, rule, user, zone, app and threat 
   assert.equal(kv.dst_port, 443);
 });
 
+test('parseJuniperSrx maps create/close allow, deny, policy, user, app, session and NAT fields', () => {
+  const create = parseJuniperSrx(
+    '[junos@2636.1.1.1.2.34 source-address="192.0.2.10" source-port="1234" destination-address="203.0.113.5" destination-port="443" protocol-id="6" policy-name="allow-out" source-zone-name="trust" destination-zone-name="untrust" application="junos-https" username="jdoe" session-id="S-123" source-nat-address="198.51.100.5" source-nat-port="40000" destination-nat-address="203.0.113.9" destination-nat-port="8443" bytes-from-client="120" bytes-from-server="340"] RT_FLOW_SESSION_CREATE',
+    2026,
+  );
+  assert.ok(create);
+  assert.equal(create.action, 'allow');
+  assert.equal(create.rule_name, 'allow-out');
+  assert.equal(create.app, 'junos-https');
+  assert.equal(create.user_name, 'jdoe');
+  assert.equal(create.session_id, 'S-123');
+  assert.equal(create.src_zone, 'trust');
+  assert.equal(create.dst_zone, 'untrust');
+  assert.equal(create.nat_src_ip, '198.51.100.5');
+  assert.equal(create.nat_src_port, 40000);
+  assert.equal(create.nat_dst_ip, '203.0.113.9');
+  assert.equal(create.nat_dst_port, 8443);
+  assert.equal(create.bytes_sent, 120);
+  assert.equal(create.bytes_recv, 340);
+  assert.equal(create.src_port, 1234);
+  assert.equal(create.dst_port, 443);
+  assert.equal(create.proto, 'tcp');
+
+  const close = parseJuniperSrx(
+    '[junos@2636.1.1.1.2.34 source-address="192.0.2.11" source-port="2222" destination-address="203.0.113.6" destination-port="80" protocol-id="6" policy-name="web-out" source-zone-name="trust" destination-zone-name="untrust" source-nat-address="0.0.0.0" source-nat-port="0" destination-nat-address="0.0.0.0" destination-nat-port="0"] RT_FLOW_SESSION_CLOSE',
+    2026,
+  );
+  assert.ok(close);
+  assert.equal(close.action, 'allow');
+  assert.equal(close.nat_src_ip, undefined);
+  assert.equal(close.nat_src_port, undefined);
+  assert.equal(close.nat_dst_ip, undefined);
+  assert.equal(close.nat_dst_port, undefined);
+
+  const textCreate = parseJuniperSrx('RT_FLOW_SESSION_CREATE: session created 192.0.2.13/1234->203.0.113.14/443 0x0 junos-https', 2026);
+  assert.ok(textCreate);
+  assert.equal(textCreate.action, 'allow');
+  assert.equal(textCreate.src_ip, '192.0.2.13');
+  assert.equal(textCreate.src_port, 1234);
+  assert.equal(textCreate.dst_ip, '203.0.113.14');
+  assert.equal(textCreate.dst_port, 443);
+
+  const deny = parseJuniperSrx('RT_FLOW_SESSION_DENY: session denied 192.0.2.12/5353->203.0.113.53/53 0x0 junos-dns-udp policy-name="deny-all"', 2026);
+  assert.ok(deny);
+  assert.equal(deny.action, 'deny');
+  assert.equal(deny.rule_name, 'deny-all');
+  assert.equal(deny.src_port, 5353);
+  assert.equal(deny.dst_port, 53);
+});
+
 test('parseSyslogLine handles RFC5424 structured data and retains unknown lines raw-only', () => {
   const rfc5424 = '<34>1 2026-10-31T20:14:00.000Z fw01 app - ID47 [exampleSDID@32473 iut="3" eventSource="App"] audit denied for jdoe';
   const p = parseSyslogLine(rfc5424, 2026);

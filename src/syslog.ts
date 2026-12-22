@@ -398,6 +398,24 @@ export function parseJuniperSrx(msg: string, ts: number | null): EventRow | null
   const dz = attr(msg, 'destination-zone-name');
   if (sz) row.src_zone = sz;
   if (dz) row.dst_zone = dz;
+  if (/RT_FLOW_SESSION_(?:CREATE|CLOSE)\b/.test(msg)) row.action = 'allow';
+  else if (/RT_FLOW_SESSION_DENY\b/.test(msg)) row.action = 'deny';
+  const policy = nonEmpty(attr(msg, 'policy-name'));
+  if (policy) row.rule_name = policy;
+  const app = nonEmpty(attr(msg, 'application'));
+  if (app) row.app = app;
+  const user = nonEmpty(attr(msg, 'username'));
+  if (user) row.user_name = user;
+  const session = nonEmpty(attr(msg, 'session-id'));
+  if (session) row.session_id = session;
+  const natSrcIp = nonUnspecifiedIp(attr(msg, 'source-nat-address'));
+  if (natSrcIp) row.nat_src_ip = natSrcIp;
+  const natSrcPort = numOrNull(attr(msg, 'source-nat-port'));
+  if (natSrcPort !== null && natSrcPort > 0) row.nat_src_port = natSrcPort;
+  const natDstIp = nonUnspecifiedIp(attr(msg, 'destination-nat-address'));
+  if (natDstIp) row.nat_dst_ip = natDstIp;
+  const natDstPort = numOrNull(attr(msg, 'destination-nat-port'));
+  if (natDstPort !== null && natDstPort > 0) row.nat_dst_port = natDstPort;
   return row;
 }
 
