@@ -109,6 +109,7 @@ export const HUNT_ATTACK_MAP: Record<string, HuntAttackMapping> = {
   'http-encoded-uri': { basis: 'evidence', sources: ['http-events'] },
   'fast-flux': { basis: 'inference', sources: ['dns-events'] },
   misconfig: { basis: 'evidence', sources: ['network-events', 'http-events'] },
+  'deny-spike': { basis: 'evidence', sources: ['network-events'] },
   ingress: { basis: 'evidence', sources: ['network-events'] },
 };
 
@@ -116,7 +117,7 @@ export const TECHNIQUES: readonly TechniqueDef[] = [
   { id: 'T1071', name: 'Application Layer Protocol', tactics: ['command-and-control'], hunts: ['beaconing', 'fft-beacons', 'long-conns'], sources: ['network-events'] },
   { id: 'T1071.001', name: 'Web Protocols', tactics: ['command-and-control'], hunts: ['web', 'rare-uri'], sources: ['http-events'] },
   { id: 'T1071.004', name: 'DNS', tactics: ['command-and-control'], hunts: ['dnstunnel'], sources: ['dns-events'] },
-  { id: 'T1046', name: 'Network Service Scanning', tactics: ['discovery'], hunts: ['scan'], sources: ['network-events'] },
+  { id: 'T1046', name: 'Network Service Scanning', tactics: ['discovery'], hunts: ['scan', 'deny-spike'], sources: ['network-events'] },
   { id: 'T1110', name: 'Brute Force', tactics: ['credential-access'], hunts: ['auth-brute', 'auth-spray'], sources: ['http-events', 'identity-events'] },
   { id: 'T1583.001', name: 'Acquire Infrastructure: Domains', tactics: ['resource-development'], hunts: ['dns-lookalike'], sources: ['dns-events'] },
   { id: 'T1078', name: 'Valid Accounts', tactics: ['initial-access', 'persistence', 'privilege-escalation', 'defense-evasion'], hunts: ['impossible-travel'], sources: ['identity-events'] },

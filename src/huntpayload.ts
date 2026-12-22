@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDataset, latestDataset, type Dataset } from './store.js';
 import { huntBeaconing, huntFftBeacons, huntLongConns, huntVolume, huntDnsTunnel, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntTlsWeak, huntTlsNonStdPort, huntHttpNonStdPort, huntHttpEncodedUri, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
+import { huntDenySpike } from './nethunts.js';
 import { huntMisconfig } from './misconfig.js';
 import { huntGaps } from './gaps.js';
 import { scoreHosts } from './nn.js';
@@ -269,6 +270,9 @@ export async function executeHunt(db: DatabaseSync, dbPath: string, tenant: stri
       break;
     case 'policy':
       findings = applyRows('policy', huntPolicy(db, tenant, ds.id, { limit: num('limit') }));
+      break;
+    case 'deny-spike':
+      findings = applyRows('deny-spike', huntDenySpike(db, ds.id, { minDenies: num('min-denies'), minPorts: num('min-ports'), limit: num('limit') }));
       break;
     // tenant-scoped coverage hunts: full result spread alongside the dataset meta
     case 'coverage':

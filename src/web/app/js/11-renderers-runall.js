@@ -170,6 +170,14 @@ function renderCustomHunt(rows) {
     <div class="hint">local module hunt - operator-installed detector, not a built-in; verify before acting</div>`);
 }
 
+function renderDenySpike(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Deny spikes (${rows.length})`, `
+    <p class="hint">one source with a burst of denied or dropped flows across many ports - a firewall sweep or a misconfigured scanner, often a first step before lateral movement. Confirm the source and ports before escalating.</p>
+    <table><tr><th>score</th><th>source</th><th class="num">denies</th><th class="num">dst hosts</th><th class="num">ports</th><th>sample ports</th><th>first seen</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td class="num">${r.denies}</td><td class="num">${r.distinctDsts}</td><td class="num">${r.distinctPorts}</td><td class="hint">${esc((r.samplePorts || []).join(', '))}</td><td>${fmtStamp(r.firstTs)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
 const HUNT_RENDERERS = {
   beaconing: (r) => renderBeaconing(r.findings),
   'fft-beacons': (r) => renderFftBeacons(r.findings),
@@ -201,6 +209,7 @@ const HUNT_RENDERERS = {
   'http-encoded-uri': (r) => renderHttpEncodedUri(r.findings),
   'fast-flux': (r) => renderFastFlux(r.findings),
   misconfig: (r) => renderMisconfig(r.findings),
+  'deny-spike': (r) => renderDenySpike(r.findings),
   intel: (r) => renderIntelHits(r.findings),
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),

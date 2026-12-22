@@ -1,5 +1,5 @@
 // Single source of truth for hunt metadata used by the CLI, HTTP API and dashboard.
-export type HuntFamily = 'traffic' | 'dns' | 'web' | 'auth' | 'host' | 'policy' | 'coverage' | 'ml' | 'intel' | 'triage';
+export type HuntFamily = 'traffic' | 'dns' | 'web' | 'auth' | 'host' | 'network' | 'policy' | 'coverage' | 'ml' | 'intel' | 'triage';
 export type HuntDatasetKind = 'events' | 'events-or-dns' | 'any';
 export type HuntSeverity = 'high' | 'medium' | 'low' | 'info';
 export type HuntRendererKey =
@@ -37,6 +37,7 @@ export type HuntRendererKey =
   | 'intel'
   | 'ml-lines'
   | 'ml-anomaly'
+  | 'deny-spike'
   | 'ensemble'
   | 'custom'
   | 'queue-only';
@@ -698,6 +699,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '',
+  },
+  {
+    id: 'deny-spike',
+    label: 'Deny spikes',
+    family: 'network',
+    purpose: 'A source with a burst of denied or dropped flows across many ports.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'deny-spike',
+    version: 1,
+    defaultSeverity: 'medium',
+    optionsHelp: '--min-denies, --min-ports',
   },
   {
     id: 'ensemble',

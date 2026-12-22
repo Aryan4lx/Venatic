@@ -324,6 +324,28 @@ test('GET /api/hunt runs each hunt and resolves latest events dataset', async ()
   assert.match(bad.body.error, /unknown hunt/);
 });
 
+test('GET /api/hunt runs deny-spike over network event filters', async () => {
+  const denyDs = createDataset(db, 'deny-test', 'deny-events', 'events');
+  const dw = new EventWriter(db, denyDs.id);
+  for (let i = 0; i < 25; i++) {
+    dw.add({ ts: 10_000 + i * 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.50', dst_port: 20 + (i % 10), proto: 'tcp', action: 'deny' });
+  }
+  for (let i = 0; i < 25; i++) {
+    dw.add({ ts: 20_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow' });
+  }
+  dw.flush();
+  try {
+    const res = await getJson('/api/hunt?tenant=deny-test&hunt=deny-spike&label=deny-events');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.findings.length, 1);
+    assert.equal(res.body.findings[0].src_ip, '10.0.0.66');
+    assert.equal(res.body.findings[0].denies, 25);
+    assert.equal(res.body.findings[0].distinctPorts, 10);
+  } finally {
+    deleteDataset(db, denyDs.id);
+  }
+});
+
 test('allow-list suppressions hide matching findings and are managed over the API', async () => {
   const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
   assert.equal(before.status, 200);

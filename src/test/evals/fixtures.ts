@@ -31,6 +31,40 @@ export interface EvalRow {
   dns_answers?: string;
   raw_line?: string;
   src_port?: number;
+  action?: string;
+  rule_id?: string;
+  rule_name?: string;
+  app?: string;
+  app_category?: string;
+  src_zone_role?: string;
+  dst_zone_role?: string;
+  user_name?: string;
+  session_id?: string;
+  threat_name?: string;
+  threat_type?: string;
+  severity?: string;
+  flow_uid?: string;
+  community_id?: string;
+  conn_state?: string;
+  history?: string;
+  src_pkts?: number;
+  dst_pkts?: number;
+  nat_src_ip?: string;
+  nat_dst_ip?: string;
+  nat_src_port?: number;
+  nat_dst_port?: number;
+  file_hash?: string;
+  file_name?: string;
+  mime_type?: string;
+  tls_ja3s?: string;
+  tls_validation?: string;
+  tls_sni_match?: number;
+  http_referrer?: string;
+  http_status_msg?: string;
+  dns_ttls?: string;
+  dns_rejected?: number;
+  auth_result?: string;
+  error_msg?: string;
 }
 
 export interface EvalCtx {
@@ -52,41 +86,21 @@ export interface EvalFixture {
 }
 
 export function insertEvent(db: DatabaseSync, datasetId: number, row: EvalRow): void {
-  db.prepare(
-    `INSERT INTO events (
-      dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms,
-      bytes_sent, bytes_recv, rcode, qtype, dns_answers, method, uri, status, user_agent,
-      tls_version, tls_cipher, tls_ja3, tls_cert_subject, tls_cert_issuer,
-      src_zone, dst_zone, raw_line
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).run(
-    datasetId,
-    row.ts ?? null,
-    row.src_ip ?? null,
-    row.src_port ?? null,
-    row.dst_ip ?? null,
-    row.dst_port ?? null,
-    row.dst_host ?? null,
-    row.proto ?? null,
-    row.duration_ms ?? null,
-    row.bytes_sent ?? null,
-    row.bytes_recv ?? null,
-    row.rcode ?? null,
-    row.qtype ?? null,
-    row.dns_answers ?? null,
-    row.method ?? null,
-    row.uri ?? null,
-    row.status ?? null,
-    row.user_agent ?? null,
-    row.tls_version ?? null,
-    row.tls_cipher ?? null,
-    row.tls_ja3 ?? null,
-    row.tls_cert_subject ?? null,
-    row.tls_cert_issuer ?? null,
-    row.src_zone ?? null,
-    row.dst_zone ?? null,
-    row.raw_line ?? null,
-  );
+  const cols: [string, string | number | null][] = [
+    ['dataset_id', datasetId],
+    ...(['ts', 'src_ip', 'src_port', 'dst_ip', 'dst_port', 'dst_host', 'proto', 'duration_ms',
+      'bytes_sent', 'bytes_recv', 'rcode', 'qtype', 'dns_answers', 'method', 'uri', 'status', 'user_agent',
+      'tls_version', 'tls_cipher', 'tls_ja3', 'tls_cert_subject', 'tls_cert_issuer',
+      'src_zone', 'dst_zone', 'raw_line',
+      'action', 'rule_id', 'rule_name', 'app', 'app_category', 'src_zone_role', 'dst_zone_role',
+      'user_name', 'session_id', 'threat_name', 'threat_type', 'severity', 'flow_uid', 'community_id',
+      'conn_state', 'history', 'src_pkts', 'dst_pkts', 'nat_src_ip', 'nat_dst_ip', 'nat_src_port',
+      'nat_dst_port', 'file_hash', 'file_name', 'mime_type', 'tls_ja3s', 'tls_validation', 'tls_sni_match',
+      'http_referrer', 'http_status_msg', 'dns_ttls', 'dns_rejected', 'auth_result', 'error_msg'] as const)
+      .map((key): [string, string | number | null] => [key, row[key] ?? null]),
+  ];
+  db.prepare(`INSERT INTO events (${cols.map(([name]) => name).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
+    .run(...cols.map(([, value]) => value));
 }
 
 function events(ctx: EvalCtx, label = 'events1', kind = 'events'): number {
@@ -709,6 +723,17 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       const ds = events(ctx);
       for (let i = 0; i < 5; i++) insertEvent(ctx.db, ds, { ts: 1000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '198.51.100.20', dst_port: 443, proto: 'tcp', bytes_sent: 2_000_000, bytes_recv: 50_000 });
       for (let i = 0; i < 10; i++) insertEvent(ctx.db, ds, { ts: 2000 + i * 1000, src_ip: '10.0.0.6', dst_ip: '198.51.100.21', dst_port: 443, proto: 'tcp', bytes_sent: 100_000, bytes_recv: 20_000_000 });
+    },
+  },
+  {
+    hunt: 'deny-spike',
+    explanation: 'A scanning host is denied across many ports in a burst; benign allowed web traffic is ignored.',
+    adversarial: ['10.0.0.66'],
+    benign: ['10.0.0.5'],
+    setup(ctx) {
+      const ds = events(ctx);
+      for (let i = 0; i < 25; i++) insertEvent(ctx.db, ds, { ts: 10_000 + i * 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.50', dst_port: 20 + (i % 10), proto: 'tcp', action: 'deny' });
+      for (let i = 0; i < 25; i++) insertEvent(ctx.db, ds, { ts: 20_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow' });
     },
   },
 ];

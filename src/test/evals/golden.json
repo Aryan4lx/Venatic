@@ -682,5 +682,30 @@
     ],
     "tp": 1,
     "fp": 0
+  },
+  "deny-spike": {
+    "findings": [
+      {
+        "hunt": "deny-spike",
+        "subject": "10.0.0.66",
+        "src_ip": "10.0.0.66",
+        "denies": 25,
+        "distinctDsts": 1,
+        "distinctPorts": 10,
+        "samplePorts": [
+          20,
+          21,
+          22,
+          23,
+          24
+        ],
+        "firstTs": 10000,
+        "lastTs": 34000,
+        "score": 77,
+        "detail": "25 denies to 1 dst(s) across 10 port(s) (20, 21, 22, 23, 24)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
   }
 }

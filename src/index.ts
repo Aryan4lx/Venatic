@@ -90,6 +90,7 @@ import {
   renderFastFlux,
   huntIsoForest,
   renderIsoForest,
+  renderDenySpike,
   huntHeader,
   c,
   formatBytes,
@@ -103,6 +104,7 @@ import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanPr
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
+import { huntDenySpike } from './nethunts.js';
 import { huntGaps } from './gaps.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -377,6 +379,8 @@ interface HuntOpts {
   maxCv?: string;
   minInterval?: string;
   minDuration?: string;
+  minDenies?: string;
+  minPorts?: string;
   by?: string;
   from?: string;
   to?: string;
@@ -766,6 +770,13 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'misconfig':
         renderMisconfig(keep('misconfig', huntMisconfig(db, ds.id, { limit })), opts);
+        break;
+      case 'deny-spike':
+        renderDenySpike(keep('deny-spike', huntDenySpike(db, ds.id, {
+          minDenies: o.minDenies ? parseInt(o.minDenies, 10) : undefined,
+          minPorts: o.minPorts ? parseInt(o.minPorts, 10) : undefined,
+          limit,
+        })), opts);
         break;
       case 'policy': {
         const findings = keep('policy', huntPolicy(db, tenant, ds.id, { limit }));
@@ -1814,6 +1825,8 @@ program
   .option('--max-cv <x>', 'beaconing: max interval coefficient of variation (default 0.2; lower = stricter)')
   .option('--min-interval <dur>', 'beaconing: ignore pairs with mean interval below this (e.g. 500ms, 5s; default 1s)')
   .option('--min-duration <dur>', 'long-conns: minimum duration (e.g. 90m, 2h; default 1h)')
+  .option('--min-denies <n>', 'deny-spike: min denied flows per source (default 20)')
+  .option('--min-ports <n>', 'deny-spike: min distinct denied ports per source (default 8)')
   .option('--by <side>', 'volume: rank by src or dst hosts (default src)')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((name: string, o: HuntOpts) => cmdHunt(name, o));
