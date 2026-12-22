@@ -83,7 +83,7 @@ function selectActiveDataset(label, opts = {}) {
   }
   if (!opts.silent) syncRoute('push');
 }
-const EV_FILTER_FIELDS = ['evSrc', 'evDst', 'evPort', 'evProto', 'evFrom', 'evTo', 'evQ'];
+const EV_FILTER_FIELDS = ['evSrc', 'evDst', 'evPort', 'evProto', 'evAction', 'evApp', 'evRule', 'evUser', 'evFileHash', 'evFrom', 'evTo', 'evQ'];
 function saveEventFilters() {
   if (!state.tenant || !state.datasetLabel) return;
   const data = {};

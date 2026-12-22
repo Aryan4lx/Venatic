@@ -895,6 +895,35 @@ test('GET /api/events-csv streams all matching rows with BOM and filename', asyn
   }
 });
 
+test('GET /api/events and /api/events-csv filter by action, app, rule, user and file hash', async () => {
+  const ds = createDataset(db, 'ev-filter-test', 'f1', 'events');
+  const writer = new EventWriter(db, ds.id);
+  writer.add({ ts: 1000, src_ip: '10.0.0.1', proto: 'tcp', action: 'deny', app: 'ssl', rule_id: '0', rule_name: 'default-deny', user_name: 'jsmith', file_hash: 'a'.repeat(64), raw_line: 'deny row' });
+  writer.add({ ts: 2000, src_ip: '10.0.0.2', proto: 'tcp', action: 'allow', app: 'dns', raw_line: 'allow row' });
+  writer.flush();
+  refreshRowCount(db, ds.id);
+  try {
+    const denied = await getJson('/api/events?tenant=ev-filter-test&label=f1&action=deny');
+    assert.equal(denied.status, 200);
+    assert.equal(denied.body.events.length, 1);
+    assert.equal(denied.body.events[0].rule_name, 'default-deny');
+    assert.equal((await getJson('/api/events?tenant=ev-filter-test&label=f1&app=dns')).body.events.length, 1);
+    assert.equal((await getJson('/api/events?tenant=ev-filter-test&label=f1&rule=default-deny')).body.events.length, 1);
+    assert.equal((await getJson('/api/events?tenant=ev-filter-test&label=f1&user=jsmith')).body.events.length, 1);
+    assert.equal((await getJson(`/api/events?tenant=ev-filter-test&label=f1&fileHash=${'A'.repeat(64)}`)).body.events.length, 1);
+    const bad = await getJson('/api/events?tenant=ev-filter-test&label=f1&action=bad%20value');
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /invalid action/);
+    const csv = await fetch(`${base}/api/events-csv?tenant=ev-filter-test&label=f1&action=deny`);
+    assert.equal(csv.status, 200);
+    const lines = new TextDecoder().decode(new Uint8Array(await csv.arrayBuffer()).slice(3)).trimEnd().split('\r\n');
+    assert.ok(lines[0].includes('action') && lines[0].includes('app'));
+    assert.equal(lines.length, 2);
+  } finally {
+    deleteDataset(db, ds.id);
+  }
+});
+
 test('password auth guards the API when configured', async () => {
   const locked = await startServe({ db: dbPath, port: 0, open: false, password: 's3cret' });
   const lb = `http://127.0.0.1:${locked.port}`;

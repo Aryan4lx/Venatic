@@ -41,6 +41,18 @@ test('assembled UI has unique IDs, matched tabs and a parseable inline script', 
   assert.doesNotThrow(() => new Function(script), 'inline script parses');
 });
 
+test('events view exposes labeled verdict, app, rule, user and file hash filters', () => {
+  const markup = assembleAppHtml().split(/\r?\n<script>\r?\n/)[0];
+  for (const id of ['evAction', 'evApp', 'evRule', 'evUser', 'evFileHash']) {
+    assert.ok(markup.includes(`id="${id}"`), id);
+    assert.ok(markup.includes(`<label for="${id}">`), `label for ${id}`);
+  }
+  const actionSelect = /<select id="evAction">([\s\S]*?)<\/select>/.exec(markup)?.[1] ?? '';
+  for (const v of ['', 'allow', 'deny', 'drop', 'reject', 'reset', 'close', 'timeout']) {
+    assert.ok(actionSelect.includes(`value="${v}"`), `evAction option ${v || 'any'}`);
+  }
+});
+
 test('server serves assembled HTML when no built app.html exists', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-dom-'));
   const srv = await startServe({ db: join(dir, 'dom.db'), port: 0, open: false });

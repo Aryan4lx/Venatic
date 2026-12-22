@@ -129,11 +129,13 @@ async function loadEventPage(filters, offset) {
     ? `<div class="pager"><button type="button" id="evPrev" ${offset <= 0 ? 'disabled' : ''}>previous</button><span class="hint">page ${Math.floor(offset / EVENT_PAGE) + 1} of ${Math.ceil(r.total / EVENT_PAGE)}</span><button type="button" id="evNext" ${end >= r.total ? 'disabled' : ''}>next</button></div>`
     : '';
   const rowsHtml = r.events.length
-    ? `<div class="ds-scroll"><table><tr><th>time (UTC)</th><th>src</th><th>dst</th><th>proto</th><th class="num">sent</th><th class="num">recv</th><th>detail</th></tr>
+    ? `<div class="ds-scroll"><table><tr><th>time (UTC)</th><th>src</th><th>dst</th><th>proto</th><th>action</th><th>app</th><th>rule</th><th>user</th><th>file</th><th class="num">sent</th><th class="num">recv</th><th>detail</th></tr>
       ${r.events.map((e) => {
         const time = e.ts == null ? '-' : new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19);
         const dst = `${e.dst_ip ?? '-'}${e.dst_port != null ? `:${e.dst_port}` : ''}`;
-        return `<tr><td>${time}</td><td>${esc(e.src_ip ?? '-')}</td><td>${esc(dst)}</td><td>${esc(e.proto ?? '-')}</td><td class="num">${fmtBytes(e.bytes_sent)}</td><td class="num">${fmtBytes(e.bytes_recv)}</td><td class="hint ev-detail">${eventDetailHtml(e) || '-'}</td></tr>`;
+        const rule = e.rule_name || e.rule_id || '-';
+        const file = e.file_name || (e.file_hash ? `${String(e.file_hash).slice(0, 12)}...` : '-');
+        return `<tr><td>${time}</td><td>${esc(e.src_ip ?? '-')}</td><td>${esc(dst)}</td><td>${esc(e.proto ?? '-')}</td><td>${esc(e.action ?? '-')}</td><td>${esc(e.app ?? '-')}</td><td>${esc(rule)}</td><td>${esc(e.user_name ?? '-')}</td><td>${esc(file)}</td><td class="num">${fmtBytes(e.bytes_sent)}</td><td class="num">${fmtBytes(e.bytes_recv)}</td><td class="hint ev-detail">${eventDetailHtml(e) || '-'}</td></tr>`;
       }).join('')}</table></div>`
     : '<div class="empty">no rows on this page</div>';
   setHtml(out, `<p class="hint">showing ${start.toLocaleString()}-${end.toLocaleString()} of ${r.total.toLocaleString()} newest matching row${r.total === 1 ? '' : 's'} (page size ${EVENT_PAGE}; CSV exports all matches) in ${esc(r.dataset.label)} <button id="evExport" type="button">download CSV</button></p><div id="evExportOut" aria-live="polite"></div>
@@ -164,6 +166,11 @@ async function runEventSearch(ev) {
       dst: $('evDst').value.trim() || undefined,
       port: $('evPort').value.trim() || undefined,
       proto: $('evProto').value.trim() || undefined,
+      action: $('evAction').value || undefined,
+      app: $('evApp').value.trim() || undefined,
+      rule: $('evRule').value.trim() || undefined,
+      user: $('evUser').value.trim() || undefined,
+      fileHash: $('evFileHash').value.trim() || undefined,
       from: localInputIso('evFrom', 'from'),
       to: localInputIso('evTo', 'to'),
       q: $('evQ').value.trim() || undefined,

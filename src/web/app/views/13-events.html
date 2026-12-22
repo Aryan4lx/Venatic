@@ -13,14 +13,38 @@
       <div><input id="evPort" type="number" min="1" max="65535" placeholder="e.g. 445"></div>
       <label for="evProto">protocol</label>
       <div><input id="evProto" type="text" placeholder="tcp, udp, ..."></div>
+      <label for="evAction">verdict</label>
+      <div><select id="evAction">
+          <option value="">any</option>
+          <option value="allow">allow</option>
+          <option value="deny">deny</option>
+          <option value="drop">drop</option>
+          <option value="reject">reject</option>
+          <option value="reset">reset</option>
+          <option value="close">close</option>
+          <option value="timeout">timeout</option>
+        </select>
+        <span class="help" tabindex="0" title="Firewall verdict: allow, deny, drop, reject, reset, close or timeout. Matches the normalized action column exactly.">?</span></div>
+      <label for="evApp">app</label>
+      <div><input id="evApp" type="text" placeholder="exact match, e.g. ssl">
+        <span class="help" tabindex="0" title="Application name such as ssl, dns, smb, kerberos or an application identified by a firewall.">?</span></div>
+      <label for="evRule">rule id or name</label>
+      <div><input id="evRule" type="text" maxlength="128" placeholder="policy rule id or name">
+        <span class="help" tabindex="0" title="Exact match against either the firewall rule id or the rule name.">?</span></div>
+      <label for="evUser">user</label>
+      <div><input id="evUser" type="text" maxlength="128" placeholder="exact user, e.g. jsmith">
+        <span class="help" tabindex="0" title="Exact match against the authenticated or identity-mapped user name.">?</span></div>
+      <label for="evFileHash">file hash</label>
+      <div><input id="evFileHash" type="text" maxlength="64" placeholder="sha256 or md5 hex">
+        <span class="help" tabindex="0" title="Exact match on a 32 character MD5 or 32-64 character hex file hash, case-insensitive.">?</span></div>
       <label for="evFrom">from (local)</label>
       <div><input id="evFrom" type="datetime-local" step="1"></div>
       <label for="evTo">to (local)</label>
       <div><input id="evTo" type="datetime-local" step="1">
         <span class="help" tabindex="0" title="Optional inclusive time window entered in your local timezone. Result times are displayed in UTC.">?</span></div>
       <label for="evQ">text search</label>
-      <div><input id="evQ" type="text" maxlength="200" placeholder="IP, host, URI, user agent, DNS answer or raw log text">
-        <span class="help" tabindex="0" title="Case-insensitive substring across source/destination IP, destination host, URI, user agent, DNS answers and the original SIEM log line when retained. Port numbers are not searched by text - use destination port above; the newest 200 matches are shown.">?</span></div>
+      <div><input id="evQ" type="text" maxlength="200" placeholder="IP, host, URI, rule, file, user or raw log text">
+        <span class="help" tabindex="0" title="Case-insensitive substring across source/destination IP, destination host, URI, user agent, DNS answers, rule name, threat name, file name, file hash, user name and the original SIEM log line when retained. Port numbers are not searched by text - use destination port above; the newest 200 matches are shown.">?</span></div>
       <div></div>
       <div><button class="primary" type="submit">Search</button></div>
     </form>
