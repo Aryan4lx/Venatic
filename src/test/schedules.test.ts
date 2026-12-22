@@ -11,6 +11,7 @@ import {
   isScheduleDue,
   runSchedule,
   runDueSchedules,
+  enqueueDueSchedules,
   listScheduleRuns,
 } from '../schedules.js';
 import { startServe } from '../web/server.js';
@@ -230,6 +231,50 @@ test('schedule API routes create, list, run and remove; timer runs due schedules
     timerServer?.close();
     cleanup(dir, db);
   }
+});
+
+test('enqueueDueSchedules catches up all due schedules, orders by next due, and isolates failures', () => {
+  const { dir, db } = makeFixture();
+  try {
+    const now = Date.parse('2026-12-01T12:00:00Z');
+    saveSchedule(db, 'acme', { hunt: 'beaconing', label: 'warmup', everyMinutes: 60 });
+    assert.equal(enqueueDueSchedules(db, { nowMs: now }).length, 1); // creates the jobs table and parks the warmup schedule
+    const first = saveSchedule(db, 'acme', { hunt: 'beaconing', label: 'zeek-test', everyMinutes: 60 });
+    const second = saveSchedule(db, 'acme', { hunt: 'beaconing', label: 'zeek-test-2', everyMinutes: 60 });
+    db.prepare('UPDATE hunt_schedules SET last_run_at = ? WHERE id = ?').run(new Date(now - 90 * 60_000).toISOString(), first.id);
+    db.prepare('UPDATE hunt_schedules SET last_run_at = ? WHERE id = ?').run(new Date(now - 120 * 60_000).toISOString(), second.id);
+    db.exec(`CREATE TRIGGER fail_first_schedule BEFORE INSERT ON jobs WHEN NEW.kind = 'schedule' AND NEW.ref_id = ${first.id} BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+
+    const jobs = enqueueDueSchedules(db, { nowMs: now });
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].refId, second.id);
+    db.exec('DROP TRIGGER fail_first_schedule');
+
+    const retry = enqueueDueSchedules(db, { nowMs: now });
+    assert.equal(retry.length, 1);
+    assert.equal(retry[0].refId, first.id);
+    assert.equal(enqueueDueSchedules(db, { nowMs: now }).length, 0);
+  } finally { cleanup(dir, db); }
+});
+
+test('enqueueDueSchedules caps one tick at 50 jobs and preserves due order', () => {
+  const { dir, db } = makeFixture();
+  try {
+    const now = Date.parse('2026-12-01T12:00:00Z');
+    const made: { id: number; due: number }[] = [];
+    for (let i = 0; i < 52; i++) {
+      const s = saveSchedule(db, 'acme', { hunt: 'beaconing', label: `zeek-test-${i}`, everyMinutes: 60 });
+      const due = now - (i + 1) * 60_000;
+      db.prepare('UPDATE hunt_schedules SET last_run_at = ? WHERE id = ?').run(new Date(due - 60 * 60_000).toISOString(), s.id);
+      made.push({ id: s.id, due });
+    }
+    const jobs = enqueueDueSchedules(db, { nowMs: now });
+    assert.equal(jobs.length, 50);
+    assert.deepEqual(jobs.slice(0, 3).map((j) => j.refId), [made[51].id, made[50].id, made[49].id]);
+    const next = enqueueDueSchedules(db, { nowMs: now });
+    assert.equal(next.length, 2);
+    assert.deepEqual(next.map((j) => j.refId), [made[1].id, made[0].id]);
+  } finally { cleanup(dir, db); }
 });
 
 test('schedule run history is pruned to the most recent 50 runs per schedule', async () => {

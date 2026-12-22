@@ -365,16 +365,25 @@ export function enqueueDueSchedules(db: DatabaseSync, opts: { nowMs?: number; te
   const rows = opts.tenant
     ? asRows(db.prepare(`${SELECT} WHERE enabled = 1 AND tenant = ? ORDER BY id`).all(opts.tenant))
     : asRows(db.prepare(`${SELECT} WHERE enabled = 1 ORDER BY id`).all());
+  const dueAt = (s: Schedule): number => {
+    const last = s.lastRunAt ? Date.parse(s.lastRunAt) : NaN;
+    return Number.isFinite(last) ? last + s.everyMinutes * 60_000 : 0;
+  };
+  const due = rows
+    .map(rowOf)
+    .filter((s) => isScheduleDue(s, nowMs) && !hasActiveJob(db, 'schedule', s.id))
+    .sort((a, b) => dueAt(a) - dueAt(b) || a.id - b.id);
   const jobs: Job[] = [];
-  for (const row of rows) {
-    const s = rowOf(row);
-    if (!isScheduleDue(s, nowMs) || hasActiveJob(db, 'schedule', s.id)) continue;
+  for (const s of due) {
+    if (jobs.length >= 50) break;
     const last = s.lastRunAt ? Date.parse(s.lastRunAt) : NaN;
     const missed = Number.isFinite(last) && nowMs - last >= 2 * s.everyMinutes * 60_000;
     const message = missed
       ? `catch-up: schedule #${s.id} (${s.hunt}) due since ${s.lastRunAt}`
       : `schedule #${s.id}: ${s.hunt}`;
-    jobs.push(enqueueScheduleJob(db, s.tenant, s.id, { message }));
+    try {
+      jobs.push(enqueueScheduleJob(db, s.tenant, s.id, { message }));
+    } catch { /* one bad schedule must not block the rest; it is retried next tick */ }
   }
   return jobs;
 }
