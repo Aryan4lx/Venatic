@@ -791,4 +791,18 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '10.0.0.20', dst_port: 88, proto: 'udp', app: 'kerberos', auth_result: 'fail', user_name: 'bob', error_msg: 'KDC_ERR_PREAUTH_FAILED' });
     },
   },
+  {
+    hunt: 'file-intel',
+    explanation: 'A transferred file whose SHA-256 matches a known-bad tenant indicator is flagged; an unlisted file stays quiet.',
+    adversarial: ['dropper.exe'],
+    benign: ['10.0.0.5'],
+    params: { limit: '1' },
+    setup(ctx) {
+      const hash = 'a'.repeat(64);
+      addIntel(ctx.db, ctx.tenant, { value: hash, note: 'known dropper' });
+      const ds = events(ctx);
+      insertEvent(ctx.db, ds, { ts: 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.50', dst_port: 443, proto: 'tcp', action: 'allow', file_hash: hash, file_name: 'dropper.exe' });
+      insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow', file_hash: 'e'.repeat(64), file_name: 'report.pdf' });
+    },
+  },
 ];

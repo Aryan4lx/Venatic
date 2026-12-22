@@ -35,6 +35,7 @@ export type HuntRendererKey =
   | 'iso-forest'
   | 'misconfig'
   | 'intel'
+  | 'file-intel'
   | 'ml-lines'
   | 'ml-anomaly'
   | 'deny-spike'
@@ -559,6 +560,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '',
+  },
+  {
+    id: 'file-intel',
+    label: 'File hash intel matches',
+    family: 'intel',
+    purpose: 'File transfers whose SHA-256 hash matches a known-bad tenant indicator.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'file-intel',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '--limit',
   },
   {
     id: 'coverage',

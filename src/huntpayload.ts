@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDataset, latestDataset, type Dataset } from './store.js';
 import { huntBeaconing, huntFftBeacons, huntLongConns, huntVolume, huntDnsTunnel, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntTlsWeak, huntTlsNonStdPort, huntHttpNonStdPort, huntHttpEncodedUri, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
-import { huntDenySpike, huntExfilApp, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral } from './nethunts.js';
+import { huntDenySpike, huntExfilApp, huntFileIntel, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral } from './nethunts.js';
 import { huntMisconfig } from './misconfig.js';
 import { huntGaps } from './gaps.js';
 import { scoreHosts } from './nn.js';
@@ -333,6 +333,9 @@ export async function executeHunt(db: DatabaseSync, dbPath: string, tenant: stri
       const kept = applyRows('intel', scan.hits);
       return { dataset: meta, indicatorCount: scan.indicatorCount, findings: kept, ...hidden(), ...impactOut() };
     }
+    case 'file-intel':
+      findings = applyRows('file-intel', huntFileIntel(db, tenant, ds.id, { limit: num('limit') }));
+      break;
     case 'ensemble': {
       const res = await runEnsemble(db, ds.id, dbPath, tenant, num('limit') ?? 50, num('offset') ?? 0);
       const er = filterEnsembleRows(rules, res.rows);

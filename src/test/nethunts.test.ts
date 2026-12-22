@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, createDataset } from '../store.js';
-import { huntDenySpike, huntExfilApp, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral, isExternalIp } from '../nethunts.js';
+import { huntDenySpike, huntExfilApp, huntFileIntel, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral, isExternalIp } from '../nethunts.js';
+import { addIntel } from '../intel.js';
 import { executeHunt } from '../huntpayload.js';
 import { HUNT_CATALOG } from '../huntcatalog.js';
 
@@ -31,7 +32,7 @@ function withTempDb(fn: (db: DatabaseSync, ds: number, dbPath: string) => void |
 const insertEvent = (
   db: DatabaseSync,
   datasetId: number,
-  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; proto?: string; action?: string; dst_host?: string; file_name?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string; auth_result?: string; user_name?: string; error_msg?: string },
+  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; proto?: string; action?: string; dst_host?: string; file_hash?: string; file_name?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string; auth_result?: string; user_name?: string; error_msg?: string },
 ): void => {
   const keys = Object.keys(row) as (keyof typeof row)[];
   db.prepare(`INSERT INTO events (dataset_id, ${keys.join(', ')}) VALUES (?, ${keys.map(() => '?').join(', ')})`)
@@ -298,6 +299,54 @@ test('network-auth groups by user when src_ip is absent and respects limit', () 
     assert.equal(findings[0].subject, '10.0.0.9 bmith');
     const all = huntNetworkAuth(db, ds, {});
     assert.ok(all.some((f) => f.subject === '- asmith' && f.src_ip === null && f.distinctDsts === 1));
+  });
+});
+
+test('file-intel flags events whose SHA-256 matches a tenant indicator', () => {
+  const hash = 'a'.repeat(64);
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, file_hash: hash, file_name: 'dropper.exe' });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, file_hash: hash, file_name: 'dropper.exe' });
+    insertEvent(db, ds, { ts: 3000, src_ip: '10.0.0.6', dst_ip: '203.0.113.50', dst_port: 443, file_hash: 'b'.repeat(64), file_name: 'other.exe' });
+    assert.deepEqual(huntFileIntel(db, 't1', ds, {}), []);
+    addIntel(db, 't1', { value: hash.toUpperCase(), note: 'known dropper' });
+    const findings = huntFileIntel(db, 't1', ds, {});
+    assert.equal(findings.length, 1);
+    const f = findings[0];
+    assert.equal(f.hunt, 'file-intel');
+    assert.equal(f.subject, `dropper.exe (${hash.slice(0, 12)}...)`);
+    assert.equal(f.file_hash, hash);
+    assert.equal(f.file_name, 'dropper.exe');
+    assert.equal(f.src_ip, '10.0.0.5');
+    assert.equal(f.flows, 2);
+    assert.deepEqual(f.dsts, ['203.0.113.50', '203.0.113.51']);
+    assert.equal(f.firstTs, 1000);
+    assert.equal(f.lastTs, 2000);
+    assert.equal(f.note, 'known dropper');
+    assert.equal(f.score, 90);
+    assert.equal(huntFileIntel(db, 'other', ds, {}).length, 0);
+  });
+});
+
+test('file-intel groups by source and file name, scores unnamed matches lower, and respects limit', () => {
+  const hash = 'c'.repeat(64);
+  withTempDb((db, ds) => {
+    addIntel(db, 't1', { value: hash, note: 'tool' });
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.6', dst_ip: '203.0.113.50', file_hash: hash, file_name: 'tool.bin' });
+    insertEvent(db, ds, { ts: 1500, src_ip: '10.0.0.6', dst_ip: '203.0.113.51', file_hash: hash, file_name: 'tool.bin' });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.0.7', dst_ip: '203.0.113.50', file_hash: hash });
+    insertEvent(db, ds, { ts: 3000, src_ip: '10.0.0.6', dst_ip: '203.0.113.50', file_hash: hash, file_name: 'other.bin' });
+    const all = huntFileIntel(db, 't1', ds, {});
+    assert.equal(all.length, 3);
+    const named = all.find((f) => f.src_ip === '10.0.0.6' && f.file_name === 'tool.bin');
+    assert.ok(named);
+    assert.equal(named.flows, 2);
+    const unnamed = all.find((f) => f.src_ip === '10.0.0.7');
+    assert.ok(unnamed);
+    assert.equal(unnamed.subject, hash);
+    assert.equal(unnamed.score, 85);
+    assert.match(unnamed.detail, /unnamed file/);
+    assert.equal(huntFileIntel(db, 't1', ds, { limit: 1 }).length, 1);
   });
 });
 

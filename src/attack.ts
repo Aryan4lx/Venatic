@@ -114,6 +114,7 @@ export const HUNT_ATTACK_MAP: Record<string, HuntAttackMapping> = {
   'deny-spike': { basis: 'evidence', sources: ['network-events'] },
   'exfil-app': { basis: 'evidence', sources: ['network-events'] },
   'policy-anomaly': { basis: 'evidence', sources: ['network-events'] },
+  'file-intel': { basis: 'evidence', sources: ['network-events'] },
   ingress: { basis: 'evidence', sources: ['network-events'] },
 };
 
@@ -132,6 +133,7 @@ export const TECHNIQUES: readonly TechniqueDef[] = [
   { id: 'T1041', name: 'Exfiltration Over C2 Channel', tactics: ['exfiltration'], hunts: ['exfil', 'exfil-app', 'transfer'], sources: ['network-events'] },
   { id: 'T1048', name: 'Exfiltration Over Alternative Protocol', tactics: ['exfiltration'], hunts: ['dnstunnel'], sources: ['dns-events'] },
   { id: 'T1105', name: 'Ingress Tool Transfer', tactics: ['command-and-control'], hunts: ['transfer', 'web'], sources: ['network-events', 'http-events'] },
+  { id: 'T1204.002', name: 'User Execution: Malicious File', tactics: ['execution'], hunts: ['file-intel'], sources: ['network-events'] },
   { id: 'T1021', name: 'Remote Services', tactics: ['lateral-movement'], hunts: ['lateral', 'smb-lateral'], sources: ['network-events'] },
   { id: 'T1133', name: 'External Remote Services', tactics: ['initial-access', 'persistence'], hunts: ['ingress'], sources: ['network-events'] },
   { id: 'T1190', name: 'Exploit Public-Facing Application', tactics: ['initial-access'], hunts: ['web', 'misconfig'], sources: ['http-events', 'network-events'] },

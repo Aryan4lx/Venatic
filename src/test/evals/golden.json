@@ -795,5 +795,27 @@
     ],
     "tp": 1,
     "fp": 0
+  },
+  "file-intel": {
+    "findings": [
+      {
+        "hunt": "file-intel",
+        "subject": "dropper.exe (aaaaaaaaaaaa...)",
+        "file_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "file_name": "dropper.exe",
+        "src_ip": "10.0.0.66",
+        "flows": 1,
+        "dsts": [
+          "203.0.113.50"
+        ],
+        "firstTs": 1000,
+        "lastTs": 1000,
+        "note": "known dropper",
+        "score": 90,
+        "detail": "known-bad SHA-256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa observed as dropper.exe from 10.0.0.66 in 1 flow(s) to 1 dst(s)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
   }
 }

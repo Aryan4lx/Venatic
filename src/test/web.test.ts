@@ -7,6 +7,7 @@ import { openDb, createDataset, deleteDataset, HostWriter, EventWriter, refreshR
 import { eventsCsv, EVENT_CSV_COLUMNS, type EventRow } from '../events.js';
 import { startServe, sweepStaleStage, callLlm, briefingEndpointAllowed } from '../web/server.js';
 import { HUNT_CATALOG, HUNT_NAMES } from '../huntcatalog.js';
+import { addIntel } from '../intel.js';
 
 // fixture db: one tenant with two dns datasets and one events dataset
 const dir = mkdtempSync(join(tmpdir(), 'th-web-'));
@@ -399,6 +400,26 @@ test('GET /api/hunt runs network-auth on Kerberos/NTLM failure bursts', async ()
     assert.equal(res.body.findings.length, 1);
     assert.equal(res.body.findings[0].subject, '10.0.0.88 jsmith');
     assert.equal(res.body.findings[0].fails, 12);
+  } finally {
+    deleteDataset(db, ds.id);
+  }
+});
+
+test('GET /api/hunt runs file-intel against SHA-256 indicators', async () => {
+  const hash = 'd'.repeat(64);
+  const ds = createDataset(db, 'fileintel-test', 'fi1', 'events');
+  addIntel(db, 'fileintel-test', { value: hash, note: 'known dropper' });
+  const w = new EventWriter(db, ds.id);
+  w.add({ ts: 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.50', dst_port: 443, proto: 'tcp', action: 'allow', file_hash: hash, file_name: 'dropper.exe' });
+  w.flush();
+  try {
+    const res = await getJson('/api/hunt?tenant=fileintel-test&hunt=file-intel&label=fi1');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.findings.length, 1);
+    assert.equal(res.body.findings[0].subject, `dropper.exe (${hash.slice(0, 12)}...)`);
+    assert.equal(res.body.findings[0].file_hash, hash);
+    assert.equal(res.body.findings[0].flows, 1);
+    assert.equal(res.body.findings[0].score, 90);
   } finally {
     deleteDataset(db, ds.id);
   }

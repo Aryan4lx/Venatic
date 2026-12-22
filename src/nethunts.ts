@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Row } from './store.js';
 import { isPrivateV4 } from './ranges.js';
 import { formatBytes } from './hunts.js';
+import { scanIntel } from './intel.js';
 
 export interface DenySpikeFinding {
   hunt: 'deny-spike';
@@ -379,5 +380,92 @@ export function huntPolicyAnomaly(
     });
   }
   findings.sort((a, b) => b.score - a.score || b.hits - a.hits || a.subject.localeCompare(b.subject));
+  return findings.slice(0, limit);
+}
+
+export interface FileIntelFinding {
+  hunt: 'file-intel';
+  subject: string;
+  file_hash: string;
+  file_name: string | null;
+  src_ip: string | null;
+  flows: number;
+  dsts: string[];
+  firstTs: number | null;
+  lastTs: number | null;
+  note: string;
+  score: number;
+  detail: string;
+}
+
+export function huntFileIntel(
+  db: DatabaseSync,
+  tenant: string,
+  datasetId: number,
+  opts: { limit?: number } = {},
+): FileIntelFinding[] {
+  const limit = Math.max(1, opts.limit ?? 25);
+  const scan = scanIntel(db, tenant, datasetId);
+  const hashes = new Map<string, string>();
+  for (const h of scan.hits) {
+    if (h.kind === 'sha256' && h.via === 'file-hash') hashes.set(h.matched.toLowerCase(), h.note);
+  }
+  if (!hashes.size) return [];
+  interface Agg {
+    fileHash: string;
+    fileName: string | null;
+    srcIp: string | null;
+    flows: number;
+    dsts: Set<string>;
+    firstTs: number | null;
+    lastTs: number | null;
+  }
+  const groups = new Map<string, Agg>();
+  const stmt = db.prepare('SELECT src_ip, file_name, dst_ip, ts FROM events WHERE dataset_id = ? AND LOWER(file_hash) = ?');
+  for (const hash of hashes.keys()) {
+    const rows = stmt.all(datasetId, hash) as Row[];
+    for (const r of rows) {
+      const srcIp = r.src_ip === null || r.src_ip === undefined ? null : String(r.src_ip).trim() || null;
+      const fileName = r.file_name === null || r.file_name === undefined ? null : String(r.file_name).trim() || null;
+      const key = `${hash}\u0000${srcIp ?? ''}\u0000${fileName ?? ''}`;
+      let agg = groups.get(key);
+      if (!agg) {
+        agg = { fileHash: hash, fileName, srcIp, flows: 0, dsts: new Set(), firstTs: null, lastTs: null };
+        groups.set(key, agg);
+      }
+      agg.flows++;
+      const dst = r.dst_ip === null || r.dst_ip === undefined ? '' : String(r.dst_ip).trim();
+      if (dst) agg.dsts.add(dst);
+      const ts = r.ts === null || r.ts === undefined ? null : Number(r.ts);
+      if (ts !== null && Number.isFinite(ts)) {
+        agg.firstTs = agg.firstTs === null ? ts : Math.min(agg.firstTs, ts);
+        agg.lastTs = agg.lastTs === null ? ts : Math.max(agg.lastTs, ts);
+      }
+    }
+  }
+  const findings: FileIntelFinding[] = [];
+  for (const g of groups.values()) {
+    const dsts = [...g.dsts].sort((a, b) => a.localeCompare(b));
+    const hasName = g.fileName !== null;
+    const score = hasName ? 90 : 85;
+    const subject = hasName ? `${g.fileName} (${g.fileHash.slice(0, 12)}...)` : g.fileHash;
+    const label = g.fileName ?? '(unnamed file)';
+    const detail = `known-bad SHA-256 ${g.fileHash} observed as ${label} from ${g.srcIp ?? 'unknown source'} in ${g.flows} flow(s) to ${dsts.length} dst(s)`;
+    findings.push({
+      hunt: 'file-intel',
+      subject,
+      file_hash: g.fileHash,
+      file_name: g.fileName,
+      src_ip: g.srcIp,
+      flows: g.flows,
+      dsts,
+      firstTs: g.firstTs,
+      lastTs: g.lastTs,
+      note: hashes.get(g.fileHash) ?? '',
+      score,
+      detail,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.flows - a.flows || a.subject.localeCompare(b.subject) || (a.src_ip ?? '').localeCompare(b.src_ip ?? ''));
   return findings.slice(0, limit);
 }

@@ -202,6 +202,14 @@ function renderPolicyAnomaly(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.rule_name || r.rule_id || '-')}</b></td><td>${esc(r.src_zone || '-')} &rarr; ${esc(r.dst_zone || '-')}</td><td class="num">${r.hits}</td><td class="num">${fmtBytes(r.bytes)}</td><td class="num">${r.distinctSrcs}</td><td>${[r.isNew ? 'new' : '', r.isDefault ? 'default' : ''].filter(Boolean).join(', ') || '-'}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
 }
 
+function renderFileIntel(rows) {
+  if (!rows.length) return '';
+  return huntSection(`File hash intel matches (${rows.length})`, `
+    <p class="hint">observed file transfers whose SHA-256 matches a tenant known-bad indicator - confirm the file name and source host before escalating. A hash match is evidence the file was seen, not proof it ran.</p>
+    <table><tr><th>score</th><th>file</th><th>hash</th><th>source</th><th class="num">flows</th><th>destinations</th><th class="num">first</th><th class="num">last</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.file_name || '-')}</b></td><td><code>${esc(r.file_hash)}</code></td><td>${esc(r.src_ip || '-')}</td><td class="num">${r.flows}</td><td class="hint">${esc((r.dsts || []).join(', ') || '-')}</td><td class="num">${fmtStamp(r.firstTs)}</td><td class="num">${fmtStamp(r.lastTs)}</td><td class="hint">${esc(r.detail)}</td><td>${r.src_ip ? `<button class="ev-btn" data-src="${esc(r.src_ip)}" data-q="${esc(r.file_hash)}">events</button>` : ''}</td></tr>`).join('')}</table>`);
+}
+
 function renderDenySpike(rows) {
   if (!rows.length) return '';
   return huntSection(`Deny spikes (${rows.length})`, `
@@ -246,6 +254,7 @@ const HUNT_RENDERERS = {
   'policy-anomaly': (r) => renderPolicyAnomaly(r.findings),
   'smb-lateral': (r) => renderSmbLateral(r.findings),
   'network-auth': (r) => renderNetworkAuth(r.findings),
+  'file-intel': (r) => renderFileIntel(r.findings),
   intel: (r) => renderIntelHits(r.findings),
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),
