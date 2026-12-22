@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, createDataset, deleteDataset, cleanupDatasets, EventWriter, SCHEMA_VERSION } from '../store.js';
+import { openDb, createDataset, deleteDataset, cleanupDatasets, EventWriter, SCHEMA_VERSION, pruneBackups } from '../store.js';
 import { queryEvents, eventQueryPlan, eventsCsv, EVENT_CSV_COLUMNS } from '../events.js';
 
 function tempDir(t: test.TestContext): string {
@@ -64,7 +64,7 @@ const NETWORK_TEST_COLUMNS = [
   'dns_rejected', 'auth_result', 'error_msg',
 ];
 
-function seedV3Database(path: string): void {
+function seedV3Database(path: string, version = 3): void {
   const old = new DatabaseSync(path);
   old.exec(`
     CREATE TABLE datasets (
@@ -94,10 +94,80 @@ function seedV3Database(path: string): void {
     INSERT INTO datasets (id, tenant, label, imported_at, row_count, kind) VALUES (1, 'acme', 'v3-events', '2026-01-01T00:00:00.000Z', 2, 'events');
     INSERT INTO events (id, dataset_id, ts, src_ip, dst_ip, dst_host) VALUES (1, 1, 1767225600000, '10.0.0.1', '198.51.100.7', 'one.example');
     INSERT INTO events (id, dataset_id, ts, src_ip, dst_ip, dst_host) VALUES (2, 1, 1767225601000, '10.0.0.2', '198.51.100.8', 'two.example');
-    PRAGMA user_version = 3;
+    PRAGMA user_version = ${version};
   `);
   old.close();
 }
+
+test('openDb backs up an existing database before migrating it', (t) => {
+  const dir = tempDir(t);
+  const path = join(dir, 'app.db');
+  seedV3Database(path);
+  const db = openDb(path);
+  db.close();
+  const backups = readdirSync(dir).filter((n) => n.startsWith('app.db.backup-v3-'));
+  assert.equal(backups.length, 1);
+  assert.match(backups[0], /^app\.db\.backup-v3-\d{8}-\d{6}$/);
+  const backup = new DatabaseSync(join(dir, backups[0]), { readOnly: true });
+  try {
+    assert.equal((backup.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 3);
+    assert.equal((backup.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n, 2);
+  } finally { backup.close(); }
+  const main = new DatabaseSync(path, { readOnly: true });
+  try { assert.equal((main.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, SCHEMA_VERSION); } finally { main.close(); }
+
+  const old1 = join(dir, 'old1.db');
+  seedV3Database(old1, 1);
+  const db1 = openDb(old1);
+  db1.close();
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith('old1.db.backup-v1-')).length, 1);
+
+  const fresh = join(dir, 'fresh.db');
+  const dbFresh = openDb(fresh);
+  dbFresh.close();
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith('fresh.db.backup-')).length, 0);
+});
+
+test('openDb keeps only the three newest pre-migration backups', (t) => {
+  const dir = tempDir(t);
+  const path = join(dir, 'rot.db');
+  seedV3Database(path);
+  for (let i = 0; i < 4; i++) {
+    if (i > 0) {
+      const raw = new DatabaseSync(path);
+      raw.exec('PRAGMA user_version = 3');
+      raw.close();
+    }
+    const db = openDb(path);
+    db.close();
+  }
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith('rot.db.backup-v3-')).length, 3);
+});
+
+test('pruneBackups keeps the newest three matching files and leaves others alone', (t) => {
+  const dir = tempDir(t);
+  const names = ['x.db.backup-v1-20260101-000001', 'x.db.backup-v1-20260102-000001', 'x.db.backup-v1-20260103-000001', 'x.db.backup-v1-20260104-000001'];
+  for (const n of names) writeFileSync(join(dir, n), 'x');
+  writeFileSync(join(dir, 'other.db.backup-v1-20200101-000001'), 'keep');
+  writeFileSync(join(dir, 'x.db'), 'keep-main');
+  const removed = pruneBackups(dir, 'x.db', 3);
+  assert.equal(removed.length, 1);
+  assert.equal(existsSync(join(dir, names[0])), false);
+  assert.equal(existsSync(join(dir, 'other.db.backup-v1-20200101-000001')), true);
+  assert.equal(existsSync(join(dir, 'x.db')), true);
+});
+
+test('openDb aborts before migrating when the pre-migration backup fails', { skip: process.platform === 'win32' ? 'chmod read-only directory semantics are unreliable on Windows' : false }, (t) => {
+  const dir = tempDir(t);
+  const path = join(dir, 'locked.db');
+  seedV3Database(path);
+  chmodSync(dir, 0o555);
+  try {
+    assert.throws(() => openDb(path), /pre-migration backup failed/);
+  } finally { chmodSync(dir, 0o755); }
+  const raw = new DatabaseSync(path, { readOnly: true });
+  try { assert.equal((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 3); } finally { raw.close(); }
+});
 
 test('openDb creates schema v4 with the network columns and filter indexes', (t) => {
   const db = openDb(join(tempDir(t), 'fresh.db'));

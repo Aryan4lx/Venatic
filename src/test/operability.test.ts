@@ -94,6 +94,23 @@ test('restoreDatabase validates backups, refuses overwrite without force, and re
   assert.deepEqual(readdirSync(dir).filter((n) => n.includes('.restore-') || n.includes('.old-')), []);
 });
 
+test('restoreDatabase refuses an open database and succeeds after it is closed', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'venatic-ops-busy-'));
+  t.after(() => cleanupDir(dir));
+  const dbPath = join(dir, 'live.db');
+  const backupPath = join(dir, 'snap.db');
+  const db = openDb(dbPath);
+  try {
+    createDataset(db, 'acme', 'week1', 'dns');
+    backupDatabase(db, dbPath, backupPath);
+    assert.throws(() => restoreDatabase(backupPath, dbPath, { force: true }), /in use.*stop the dashboard server/);
+    assert.deepEqual(datasetLabels(dbPath), ['week1']);
+  } finally { db.close(); }
+  const restored = restoreDatabase(backupPath, dbPath, { force: true });
+  assert.equal(restored.datasets, 1);
+  assert.deepEqual(datasetLabels(dbPath), ['week1']);
+});
+
 test('doctorReport reports schema, integrity, counts, models, disk and staging', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'venatic-ops-doctor-'));
   const dbPath = join(dir, 'venatic.db');

@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { rebuildNetbase } from './learn.js';
 
@@ -340,13 +342,58 @@ function migrateDb(db: DatabaseSync): void {
   }
 }
 
+/** Remove all but the keep newest `<stem>.backup-v*` files in dir. */
+export function pruneBackups(dir: string, stem: string, keep = 3): string[] {
+  const prefix = `${stem}.backup-v`;
+  let names: string[];
+  try { names = readdirSync(dir).filter((n) => n.startsWith(prefix)); } catch { return []; }
+  const files = names.map((name) => {
+    const full = join(dir, name);
+    let mtime = 0;
+    try { mtime = statSync(full).mtimeMs; } catch { /* vanished mid-scan */ }
+    return { full, name, mtime };
+  }).sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name, undefined, { numeric: true }));
+  const removed: string[] = [];
+  for (const file of files.slice(keep)) {
+    try { rmSync(file.full, { force: true }); removed.push(file.full); } catch { /* leave for next open */ }
+  }
+  return removed;
+}
+
+function preMigrationBackup(db: DatabaseSync, path: string, version: number): string {
+  const dir = dirname(path);
+  const stem = basename(path);
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const base = join(dir, `${stem}.backup-v${version}-${stamp}`);
+  let target = base;
+  for (let suffix = 2; existsSync(target); suffix++) target = `${base}-${suffix}`;
+  try {
+    // VACUUM INTO writes a full copy: keep ~2x the database size free before upgrading.
+    db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+  } catch (err) {
+    throw new Error(`pre-migration backup failed for ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return target;
+}
+
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA busy_timeout = 5000;');
-  migrateDb(db);
-  return db;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000;');
+    const versionRow = db.prepare('PRAGMA user_version').get() as Row | undefined;
+    const version = num(versionRow, 'user_version');
+    const migrating = version > 0 && version < SCHEMA_VERSION;
+    if (migrating) preMigrationBackup(db, path, version);
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA foreign_keys = ON;');
+    migrateDb(db);
+    if (migrating) pruneBackups(dirname(path), basename(path), 3);
+    return db;
+  } catch (err) {
+    try { db.close(); } catch { /* already closed */ }
+    throw err;
+  }
 }
 
 export type Row = Record<string, unknown>;

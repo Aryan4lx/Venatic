@@ -1,5 +1,5 @@
 // Operational safety: database backup/restore, health doctor, and disk/model inventory.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_VERSION, listTenants, type Row } from './store.js';
@@ -156,6 +156,40 @@ export function backupDatabase(db: DatabaseSync, dbPath: string, targetPath: str
   }
 }
 
+function targetOpenHandle(target: string): boolean {
+  if (!existsSync(target)) return false;
+  if (process.platform === 'win32') {
+    const probe = `${target}.inuse-${process.pid}-${Date.now()}.tmp`;
+    try {
+      renameSync(target, probe);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') return true;
+      throw err;
+    }
+    renameSync(probe, target);
+    return false;
+  }
+  if (process.platform === 'linux') {
+    const targetStat = statSync(target);
+    let pids: string[];
+    try { pids = readdirSync('/proc').filter((n) => /^\d+$/.test(n)); } catch { return false; }
+    for (const pid of pids) {
+      let fds: string[];
+      try { fds = readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      for (const fd of fds) {
+        try {
+          const link = readlinkSync(`/proc/${pid}/fd/${fd}`);
+          if (!link.startsWith('/')) continue;
+          const info = statSync(link);
+          if (info.dev === targetStat.dev && info.ino === targetStat.ino) return true;
+        } catch { /* fd vanished or unreadable */ }
+      }
+    }
+  }
+  return false;
+}
+
 /** Restore a validated database file over the target path; refuses overwrite without force. Stop the server first. */
 export function restoreDatabase(backupPath: string, targetPath: string, opts: { force?: boolean } = {}): RestoreResult {
   if (backupPath.trim() === '') throw new Error('backup path is required');
@@ -166,6 +200,9 @@ export function restoreDatabase(backupPath: string, targetPath: string, opts: { 
   if (!existsSync(backup) || !statSync(backup).isFile()) throw new Error(`backup file not found: ${backupPath}`);
   const info = inspectDatabaseFile(backup);
   if (existsSync(target) && statSync(target).isDirectory()) throw new Error(`restore target is a directory: ${targetPath}`);
+  if (targetOpenHandle(target)) {
+    throw new Error(`restore refused: target database is in use (${target}); stop the dashboard server and close all database connections before restoring`);
+  }
   if (existsSync(target) && !opts.force) throw new Error(`restore target already exists: ${targetPath} (use --force to overwrite)`);
   mkdirSync(dirname(target), { recursive: true });
   const staged = `${target}.restore-${process.pid}-${Date.now()}.tmp`;
