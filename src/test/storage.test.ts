@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, createDataset, deleteDataset, cleanupDatasets, SCHEMA_VERSION } from '../store.js';
+import { openDb, createDataset, deleteDataset, cleanupDatasets, EventWriter, SCHEMA_VERSION } from '../store.js';
 import { queryEvents, eventQueryPlan } from '../events.js';
 
 function tempDir(t: test.TestContext): string {
@@ -38,6 +38,7 @@ test('openDb migrates legacy databases to the current schema and backfills the e
     assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, SCHEMA_VERSION);
     const cols = db.prepare('PRAGMA table_info(events)').all() as { name: string }[];
     for (const name of ['src_zone', 'dst_zone', 'dns_answers', 'raw_line', 'tls_version', 'tls_cipher', 'tls_ja3', 'tls_cert_subject', 'tls_cert_issuer']) assert.ok(cols.some((c) => c.name === name), name);
+    for (const name of NETWORK_TEST_COLUMNS) assert.ok(cols.some((c) => c.name === name), name);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events_fts WHERE events_fts MATCH '\"legacy\"'").get() as { n: number }).n, 1);
     db.prepare("UPDATE datasets SET kind = 'events' WHERE id = 1").run();
     const found = queryEvents(db, 'old', { label: 'legacy', q: 'legacy' });
@@ -52,6 +53,100 @@ test('openDb migrates legacy databases to the current schema and backfills the e
     assert.equal(queryEvents(reopened, 'old', { label: 'legacy', q: 'legacy' }).events.length, 1);
   } finally {
     reopened.close();
+  }
+});
+
+const NETWORK_TEST_COLUMNS = [
+  'action', 'rule_id', 'rule_name', 'app', 'app_category', 'src_zone_role', 'dst_zone_role', 'user_name',
+  'session_id', 'threat_name', 'threat_type', 'severity', 'flow_uid', 'community_id', 'conn_state', 'history',
+  'src_pkts', 'dst_pkts', 'nat_src_ip', 'nat_dst_ip', 'nat_src_port', 'nat_dst_port', 'file_hash', 'file_name',
+  'mime_type', 'tls_ja3s', 'tls_validation', 'tls_sni_match', 'http_referrer', 'http_status_msg', 'dns_ttls',
+  'dns_rejected', 'auth_result', 'error_msg',
+];
+
+function seedV3Database(path: string): void {
+  const old = new DatabaseSync(path);
+  old.exec(`
+    CREATE TABLE datasets (
+      id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, label TEXT NOT NULL,
+      imported_at TEXT NOT NULL, row_count INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'dns',
+      UNIQUE(tenant, label)
+    );
+    CREATE TABLE events (
+      id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+      ts INTEGER, src_ip TEXT, src_port INTEGER, dst_ip TEXT, dst_port INTEGER, dst_host TEXT,
+      proto TEXT, duration_ms INTEGER, bytes_sent INTEGER, bytes_recv INTEGER, rcode TEXT, qtype TEXT,
+      dns_answers TEXT, method TEXT, uri TEXT, status INTEGER, user_agent TEXT,
+      tls_version TEXT, tls_cipher TEXT, tls_ja3 TEXT, tls_cert_subject TEXT, tls_cert_issuer TEXT,
+      src_zone TEXT, dst_zone TEXT, raw_line TEXT
+    );
+    CREATE INDEX idx_events_pair ON events(dataset_id, src_ip, dst_ip);
+    CREATE INDEX idx_events_host ON events(dataset_id, dst_host);
+    CREATE INDEX idx_events_ts ON events(dataset_id, ts);
+    CREATE VIRTUAL TABLE events_fts USING fts5(
+      src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line,
+      content='events', content_rowid='id', tokenize='trigram'
+    );
+    CREATE TRIGGER events_fts_ai AFTER INSERT ON events BEGIN
+      INSERT INTO events_fts(rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line)
+      VALUES (new.id, new.src_ip, new.dst_ip, new.dst_host, new.uri, new.user_agent, new.dns_answers, new.tls_ja3, new.tls_cert_subject, new.tls_cert_issuer, new.raw_line);
+    END;
+    INSERT INTO datasets (id, tenant, label, imported_at, row_count, kind) VALUES (1, 'acme', 'v3-events', '2026-01-01T00:00:00.000Z', 2, 'events');
+    INSERT INTO events (id, dataset_id, ts, src_ip, dst_ip, dst_host) VALUES (1, 1, 1767225600000, '10.0.0.1', '198.51.100.7', 'one.example');
+    INSERT INTO events (id, dataset_id, ts, src_ip, dst_ip, dst_host) VALUES (2, 1, 1767225601000, '10.0.0.2', '198.51.100.8', 'two.example');
+    PRAGMA user_version = 3;
+  `);
+  old.close();
+}
+
+test('openDb creates schema v4 with the network columns and filter indexes', (t) => {
+  const db = openDb(join(tempDir(t), 'fresh.db'));
+  try {
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 4);
+    const cols = (db.prepare('PRAGMA table_info(events)').all() as { name: string }[]).map((c) => c.name);
+    for (const name of NETWORK_TEST_COLUMNS) assert.ok(cols.includes(name), name);
+    const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events'").all() as { name: string }[]).map((r) => r.name);
+    for (const name of ['idx_events_action_ts', 'idx_events_app_ts', 'idx_events_rule_ts', 'idx_events_file_hash', 'idx_events_user', 'idx_events_flow_uid']) {
+      assert.ok(indexes.includes(name), name);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('openDb migrates v3 databases to v4, keeps rows and rebuilds FTS over the new columns', (t) => {
+  const path = join(tempDir(t), 'v3.db');
+  seedV3Database(path);
+  const hash = 'a'.repeat(64);
+  const db = openDb(path);
+  try {
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 4);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n, 2);
+    db.prepare("UPDATE events SET rule_name = 'deny-default', file_hash = ?, user_name = 'jsmith' WHERE id = 1").run(hash);
+    assert.equal(queryEvents(db, 'acme', { label: 'v3-events', q: 'deny-default' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'v3-events', q: hash.slice(0, 12) }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'v3-events', q: 'one.example' }).events.length, 1);
+
+    const newHash = 'b'.repeat(64);
+    const writer = new EventWriter(db, 1);
+    writer.add({
+      ts: 1767225602000, src_ip: '10.0.0.9', rule_name: 'fresh-rule', file_name: 'drop.bin', file_hash: newHash,
+      action: 'deny', dns_ttls: [60, 300], dns_rejected: 0, tls_sni_match: 1, user_name: 'bob', src_pkts: 3,
+    });
+    writer.flush();
+    const row = db.prepare('SELECT * FROM events WHERE file_hash = ?').get(newHash) as Record<string, unknown>;
+    assert.equal(row.action, 'deny');
+    assert.equal(row.dns_ttls, '[60,300]');
+    assert.equal(row.dns_rejected, 0);
+    assert.equal(row.tls_sni_match, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'v3-events', q: 'fresh-rule' }).events.length, 1);
+    db.prepare('UPDATE events SET rule_name = ? WHERE file_hash = ?').run('changed-rule', newHash);
+    assert.equal(queryEvents(db, 'acme', { label: 'v3-events', q: 'fresh-rule' }).events.length, 0);
+    assert.equal(queryEvents(db, 'acme', { label: 'v3-events', q: 'changed-rule' }).events.length, 1);
+    db.prepare('DELETE FROM events WHERE file_hash = ?').run(newHash);
+    assert.equal(queryEvents(db, 'acme', { label: 'v3-events', q: 'changed-rule' }).events.length, 0);
+  } finally {
+    db.close();
   }
 });
 

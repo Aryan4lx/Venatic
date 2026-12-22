@@ -36,6 +36,41 @@ export interface EventRow {
   tls_cert_issuer?: string | null; // tls server certificate
   src_zone?: string | null; // firewall interface name - log-carried, never invented
   dst_zone?: string | null;
+  // network verdict, policy, flow, file, TLS and auth fields (schema v4)
+  action?: string | null;
+  rule_id?: string | null;
+  rule_name?: string | null;
+  app?: string | null;
+  app_category?: string | null;
+  src_zone_role?: string | null;
+  dst_zone_role?: string | null;
+  user_name?: string | null;
+  session_id?: string | null;
+  threat_name?: string | null;
+  threat_type?: string | null;
+  severity?: string | null;
+  flow_uid?: string | null;
+  community_id?: string | null;
+  conn_state?: string | null;
+  history?: string | null;
+  src_pkts?: number | null;
+  dst_pkts?: number | null;
+  nat_src_ip?: string | null;
+  nat_dst_ip?: string | null;
+  nat_src_port?: number | null;
+  nat_dst_port?: number | null;
+  file_hash?: string | null;
+  file_name?: string | null;
+  mime_type?: string | null;
+  tls_ja3s?: string | null;
+  tls_validation?: string | null;
+  tls_sni_match?: number | null;
+  http_referrer?: string | null;
+  http_status_msg?: string | null;
+  dns_ttls?: number[] | null;
+  dns_rejected?: number | null;
+  auth_result?: string | null;
+  error_msg?: string | null;
   raw_line?: string | null; // original SIEM log line when imported from a wrapper CSV
 }
 
@@ -64,7 +99,7 @@ export function diffKindOf(ds: Dataset): DiffKind {
   throw new Error(`dataset '${ds.label}' is kind=${ds.kind} - only dns baselines and events datasets can be diffed`);
 }
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const BASE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS datasets (
@@ -173,7 +208,8 @@ const BASE_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_zeek_software_ip ON zeek_software(ip);
 `;
 
-const EVENT_SEARCH_SCHEMA = `
+// Schema v3 event search index - kept immutable for the v1/v2 -> v3 step.
+const EVENT_SEARCH_V3_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_events_src_ts ON events(dataset_id, src_ip, ts);
   CREATE INDEX IF NOT EXISTS idx_events_dst_ts ON events(dataset_id, dst_ip, ts);
   CREATE INDEX IF NOT EXISTS idx_events_port_ts ON events(dataset_id, dst_port, ts);
@@ -195,6 +231,48 @@ const EVENT_SEARCH_SCHEMA = `
     VALUES ('delete', old.id, old.src_ip, old.dst_ip, old.dst_host, old.uri, old.user_agent, old.dns_answers, old.tls_ja3, old.tls_cert_subject, old.tls_cert_issuer, old.raw_line);
     INSERT INTO events_fts(rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line)
     VALUES (new.id, new.src_ip, new.dst_ip, new.dst_host, new.uri, new.user_agent, new.dns_answers, new.tls_ja3, new.tls_cert_subject, new.tls_cert_issuer, new.raw_line);
+  END;
+`;
+
+const NETWORK_COLUMNS: [string, string][] = [
+  ['action', 'TEXT'], ['rule_id', 'TEXT'], ['rule_name', 'TEXT'], ['app', 'TEXT'], ['app_category', 'TEXT'],
+  ['src_zone_role', 'TEXT'], ['dst_zone_role', 'TEXT'], ['user_name', 'TEXT'], ['session_id', 'TEXT'],
+  ['threat_name', 'TEXT'], ['threat_type', 'TEXT'], ['severity', 'TEXT'],
+  ['flow_uid', 'TEXT'], ['community_id', 'TEXT'], ['conn_state', 'TEXT'], ['history', 'TEXT'],
+  ['src_pkts', 'INTEGER'], ['dst_pkts', 'INTEGER'],
+  ['nat_src_ip', 'TEXT'], ['nat_dst_ip', 'TEXT'], ['nat_src_port', 'INTEGER'], ['nat_dst_port', 'INTEGER'],
+  ['file_hash', 'TEXT'], ['file_name', 'TEXT'], ['mime_type', 'TEXT'],
+  ['tls_ja3s', 'TEXT'], ['tls_validation', 'TEXT'], ['tls_sni_match', 'INTEGER'],
+  ['http_referrer', 'TEXT'], ['http_status_msg', 'TEXT'],
+  ['dns_ttls', 'TEXT'], ['dns_rejected', 'INTEGER'],
+  ['auth_result', 'TEXT'], ['error_msg', 'TEXT'],
+];
+
+const EVENT_SEARCH_SCHEMA = `
+  CREATE INDEX IF NOT EXISTS idx_events_action_ts ON events(dataset_id, action, ts);
+  CREATE INDEX IF NOT EXISTS idx_events_app_ts ON events(dataset_id, app, ts);
+  CREATE INDEX IF NOT EXISTS idx_events_rule_ts ON events(dataset_id, rule_id, ts);
+  CREATE INDEX IF NOT EXISTS idx_events_file_hash ON events(dataset_id, file_hash);
+  CREATE INDEX IF NOT EXISTS idx_events_user ON events(dataset_id, user_name);
+  CREATE INDEX IF NOT EXISTS idx_events_flow_uid ON events(dataset_id, flow_uid);
+  CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line,
+    rule_name, threat_name, file_name, file_hash, user_name,
+    content='events', content_rowid='id', tokenize='trigram'
+  );
+  CREATE TRIGGER IF NOT EXISTS events_fts_ai AFTER INSERT ON events BEGIN
+    INSERT INTO events_fts(rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line, rule_name, threat_name, file_name, file_hash, user_name)
+    VALUES (new.id, new.src_ip, new.dst_ip, new.dst_host, new.uri, new.user_agent, new.dns_answers, new.tls_ja3, new.tls_cert_subject, new.tls_cert_issuer, new.raw_line, new.rule_name, new.threat_name, new.file_name, new.file_hash, new.user_name);
+  END;
+  CREATE TRIGGER IF NOT EXISTS events_fts_ad AFTER DELETE ON events BEGIN
+    INSERT INTO events_fts(events_fts, rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line, rule_name, threat_name, file_name, file_hash, user_name)
+    VALUES ('delete', old.id, old.src_ip, old.dst_ip, old.dst_host, old.uri, old.user_agent, old.dns_answers, old.tls_ja3, old.tls_cert_subject, old.tls_cert_issuer, old.raw_line, old.rule_name, old.threat_name, old.file_name, old.file_hash, old.user_name);
+  END;
+  CREATE TRIGGER IF NOT EXISTS events_fts_au AFTER UPDATE OF src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line, rule_name, threat_name, file_name, file_hash, user_name ON events BEGIN
+    INSERT INTO events_fts(events_fts, rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line, rule_name, threat_name, file_name, file_hash, user_name)
+    VALUES ('delete', old.id, old.src_ip, old.dst_ip, old.dst_host, old.uri, old.user_agent, old.dns_answers, old.tls_ja3, old.tls_cert_subject, old.tls_cert_issuer, old.raw_line, old.rule_name, old.threat_name, old.file_name, old.file_hash, old.user_name);
+    INSERT INTO events_fts(rowid, src_ip, dst_ip, dst_host, uri, user_agent, dns_answers, tls_ja3, tls_cert_subject, tls_cert_issuer, raw_line, rule_name, threat_name, file_name, file_hash, user_name)
+    VALUES (new.id, new.src_ip, new.dst_ip, new.dst_host, new.uri, new.user_agent, new.dns_answers, new.tls_ja3, new.tls_cert_subject, new.tls_cert_issuer, new.raw_line, new.rule_name, new.threat_name, new.file_name, new.file_hash, new.user_name);
   END;
 `;
 
@@ -222,7 +300,7 @@ function migrateDb(db: DatabaseSync): void {
       throw err;
     }
   }
-  if (version < SCHEMA_VERSION) {
+  if (version < 3) {
     db.exec('BEGIN');
     try {
       const ecols = db.prepare('PRAGMA table_info(events)').all() as Row[];
@@ -230,6 +308,24 @@ function migrateDb(db: DatabaseSync): void {
         ['tls_version', 'TEXT'], ['tls_cipher', 'TEXT'], ['tls_ja3', 'TEXT'],
         ['tls_cert_subject', 'TEXT'], ['tls_cert_issuer', 'TEXT'],
       ] as const) {
+        if (!ecols.some((col) => col.name === name)) db.exec(`ALTER TABLE events ADD COLUMN ${name} ${type}`);
+      }
+      db.exec('DROP TRIGGER IF EXISTS events_fts_ai; DROP TRIGGER IF EXISTS events_fts_ad; DROP TRIGGER IF EXISTS events_fts_au; DROP TABLE IF EXISTS events_fts;');
+      db.exec(EVENT_SEARCH_V3_SCHEMA);
+      db.exec("INSERT INTO events_fts(events_fts) VALUES('rebuild')");
+      db.exec('PRAGMA user_version = 3');
+      db.exec('COMMIT');
+      version = 3;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  if (version < 4) {
+    db.exec('BEGIN');
+    try {
+      const ecols = db.prepare('PRAGMA table_info(events)').all() as Row[];
+      for (const [name, type] of NETWORK_COLUMNS) {
         if (!ecols.some((col) => col.name === name)) db.exec(`ALTER TABLE events ADD COLUMN ${name} ${type}`);
       }
       db.exec('DROP TRIGGER IF EXISTS events_fts_ai; DROP TRIGGER IF EXISTS events_fts_ad; DROP TRIGGER IF EXISTS events_fts_au; DROP TABLE IF EXISTS events_fts;');
@@ -417,6 +513,43 @@ export class HostWriter {
   }
 }
 
+const EVENT_WRITE_COLUMNS = [
+  'dataset_id', 'ts', 'src_ip', 'src_port', 'dst_ip', 'dst_port', 'dst_host', 'proto', 'duration_ms',
+  'bytes_sent', 'bytes_recv', 'rcode', 'qtype', 'dns_answers', 'method', 'uri', 'status', 'user_agent',
+  'tls_version', 'tls_cipher', 'tls_ja3', 'tls_cert_subject', 'tls_cert_issuer', 'src_zone', 'dst_zone',
+  ...NETWORK_COLUMNS.map(([name]) => name), 'raw_line',
+] as const;
+
+function eventWriteValues(datasetId: number, r: EventRow): (string | number | null)[] {
+  const vals: Record<string, string | number | null> = {
+    dataset_id: datasetId, ts: r.ts ?? null, src_ip: r.src_ip ?? null, src_port: r.src_port ?? null,
+    dst_ip: r.dst_ip ?? null, dst_port: r.dst_port ?? null, dst_host: r.dst_host ?? null, proto: r.proto ?? null,
+    duration_ms: r.duration_ms ?? null, bytes_sent: r.bytes_sent ?? null, bytes_recv: r.bytes_recv ?? null,
+    rcode: r.rcode ?? null, qtype: r.qtype ?? null,
+    dns_answers: r.dns_answers ? JSON.stringify(r.dns_answers) : null,
+    method: r.method ?? null, uri: r.uri ?? null, status: r.status ?? null, user_agent: r.user_agent ?? null,
+    tls_version: r.tls_version ?? null, tls_cipher: r.tls_cipher ?? null, tls_ja3: r.tls_ja3 ?? null,
+    tls_cert_subject: r.tls_cert_subject ?? null, tls_cert_issuer: r.tls_cert_issuer ?? null,
+    src_zone: r.src_zone ?? null, dst_zone: r.dst_zone ?? null,
+    action: r.action ?? null, rule_id: r.rule_id ?? null, rule_name: r.rule_name ?? null,
+    app: r.app ?? null, app_category: r.app_category ?? null,
+    src_zone_role: r.src_zone_role ?? null, dst_zone_role: r.dst_zone_role ?? null,
+    user_name: r.user_name ?? null, session_id: r.session_id ?? null,
+    threat_name: r.threat_name ?? null, threat_type: r.threat_type ?? null, severity: r.severity ?? null,
+    flow_uid: r.flow_uid ?? null, community_id: r.community_id ?? null, conn_state: r.conn_state ?? null, history: r.history ?? null,
+    src_pkts: r.src_pkts ?? null, dst_pkts: r.dst_pkts ?? null,
+    nat_src_ip: r.nat_src_ip ?? null, nat_dst_ip: r.nat_dst_ip ?? null,
+    nat_src_port: r.nat_src_port ?? null, nat_dst_port: r.nat_dst_port ?? null,
+    file_hash: r.file_hash ?? null, file_name: r.file_name ?? null, mime_type: r.mime_type ?? null,
+    tls_ja3s: r.tls_ja3s ?? null, tls_validation: r.tls_validation ?? null, tls_sni_match: r.tls_sni_match ?? null,
+    http_referrer: r.http_referrer ?? null, http_status_msg: r.http_status_msg ?? null,
+    dns_ttls: r.dns_ttls ? JSON.stringify(r.dns_ttls) : null, dns_rejected: r.dns_rejected ?? null,
+    auth_result: r.auth_result ?? null, error_msg: r.error_msg ?? null,
+    raw_line: r.raw_line ?? null,
+  };
+  return EVENT_WRITE_COLUMNS.map((col) => vals[col] ?? null);
+}
+
 /** Buffered writer for events datasets - same batching pattern as HostWriter. */
 export class EventWriter {
   private stmt: StatementSync;
@@ -425,8 +558,7 @@ export class EventWriter {
 
   constructor(private db: DatabaseSync, private datasetId: number) {
     this.stmt = db.prepare(
-      `INSERT INTO events (dataset_id, ts, src_ip, src_port, dst_ip, dst_port, dst_host, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dns_answers, method, uri, status, user_agent, tls_version, tls_cipher, tls_ja3, tls_cert_subject, tls_cert_issuer, src_zone, dst_zone, raw_line)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO events (${EVENT_WRITE_COLUMNS.join(', ')}) VALUES (${EVENT_WRITE_COLUMNS.map(() => '?').join(', ')})`,
     );
   }
 
@@ -443,13 +575,7 @@ export class EventWriter {
     this.db.exec('BEGIN');
     try {
       for (const r of rows) {
-        this.stmt.run(
-          this.datasetId, r.ts ?? null, r.src_ip ?? null, r.src_port ?? null, r.dst_ip ?? null, r.dst_port ?? null,
-          r.dst_host ?? null, r.proto ?? null, r.duration_ms ?? null, r.bytes_sent ?? null, r.bytes_recv ?? null,
-          r.rcode ?? null, r.qtype ?? null, r.dns_answers ? JSON.stringify(r.dns_answers) : null, r.method ?? null, r.uri ?? null, r.status ?? null, r.user_agent ?? null,
-          r.tls_version ?? null, r.tls_cipher ?? null, r.tls_ja3 ?? null, r.tls_cert_subject ?? null, r.tls_cert_issuer ?? null,
-          r.src_zone ?? null, r.dst_zone ?? null, r.raw_line ?? null,
-        );
+        this.stmt.run(...eventWriteValues(this.datasetId, r));
       }
       this.db.exec('COMMIT');
     } catch (err) {
