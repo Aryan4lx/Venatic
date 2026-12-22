@@ -368,6 +368,24 @@ test('GET /api/hunt runs policy-anomaly across tenant events datasets', async ()
   }
 });
 
+test('GET /api/hunt runs smb-lateral on internal SMB fan-out', async () => {
+  const ds = createDataset(db, 'smb-test', 'smb1', 'events');
+  const w = new EventWriter(db, ds.id);
+  for (const dst of ['10.0.0.21', '10.0.0.22', '10.0.0.23']) {
+    w.add({ ts: 1000, src_ip: '10.0.0.77', dst_ip: dst, dst_port: 445, proto: 'tcp', app: 'smb', action: 'allow' });
+  }
+  w.flush();
+  try {
+    const res = await getJson('/api/hunt?tenant=smb-test&hunt=smb-lateral&label=smb1');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.findings.length, 1);
+    assert.equal(res.body.findings[0].src_ip, '10.0.0.77');
+    assert.equal(res.body.findings[0].distinctDsts, 3);
+  } finally {
+    deleteDataset(db, ds.id);
+  }
+});
+
 test('allow-list suppressions hide matching findings and are managed over the API', async () => {
   const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
   assert.equal(before.status, 200);

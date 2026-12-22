@@ -6,7 +6,7 @@ import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures, isol
 import { extractHostProfiles, standardizeRows, PROFILE_FEATURES } from './nn.js';
 import { hostRoles } from './netmap.js';
 import { isPrivateV4 } from './ranges.js';
-import type { DenySpikeFinding, ExfilAppFinding, PolicyAnomalyFinding } from './nethunts.js';
+import type { DenySpikeFinding, ExfilAppFinding, PolicyAnomalyFinding, SmbLateralFinding } from './nethunts.js';
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR;
 export const c = (color: 'green' | 'red' | 'yellow' | 'gray' | 'cyan', s: string): string => (useColor ? styleText(color, s) : s);
@@ -657,6 +657,17 @@ export function renderExfilApp(findings: ExfilAppFinding[], o: { json?: boolean 
     const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
     console.log(`${sev}  ${f.subject.padEnd(40)} ${formatBytes(f.sentBytes).padStart(10)} sent, ${f.flows} flow(s)`);
     console.log(`    ${c('gray', f.detail)}`);
+  }
+}
+
+export function renderSmbLateral(findings: SmbLateralFinding[], o: { json?: boolean }): void {
+  if (o.json) return void console.log(JSON.stringify(findings, null, 2));
+  if (!findings.length) return void console.log('no smb-lateral candidates');
+  console.log(`smb-lateral candidates: ${findings.length}\n`);
+  for (const f of findings) {
+    const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
+    console.log(`${sev}  ${f.src_ip.padEnd(40)} ${String(f.distinctDsts).padStart(3)} target(s), ${f.adminShareHits} admin-share hit(s)${f.fileActions.length ? ` [${f.fileActions.join(', ')}]` : ''}`);
+    console.log(`    targets: ${f.targets.join(', ')}`);
   }
 }
 

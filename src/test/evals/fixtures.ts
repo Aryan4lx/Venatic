@@ -762,4 +762,19 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       insertEvent(ctx.db, ds, { ts: 3000, src_ip: '10.0.0.66', dst_ip: '203.0.113.52', dst_port: 8443, proto: 'tcp', action: 'allow', rule_id: '77', rule_name: 'secret-egress', src_zone: 'inside', dst_zone: 'outside' });
     },
   },
+  {
+    hunt: 'smb-lateral',
+    explanation: 'A source touching three internal SMB targets and writing to ADMIN$ is flagged; a single SMB print-share hit stays quiet.',
+    adversarial: ['10.0.0.77'],
+    benign: ['10.0.0.5'],
+    params: { limit: '1' },
+    setup(ctx) {
+      const ds = events(ctx);
+      for (const dst of ['10.0.0.21', '10.0.0.22', '10.0.0.23']) {
+        insertEvent(ctx.db, ds, { ts: 1000, src_ip: '10.0.0.77', dst_ip: dst, dst_port: 445, proto: 'tcp', action: 'SMB_FILE_OPEN', app: 'smb' });
+      }
+      insertEvent(ctx.db, ds, { ts: 1100, src_ip: '10.0.0.77', dst_ip: '10.0.0.21', dst_port: 445, proto: 'tcp', action: 'SMB_FILE_WRITE', app: 'smb', file_name: '\\\\filesrv\\ADMIN$\\payload.bin' });
+      insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '10.0.0.30', dst_port: 445, proto: 'tcp', action: 'SMB_FILE_OPEN', app: 'smb', file_name: '\\\\print01\\PRINT$\\job.doc' });
+    },
+  },
 ];

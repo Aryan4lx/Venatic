@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, createDataset } from '../store.js';
-import { huntDenySpike, huntExfilApp, huntPolicyAnomaly, isExternalIp } from '../nethunts.js';
+import { huntDenySpike, huntExfilApp, huntPolicyAnomaly, huntSmbLateral, isExternalIp } from '../nethunts.js';
 import { executeHunt } from '../huntpayload.js';
 import { HUNT_CATALOG } from '../huntcatalog.js';
 
@@ -31,7 +31,7 @@ function withTempDb(fn: (db: DatabaseSync, ds: number, dbPath: string) => void |
 const insertEvent = (
   db: DatabaseSync,
   datasetId: number,
-  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; action?: string; dst_host?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string },
+  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; proto?: string; action?: string; dst_host?: string; file_name?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string },
 ): void => {
   const keys = Object.keys(row) as (keyof typeof row)[];
   db.prepare(`INSERT INTO events (dataset_id, ${keys.join(', ')}) VALUES (?, ${keys.map(() => '?').join(', ')})`)
@@ -188,6 +188,59 @@ test('policy-anomaly marks a new default rule with the combined score and respec
   });
 });
 
+test('smb-lateral flags an internal source touching three internal SMB targets', () => {
+  withTempDb((db, ds) => {
+    for (const dst of ['10.0.0.23', '10.0.0.21', '10.0.0.22']) {
+      insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.77', dst_ip: dst, dst_port: 445, proto: 'tcp', app: 'smb', action: 'allow' });
+    }
+    const findings = huntSmbLateral(db, ds, {});
+    assert.equal(findings.length, 1);
+    const f = findings[0];
+    assert.equal(f.hunt, 'smb-lateral');
+    assert.equal(f.subject, '10.0.0.77');
+    assert.equal(f.src_ip, '10.0.0.77');
+    assert.equal(f.distinctDsts, 3);
+    assert.deepEqual(f.targets, ['10.0.0.21', '10.0.0.22', '10.0.0.23']);
+    assert.equal(f.adminShareHits, 0);
+    assert.deepEqual(f.fileActions, []);
+    assert.equal(f.score, 55);
+    assert.match(f.detail, /3 internal SMB target\(s\), 0 admin-share hit/);
+  });
+});
+
+test('smb-lateral ignores external targets and requires more than two targets without an admin share', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 445, proto: 'tcp', app: 'smb' });
+    insertEvent(db, ds, { ts: 2, src_ip: '10.0.0.6', dst_ip: '10.0.0.21', dst_port: 445, proto: 'tcp', app: 'smb' });
+    insertEvent(db, ds, { ts: 3, src_ip: '10.0.0.6', dst_ip: '10.0.0.22', dst_port: 445, proto: 'tcp', app: 'smb' });
+    assert.deepEqual(huntSmbLateral(db, ds, {}), []);
+    assert.equal(huntSmbLateral(db, ds, { minTargets: 2 }).length, 1);
+  });
+});
+
+test('smb-lateral flags ADMIN$ writes on one target and scores admin-share multi-target higher', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1, src_ip: '10.0.0.8', dst_ip: '10.0.0.21', dst_port: 445, proto: 'tcp', app: 'smb', action: 'SMB_FILE_OPEN', file_name: '\\\\filesrv\\ADMIN$\\payload.bin' });
+    insertEvent(db, ds, { ts: 2, src_ip: '10.0.0.9', dst_ip: '10.0.0.21', dst_port: 445, proto: 'tcp', app: 'smb', action: 'SMB_FILE_OPEN', file_name: '\\\\filesrv\\C$\\a.txt' });
+    insertEvent(db, ds, { ts: 3, src_ip: '10.0.0.9', dst_ip: '10.0.0.22', dst_port: 445, proto: 'tcp', app: 'smb', action: 'SMB_FILE_WRITE', file_name: '\\\\filesrv\\IPC$\\b.txt' });
+    insertEvent(db, ds, { ts: 4, src_ip: '10.0.0.9', dst_ip: '10.0.0.22', dst_port: 445, proto: 'tcp', app: 'smb', action: 'SMB_FILE_OPEN', file_name: '\\\\filesrv\\C$\\b.txt' });
+    const findings = huntSmbLateral(db, ds, {});
+    assert.equal(findings.length, 2);
+    const single = findings.find((f) => f.src_ip === '10.0.0.8');
+    assert.ok(single);
+    assert.equal(single.adminShareHits, 1);
+    assert.equal(single.distinctDsts, 1);
+    assert.equal(single.score, 65);
+    assert.deepEqual(single.fileActions, ['SMB_FILE_OPEN']);
+    const multi = findings.find((f) => f.src_ip === '10.0.0.9');
+    assert.ok(multi);
+    assert.equal(multi.adminShareHits, 3);
+    assert.equal(multi.distinctDsts, 2);
+    assert.equal(multi.score, 75);
+    assert.deepEqual(multi.fileActions, ['SMB_FILE_OPEN', 'SMB_FILE_WRITE']);
+  });
+});
+
 test('every network family hunt executes through huntPayload', async () => {
   await withTempDb(async (db, ds, dbPath) => {
     insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, action: 'deny' });
@@ -195,6 +248,7 @@ test('every network family hunt executes through huntPayload', async () => {
     assert.ok(ids.includes('deny-spike'));
     assert.ok(ids.includes('exfil-app'));
     assert.ok(ids.includes('policy-anomaly'));
+    assert.ok(ids.includes('smb-lateral'));
     for (const id of ids) {
       const payload = await executeHunt(db, dbPath, 't1', new URLSearchParams({ hunt: id, label: 'events1', limit: '5' }));
       assert.ok(payload && typeof payload === 'object' && Array.isArray((payload as { findings?: unknown }).findings), `${id} returns findings array`);

@@ -153,6 +153,76 @@ export function huntExfilApp(
   return findings.slice(0, limit);
 }
 
+export interface SmbLateralFinding {
+  hunt: 'smb-lateral';
+  subject: string;
+  src_ip: string;
+  distinctDsts: number;
+  targets: string[];
+  adminShareHits: number;
+  fileActions: string[];
+  score: number;
+  detail: string;
+}
+
+function isInternalV4(ip: string | null): ip is string {
+  return !!ip && isIP(ip) === 4 && isPrivateV4(ip);
+}
+
+const ADMIN_SHARE_RE = /^(?:\\\\[^\\]+\\+)?(ADMIN\$|C\$|IPC\$)(\\|$)/i;
+
+export function huntSmbLateral(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { minTargets?: number; limit?: number } = {},
+): SmbLateralFinding[] {
+  const minTargets = Math.max(2, opts.minTargets ?? 3);
+  const limit = Math.max(1, opts.limit ?? 25);
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, file_name, action FROM events
+       WHERE dataset_id = ? AND (dst_port = 445 OR LOWER(app) = 'smb')
+         AND src_ip IS NOT NULL AND dst_ip IS NOT NULL AND src_ip != dst_ip`,
+    )
+    .all(datasetId) as Row[];
+  const groups = new Map<string, { targets: Set<string>; adminShareHits: number; fileActions: Set<string> }>();
+  for (const r of rows) {
+    const src = String(r.src_ip);
+    const dst = String(r.dst_ip);
+    if (!isInternalV4(src) || !isInternalV4(dst)) continue;
+    let g = groups.get(src);
+    if (!g) {
+      g = { targets: new Set<string>(), adminShareHits: 0, fileActions: new Set<string>() };
+      groups.set(src, g);
+    }
+    g.targets.add(dst);
+    const fileName = r.file_name === null ? null : String(r.file_name);
+    if (fileName !== null && ADMIN_SHARE_RE.test(fileName)) g.adminShareHits += 1;
+    if (fileName !== null && r.action !== null) g.fileActions.add(String(r.action));
+  }
+  const findings: SmbLateralFinding[] = [];
+  for (const [src, g] of groups) {
+    const distinctDsts = g.targets.size;
+    if (!(distinctDsts >= minTargets || g.adminShareHits >= 1)) continue;
+    const score = g.adminShareHits >= 1 ? (distinctDsts >= 2 ? 75 : 65) : 55;
+    const targets = [...g.targets].sort().slice(0, 10);
+    const fileActions = [...g.fileActions].sort();
+    findings.push({
+      hunt: 'smb-lateral',
+      subject: src,
+      src_ip: src,
+      distinctDsts,
+      targets,
+      adminShareHits: g.adminShareHits,
+      fileActions,
+      score,
+      detail: `${distinctDsts} internal SMB target(s), ${g.adminShareHits} admin-share hit(s)${fileActions.length ? ` (${fileActions.join(', ')})` : ''}`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.adminShareHits - a.adminShareHits || b.distinctDsts - a.distinctDsts || a.src_ip.localeCompare(b.src_ip));
+  return findings.slice(0, limit);
+}
+
 export interface PolicyAnomalyFinding {
   hunt: 'policy-anomaly';
   subject: string;

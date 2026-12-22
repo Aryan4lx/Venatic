@@ -178,6 +178,14 @@ function renderExfilApp(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)} &rarr; <b>${esc(r.dst_host || r.dst_ip)}</b></td><td>${esc(r.app || '-')}</td><td class="num">${fmtBytes(r.sentBytes)}</td><td class="num">${fmtBytes(r.recvBytes)}</td><td class="num">${r.ratio === Infinity ? 'one-way' : r.ratio.toFixed(1) + ':1'}</td><td class="num">${r.flows}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderSmbLateral(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Lateral SMB movement (${rows.length})`, `
+    <p class="hint">one internal source reaching many internal hosts on 445, or touching ADMIN$/C$/IPC$ - a lateral-movement pattern. Confirm host role before escalating.</p>
+    <table><tr><th>score</th><th>source</th><th class="num">targets</th><th>target list</th><th class="num">admin hits</th><th>file actions</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip)}</b></td><td class="num">${r.distinctDsts}</td><td class="hint">${esc((r.targets || []).join(', '))}</td><td class="num">${r.adminShareHits}</td><td>${esc((r.fileActions || []).join(', ') || '-')}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
 function renderPolicyAnomaly(rows) {
   if (!rows.length) return '';
   return huntSection(`Policy anomalies (${rows.length})`, `
@@ -228,6 +236,7 @@ const HUNT_RENDERERS = {
   'deny-spike': (r) => renderDenySpike(r.findings),
   'exfil-app': (r) => renderExfilApp(r.findings),
   'policy-anomaly': (r) => renderPolicyAnomaly(r.findings),
+  'smb-lateral': (r) => renderSmbLateral(r.findings),
   intel: (r) => renderIntelHits(r.findings),
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),

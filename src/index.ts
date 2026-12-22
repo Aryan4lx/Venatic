@@ -93,6 +93,7 @@ import {
   renderDenySpike,
   renderExfilApp,
   renderPolicyAnomaly,
+  renderSmbLateral,
   huntHeader,
   c,
   formatBytes,
@@ -106,7 +107,7 @@ import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanPr
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
-import { huntDenySpike, huntExfilApp, huntPolicyAnomaly } from './nethunts.js';
+import { huntDenySpike, huntExfilApp, huntPolicyAnomaly, huntSmbLateral } from './nethunts.js';
 import { huntGaps } from './gaps.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -385,6 +386,7 @@ interface HuntOpts {
   minPorts?: string;
   minBytes?: string;
   ratio?: string;
+  minTargets?: string;
   by?: string;
   from?: string;
   to?: string;
@@ -791,6 +793,12 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'policy-anomaly':
         renderPolicyAnomaly(keep('policy-anomaly', huntPolicyAnomaly(db, ds.id, { limit })), opts);
+        break;
+      case 'smb-lateral':
+        renderSmbLateral(keep('smb-lateral', huntSmbLateral(db, ds.id, {
+          minTargets: o.minTargets ? parseInt(o.minTargets, 10) : undefined,
+          limit,
+        })), opts);
         break;
       case 'policy': {
         const findings = keep('policy', huntPolicy(db, tenant, ds.id, { limit }));
@@ -1843,6 +1851,7 @@ program
   .option('--min-ports <n>', 'deny-spike: min distinct denied ports per source (default 8)')
   .option('--min-bytes <n>', 'exfil-app: min upload bytes per flow (default 10000000)')
   .option('--ratio <x>', 'exfil-app: min sent/recv ratio (default 3)')
+  .option('--min-targets <n>', 'smb-lateral: min distinct internal targets (default 3)')
   .option('--by <side>', 'volume: rank by src or dst hosts (default src)')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((name: string, o: HuntOpts) => cmdHunt(name, o));

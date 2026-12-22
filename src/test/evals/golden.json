@@ -749,5 +749,28 @@
     ],
     "tp": 1,
     "fp": 0
+  },
+  "smb-lateral": {
+    "findings": [
+      {
+        "hunt": "smb-lateral",
+        "subject": "10.0.0.77",
+        "src_ip": "10.0.0.77",
+        "distinctDsts": 3,
+        "targets": [
+          "10.0.0.21",
+          "10.0.0.22",
+          "10.0.0.23"
+        ],
+        "adminShareHits": 1,
+        "fileActions": [
+          "SMB_FILE_WRITE"
+        ],
+        "score": 75,
+        "detail": "3 internal SMB target(s), 1 admin-share hit(s) (SMB_FILE_WRITE)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
   }
 }

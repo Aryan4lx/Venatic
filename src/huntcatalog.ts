@@ -40,6 +40,7 @@ export type HuntRendererKey =
   | 'deny-spike'
   | 'exfil-app'
   | 'policy-anomaly'
+  | 'smb-lateral'
   | 'ensemble'
   | 'custom'
   | 'queue-only';
@@ -749,6 +750,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'medium',
     optionsHelp: '--limit',
+  },
+  {
+    id: 'smb-lateral',
+    label: 'Lateral SMB movement',
+    family: 'network',
+    purpose: 'Internal hosts fanning out over SMB to multiple targets or writing to admin shares.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'smb-lateral',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '--min-targets, --limit',
   },
   {
     id: 'ensemble',
