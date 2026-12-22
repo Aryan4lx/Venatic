@@ -146,6 +146,7 @@
   #threshListOut td:nth-child(2), #threshListOut td:nth-child(3) { white-space: nowrap; }
   #fbListOut td:nth-child(3) code { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
   #fbListOut td:nth-child(2), #fbListOut td:nth-child(4), #fbListOut td:nth-child(6), #fbListOut td:nth-child(7) { white-space: nowrap; }
+  #iobListOut td:last-child, #iobListOut th:last-child, #iobListOut td:nth-child(7), #iobListOut td:nth-child(4) code, #iobEvalOut td:last-child { white-space: nowrap; }
   .note-badge.fb-confirmed { color: var(--green); }
   .note-badge.fb-false-positive { color: var(--red); }
   .note-badge.fb-needs-follow-up { color: var(--yellow); }

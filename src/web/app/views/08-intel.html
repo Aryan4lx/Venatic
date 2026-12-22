@@ -29,5 +29,42 @@
     </div>
     <div id="intelScanOut" aria-live="polite"></div>
     <div id="intelListOut"></div>
+    <h2>Behavior indicators (IOB)</h2>
+    <p class="hint">Reusable behavior sequences for this tenant: each runs an existing hunt with fixed parameters and a minimum score, then tags matching findings. Evaluating is advisory - it never changes hunt history or dispositions.</p>
+    <form id="iobForm" class="form">
+      <label for="iobName">name</label>
+      <div><input id="iobName" type="text" required maxlength="80" placeholder="e.g. periodic C2 beaconing">
+        <span class="help" tabindex="0" title="Unique per tenant, case-insensitive. Use edit on an existing indicator and save to overwrite it.">?</span></div>
+      <label for="iobHunt">hunt</label>
+      <div><select id="iobHunt" required></select>
+        <span class="help" tabindex="0" title="Detector the indicator runs with the fixed parameters below. Ensemble and cluster hunts cannot be behavior indicators.">?</span></div>
+      <label for="iobParams">params</label>
+      <div><input id="iobParams" type="text" placeholder='JSON object, e.g. {"min-conns": 10}'>
+        <span class="help" tabindex="0" title="Optional JSON object of hunt parameters; keys must be parameters the selected hunt supports. Leave empty for the hunt defaults.">?</span></div>
+      <label for="iobMinScore">min score</label>
+      <div><input id="iobMinScore" type="number" min="0" max="100" step="1" placeholder="0-100, optional">
+        <span class="help" tabindex="0" title="Findings scoring below this are counted separately and left out of the matches. Leave empty to keep every finding the hunt returns.">?</span></div>
+      <label for="iobDescription">description</label>
+      <div><input id="iobDescription" type="text" required maxlength="1000" placeholder="what behavior this models and why it matters">
+        <span class="help" tabindex="0" title="Required explanation of the behavior sequence the indicator models.">?</span></div>
+      <label for="iobRefs">references</label>
+      <div><input id="iobRefs" type="text" placeholder="T1071.001, ticket 42, https://...">
+        <span class="help" tabindex="0" title="Optional comma-separated references (max 10), such as ATT&amp;CK technique IDs or source links.">?</span></div>
+      <label for="iobEnabled">enabled</label>
+      <div><input id="iobEnabled" type="checkbox" checked> <span class="hint">include in evaluate</span>
+        <span class="help" tabindex="0" title="Disabled indicators stay saved but are skipped when evaluating.">?</span></div>
+      <div></div>
+      <div><button class="primary" type="submit" id="iobSave">Add behavior indicator</button> <button id="iobCancel" type="button" hidden>Cancel edit</button></div>
+    </form>
+    <div id="iobOut" aria-live="polite"></div>
+    <div class="toolbar">
+      <label class="lbl" for="iobDs">evaluate dataset</label>
+      <select id="iobDs"></select>
+      <button id="runIobEval" class="primary" type="button">Evaluate indicators</button>
+      <span class="help" tabindex="0" title="Runs every enabled behavior indicator for this tenant against the selected event dataset and lists matching findings with the indicators that tagged them.">?</span>
+      <button id="refreshIob" type="button">Refresh indicators</button>
+    </div>
+    <div id="iobEvalOut" aria-live="polite"></div>
+    <div id="iobListOut"></div>
   </section>
 

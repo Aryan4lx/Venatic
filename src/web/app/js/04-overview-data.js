@@ -239,8 +239,10 @@ async function loadTenants(tenantOverride = null) {
     fillSelect($('protoTrainDs'), []);
     fillSelect($('protoScanDs'), []);
     fillSelect($('intelDs'), []);
+    fillSelect($('iobDs'), []);
     fillSelect($('evDs'), []);
-    for (const id of ['diffOut', 'diffExportOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'coverageOut', 'invOut', 'evOut', 'intelListOut', 'intelScanOut', 'intelOut', 'protoTrainOut', 'protoScanOut', 'modelStatusOut', 'trainOut', 'linesTrainOut']) setHtml($(id), '');
+    resetIobForm();
+    for (const id of ['diffOut', 'diffExportOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'coverageOut', 'invOut', 'evOut', 'intelListOut', 'intelScanOut', 'intelOut', 'iobListOut', 'iobEvalOut', 'iobOut', 'protoTrainOut', 'protoScanOut', 'modelStatusOut', 'trainOut', 'linesTrainOut']) setHtml($(id), '');
     restoreEventFilters();
     $('trainForm').querySelector('button').disabled = true;
     $('linesTrainForm').querySelector('button').disabled = true;
@@ -297,7 +299,8 @@ async function loadDatasets(preferredLabel = null) {
   fillSelect($('protoTrainDs'), prefixes, (a) => a[0].label);
   fillSelect($('protoScanDs'), prefixes, (a) => a[0].label);
   fillSelect($('evDs'), events, () => activeLabel);
-  for (const id of ['diffOut', 'diffExportOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'coverageOut', 'invOut', 'evOut', 'intelOut', 'intelScanOut', 'trainOut', 'linesTrainOut', 'protoScanOut', 'modelStatusOut']) setHtml($(id), '');
+  fillSelect($('iobDs'), events, () => activeLabel);
+  for (const id of ['diffOut', 'diffExportOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'coverageOut', 'invOut', 'evOut', 'intelOut', 'intelScanOut', 'iobOut', 'iobEvalOut', 'trainOut', 'linesTrainOut', 'protoScanOut', 'modelStatusOut']) setHtml($(id), '');
   renderScheduleLabelOptions(events.map((d) => d.label));
   $('trainForm').querySelector('button').disabled = !events.length;
   $('linesTrainForm').querySelector('button').disabled = !events.length;
@@ -329,6 +332,7 @@ async function loadDatasets(preferredLabel = null) {
   loadFeedback();
   loadBook();
   loadIntel();
+  loadIobs();
   loadSchedules();
   loadJobs();
   loadModels();
@@ -395,7 +399,7 @@ function renderDsList(dss) {
     setBusy(b, true);
     try {
       const r = await apiPost('/api/datasets/delete', { tenant: state.tenant, label });
-      for (const id of ['diffOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'invOut', 'coverageOut', 'trainOut', 'linesTrainOut', 'evOut', 'intelOut', 'intelScanOut']) setHtml($(id), '');
+      for (const id of ['diffOut', 'huntOut', 'briefOut', 'netOut', 'baselineOut', 'driftOut', 'invOut', 'coverageOut', 'trainOut', 'linesTrainOut', 'evOut', 'intelOut', 'intelScanOut', 'iobOut', 'iobEvalOut']) setHtml($(id), '');
       await loadTenants();
       syncRoute('replace');
       setHtml($('dsMsg'), `<div class="ok">removed dataset '${esc(r.label)}' (${r.rows.toLocaleString()} rows, kind ${esc(r.kind)})</div>`);

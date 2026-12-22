@@ -25,7 +25,7 @@ function applyHuntCatalog(catalog) {
   const fill = (sel, opts = {}) => {
     if (!sel) return;
     const cur = sel.value;
-    const rows = catalog.filter((h) => !opts.scoredOnly || h.supportsThresholds);
+    const rows = catalog.filter((h) => (!opts.scoredOnly || h.supportsThresholds) && !(opts.exclude ?? []).includes(h.id));
     const all = opts.all ? '<option value="*">all hunts (*)</option>' : '';
     setHtml(sel, all + rows.map((h) => `<option value="${esc(h.id)}" title="${esc(h.label)} - ${esc(h.purpose)}">${esc(h.id)}</option>`).join(''));
     if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
@@ -34,6 +34,7 @@ function applyHuntCatalog(catalog) {
   fill($('fbHunt'), { all: true });
   fill($('threshHunt'), { scoredOnly: true });
   fill($('schedHunt'));
+  fill($('iobHunt'), { exclude: ['ensemble', 'dns-clusters'] });
 }
 
 async function loadHuntCatalog() {
