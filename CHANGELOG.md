@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Syslog parsing for Palo Alto PAN-OS, Check Point, Juniper SRX and Cisco ASA deny/teardown fields.
 - Seven network hunts: `deny-spike`, `exfil-app`, `policy-anomaly`, `smb-lateral`, `network-auth`, `file-intel` and `tls-anomaly` (48 built-in hunts total), each with renderer, CLI, API, eval fixture and tests.
 - SHA-256 intel indicators and file-hash scanning (`intel-add`, `intel-import`, `hunt file-intel`).
+- LLM briefing accepts a base OpenAI-compatible API URI or full `/chat/completions` endpoint via `THREATHUNT_LLM_URL` or `serve --llm-url`; `THREATHUNT_LLM_MODEL` is optional and auto-discovered from `/models` when unset, with optional Bearer auth via `THREATHUNT_LLM_API_KEY` or `serve --llm-api-key`.
 - Automatic pre-migration backup with 3-file rotation and restore refusal for databases with open handles (including a live dashboard server).
 - Graceful SIGINT/SIGTERM shutdown for `venatic serve`, plus service templates in `docs/SERVICE_TEMPLATES.md`.
 - Release workflow (`.github/workflows/release.yml`): pushing a `v*` tag verifies the tag matches `package.json`, runs `npm run check`, builds the `npm pack` tarball, writes `SHA256SUMS.txt` with `sha256sum`, and creates a GitHub Release with auto-generated notes.

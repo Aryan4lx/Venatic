@@ -2410,9 +2410,15 @@ program
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .option('--no-open', "don't open the browser automatically")
   .option('--password <pw>', 'require this password for dashboard API calls (env VENATIC_PASSWORD also works)', process.env.VENATIC_PASSWORD)
-  .action(async (o: { port: string; db?: string; password?: string }) => {
+  .option('--llm-url <url>', 'OpenAI-compatible LLM base API URI or /chat/completions endpoint (env THREATHUNT_LLM_URL)')
+  .option('--llm-model <model>', 'LLM model id; discovered from /models when omitted (env THREATHUNT_LLM_MODEL)')
+  .option('--llm-api-key <key>', 'Bearer token for the LLM endpoint (prefer env THREATHUNT_LLM_API_KEY)')
+  .action(async (o: { port: string; db?: string; password?: string; llmUrl?: string; llmModel?: string; llmApiKey?: string }) => {
     const port = Number(o.port);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid port '${o.port}'`);
+    if (o.llmUrl) process.env.THREATHUNT_LLM_URL = o.llmUrl;
+    if (o.llmModel) process.env.THREATHUNT_LLM_MODEL = o.llmModel;
+    if (o.llmApiKey) process.env.THREATHUNT_LLM_API_KEY = o.llmApiKey;
     const { url, close } = await startServe({ db: o.db, port, password: o.password });
     console.log(`venatic dashboard running at ${url} (Ctrl+C to stop)`);
     installShutdownHandlers(close);

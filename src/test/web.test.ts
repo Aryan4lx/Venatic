@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, deleteDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
 import { eventsCsv, EVENT_CSV_COLUMNS, type EventRow } from '../events.js';
-import { installShutdownHandlers, startServe, sweepStaleStage, callLlm, briefingEndpointAllowed } from '../web/server.js';
+import { installShutdownHandlers, startServe, sweepStaleStage, callLlm, briefingEndpointAllowed, normalizeLlmEndpoint } from '../web/server.js';
 import { HUNT_CATALOG, HUNT_NAMES } from '../huntcatalog.js';
 import { addIntel } from '../intel.js';
 
@@ -1612,6 +1612,98 @@ test('briefingEndpointAllowed accepts loopback http(s) endpoints only', () => {
   assert.equal(briefingEndpointAllowed('not a url'), false);
 });
 
+test('normalizeLlmEndpoint accepts base API URIs and full chat-completions endpoints', () => {
+  assert.equal(normalizeLlmEndpoint('http://127.0.0.1:8080'), 'http://127.0.0.1:8080/v1/chat/completions');
+  assert.equal(normalizeLlmEndpoint('http://127.0.0.1:8080/v1/'), 'http://127.0.0.1:8080/v1/chat/completions');
+  assert.equal(normalizeLlmEndpoint('http://127.0.0.1:8080/v1/chat/completions'), 'http://127.0.0.1:8080/v1/chat/completions');
+  assert.equal(normalizeLlmEndpoint('https://example.com/api/v1'), 'https://example.com/api/v1/chat/completions');
+  assert.throws(() => normalizeLlmEndpoint('ftp://example.com'), /http or https/);
+  assert.throws(() => normalizeLlmEndpoint('not a url'), /not a valid URL/);
+});
+
+test('POST /api/brief accepts a base API URI, discovers the model when unset and sends the API key', async () => {
+  const http = await import('node:http');
+  const seen: Array<{ method?: string; url?: string; auth?: string; body?: string }> = [];
+  const mock = http.createServer((req, res) => {
+    let data = '';
+    req.on('data', (c) => { data += c; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: data });
+      res.setHeader('content-type', 'application/json');
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.end(JSON.stringify({ data: [{ id: 'discovered-model' }] }));
+      } else if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        res.end(JSON.stringify({ choices: [{ message: { content: 'DISCOVERED BRIEF' } }] }));
+      } else {
+        res.statusCode = 404;
+        res.end('{}');
+      }
+    });
+  });
+  await new Promise<void>((res) => mock.listen(0, '127.0.0.1', res));
+  const mockUrl = `http://127.0.0.1:${(mock.address() as import('node:net').AddressInfo).port}`;
+  const brief = await startBriefServer();
+  const saved = {
+    url: process.env.THREATHUNT_LLM_URL,
+    model: process.env.THREATHUNT_LLM_MODEL,
+    key: process.env.THREATHUNT_LLM_API_KEY,
+  };
+  process.env.THREATHUNT_LLM_URL = `${mockUrl}/v1`;
+  delete process.env.THREATHUNT_LLM_MODEL;
+  process.env.THREATHUNT_LLM_API_KEY = 'test-key';
+  try {
+    const prev = await fetch(`${brief.url}/api/brief/preview`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tenant: 'acme', datasetLabel: 'week2', rows: briefRows }),
+    });
+    const preview = await prev.json() as any;
+    assert.equal(prev.status, 200, preview.error);
+    assert.equal(preview.model, 'auto');
+    assert.equal(seen.length, 0, 'preview does not contact the LLM');
+
+    const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+    assert.equal(status, 200, body.error);
+    assert.equal(body.brief, 'DISCOVERED BRIEF');
+    assert.equal(body.model, 'discovered-model');
+    const modelsReq = seen.find((r) => r.url === '/v1/models');
+    assert.ok(modelsReq, 'models endpoint queried');
+    assert.equal(modelsReq.method, 'GET');
+    assert.equal(modelsReq.auth, 'Bearer test-key');
+    const chatReq = seen.find((r) => r.url === '/v1/chat/completions');
+    assert.ok(chatReq, 'chat endpoint queried');
+    assert.equal(chatReq.auth, 'Bearer test-key');
+    assert.equal(JSON.parse(chatReq.body ?? '{}').model, 'discovered-model');
+  } finally {
+    if (saved.url === undefined) delete process.env.THREATHUNT_LLM_URL; else process.env.THREATHUNT_LLM_URL = saved.url;
+    if (saved.model === undefined) delete process.env.THREATHUNT_LLM_MODEL; else process.env.THREATHUNT_LLM_MODEL = saved.model;
+    if (saved.key === undefined) delete process.env.THREATHUNT_LLM_API_KEY; else process.env.THREATHUNT_LLM_API_KEY = saved.key;
+    brief.close();
+    mock.close();
+  }
+});
+
+test('POST /api/brief maps model discovery failures to 502', async () => {
+  const http = await import('node:http');
+  const mock = http.createServer((_req, res) => { res.statusCode = 500; res.end('boom'); });
+  await new Promise<void>((res) => mock.listen(0, '127.0.0.1', res));
+  const mockUrl = `http://127.0.0.1:${(mock.address() as import('node:net').AddressInfo).port}`;
+  const brief = await startBriefServer();
+  const saved = { url: process.env.THREATHUNT_LLM_URL, model: process.env.THREATHUNT_LLM_MODEL, key: process.env.THREATHUNT_LLM_API_KEY };
+  process.env.THREATHUNT_LLM_URL = `${mockUrl}/v1`;
+  delete process.env.THREATHUNT_LLM_MODEL;
+  try {
+    const { status, body } = await postBrief(brief.url, { tenant: 'acme', datasetLabel: 'week2', rows: briefRows });
+    assert.equal(status, 502);
+    assert.match(body.error, /llm model discovery failed/);
+  } finally {
+    if (saved.url === undefined) delete process.env.THREATHUNT_LLM_URL; else process.env.THREATHUNT_LLM_URL = saved.url;
+    if (saved.model === undefined) delete process.env.THREATHUNT_LLM_MODEL; else process.env.THREATHUNT_LLM_MODEL = saved.model;
+    if (saved.key === undefined) delete process.env.THREATHUNT_LLM_API_KEY; else process.env.THREATHUNT_LLM_API_KEY = saved.key;
+    brief.close();
+    mock.close();
+  }
+});
+
 test('POST /api/brief rejects non-loopback LLM endpoints unless explicitly opted in', async () => {
   await withLlmEnv(async () => {
     const brief = await startBriefServer();
@@ -1654,7 +1746,7 @@ test('POST /api/brief allows a non-loopback endpoint once THREATHUNT_LLM_ALLOW_R
   });
 });
 
-test('POST /api/brief without LLM env vars returns 400 naming both vars', async () => {
+test('POST /api/brief without LLM URL returns 400 naming the URL variable and optional model', async () => {
   const brief = await startBriefServer();
   const hadUrl = process.env.THREATHUNT_LLM_URL;
   const hadModel = process.env.THREATHUNT_LLM_MODEL;

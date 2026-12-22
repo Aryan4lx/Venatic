@@ -635,12 +635,16 @@ would be sent to an OpenAI-compatible chat completions endpoint: only `hunt`,
 `subject`, `score` and `detail` from the first 100 triage-queue rows, with
 options to mask IPv4 addresses or omit detail text. Nothing is sent until you
 click Send, and the result is labelled as an untrusted suggestion to verify
-against raw events. It is disabled unless `THREATHUNT_LLM_URL` and
-`THREATHUNT_LLM_MODEL` are set on the server process. By default the endpoint
-must be loopback (`localhost`, `127.0.0.1`, or `::1`) so findings stay on the
-machine. To send findings JSON to a remote endpoint, explicitly set
-`THREATHUNT_LLM_ALLOW_REMOTE=1`; only do that when you intend findings to leave
-the machine. Requests time out after 120 seconds. The same boundary powers the
+against raw events. It is disabled unless `THREATHUNT_LLM_URL` points at an OpenAI-compatible API:
+either a base URI such as `http://127.0.0.1:<port>/v1` or a full
+`/v1/chat/completions` endpoint. `THREATHUNT_LLM_MODEL` is optional; if unset,
+Venatic discovers the first model id from the endpoint's `/models` route.
+`THREATHUNT_LLM_API_KEY` is optional and sent as a Bearer token. The same
+values can be passed to `venatic serve` as `--llm-url`, `--llm-model` and
+`--llm-api-key`. By default the endpoint must be loopback (`localhost`,
+`127.0.0.1`, or `::1`) so findings stay on the machine. To send findings JSON
+to a remote endpoint, explicitly set `THREATHUNT_LLM_ALLOW_REMOTE=1`; only do
+that when you intend findings to leave the machine. Requests time out after 120 seconds. The same boundary powers the
 Suggest next step action on Finding evidence and on hunting-book playbooks,
 which sends only the finding or the playbook steps (after allowlisting, IPv4
 masking and optional detail/note omission), previews the exact prompt first,

@@ -43,9 +43,13 @@ Manual 1-5 scores: grounding, threat ranking, noise explanation, actionability
 
 ## Run status
 
-The script requires a configured model (`THREATHUNT_LLM_URL` and
-`THREATHUNT_LLM_MODEL`; loopback by default) and makes one call. No baseline
-model run is recorded yet: the local Qwen3.5-9B server at `127.0.0.1:8080` was
-down when this harness was added (2026-12-19), and no cloud endpoint is used
-for case-like data by default. Run `npm run eval:brief` when the local server is
-up and record the model name, date, and manual scores here.
+The script requires a configured OpenAI-compatible endpoint
+(`THREATHUNT_LLM_URL`; loopback by default) and makes one chat-completions
+call. The endpoint may be a base API URI such as `http://127.0.0.1:<port>/v1`
+or a full `/v1/chat/completions` URL. `THREATHUNT_LLM_MODEL` is optional: when it
+is set it is sent as the model id; when omitted, the script and dashboard use
+the first id returned by the endpoint's `/models` route. `THREATHUNT_LLM_API_KEY`
+is optional and sent as a Bearer token. No baseline model run is recorded yet;
+no cloud endpoint is used for case-like data by default. Run
+`npm run eval:brief` against your configured endpoint and record the model
+name, date, and manual scores here.

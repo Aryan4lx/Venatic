@@ -295,12 +295,67 @@ function httpErr(statusCode: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export async function callLlm(endpoint: string, model: string, prompt: string, timeoutMs = 120000): Promise<string> {
+const LLM_AUTO_MODEL = 'auto';
+
+export function normalizeLlmEndpoint(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error('THREATHUNT_LLM_URL is not a valid URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('THREATHUNT_LLM_URL must use http or https');
+  }
+  let path = url.pathname.replace(/\/+$/, '');
+  if (!path.endsWith('/chat/completions')) {
+    path = path === '' ? '/v1/chat/completions' : `${path}/chat/completions`;
+  }
+  url.pathname = path;
+  url.search = '';
+  url.hash = '';
+  return url.toString();
+}
+
+function modelsEndpointFor(endpoint: string): string {
+  const url = new URL(endpoint);
+  url.pathname = url.pathname.replace(/\/chat\/completions$/, '/models');
+  return url.toString();
+}
+
+export async function resolveLlmModel(endpoint: string, apiKey = process.env.THREATHUNT_LLM_API_KEY): Promise<string> {
+  const modelsUrl = modelsEndpointFor(endpoint);
+  const headers: Record<string, string> = {};
+  if (apiKey?.trim()) headers.authorization = `Bearer ${apiKey.trim()}`;
+  let res: Response;
+  try {
+    res = await fetch(modelsUrl, { headers, signal: AbortSignal.timeout(15000) });
+  } catch (err) {
+    throw httpErr(502, `llm model discovery failed: ${err instanceof Error ? err.message : String(err)} (${modelsUrl})`);
+  }
+  if (!res.ok) throw httpErr(502, `llm model discovery failed: HTTP ${res.status} from ${modelsUrl}`);
+  let parsed: { data?: Array<{ id?: unknown; name?: unknown }>; models?: Array<{ id?: unknown; name?: unknown }> };
+  try {
+    parsed = await res.json() as typeof parsed;
+  } catch {
+    throw httpErr(502, `llm model discovery failed: non-JSON response from ${modelsUrl}`);
+  }
+  const entries = Array.isArray(parsed.data) ? parsed.data : Array.isArray(parsed.models) ? parsed.models : [];
+  for (const entry of entries) {
+    const id = entry?.id ?? entry?.name;
+    if (typeof id === 'string' && id.trim()) return id.trim();
+  }
+  throw httpErr(502, `llm model discovery failed: no model id in response from ${modelsUrl}; set THREATHUNT_LLM_MODEL`);
+}
+
+export async function callLlm(endpoint: string, model: string, prompt: string, timeoutMs = 120000, apiKey = process.env.THREATHUNT_LLM_API_KEY): Promise<string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (apiKey?.trim()) headers.authorization = `Bearer ${apiKey.trim()}`;
   let res: Response;
   try {
     res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.2 }),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -331,15 +386,6 @@ export function briefingEndpointAllowed(endpoint: string): boolean {
 }
 
 function assertBriefEndpointAllowed(endpoint: string): void {
-  let url: URL;
-  try {
-    url = new URL(endpoint);
-  } catch {
-    throw new Error('THREATHUNT_LLM_URL is not a valid URL');
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error('THREATHUNT_LLM_URL must use http or https');
-  }
   if (!briefingEndpointAllowed(endpoint) && process.env.THREATHUNT_LLM_ALLOW_REMOTE !== '1') {
     throw new Error('briefing endpoint must be loopback (localhost, 127.0.0.1, ::1) - set THREATHUNT_LLM_ALLOW_REMOTE=1 to allow sending findings to a remote endpoint');
   }
@@ -410,9 +456,10 @@ function endpointDisplay(endpoint: string): { host: string; loopback: boolean } 
 }
 
 export function prepareBrief(b: BriefBody): PreparedBrief {
-  const endpoint = process.env.THREATHUNT_LLM_URL;
-  const model = process.env.THREATHUNT_LLM_MODEL;
-  if (!endpoint || !model) throw new Error('briefing not configured - set THREATHUNT_LLM_URL and THREATHUNT_LLM_MODEL');
+  const rawEndpoint = process.env.THREATHUNT_LLM_URL?.trim();
+  if (!rawEndpoint) throw new Error('briefing not configured - set THREATHUNT_LLM_URL (THREATHUNT_LLM_MODEL is optional; discovered from the API when unset)');
+  const endpoint = normalizeLlmEndpoint(rawEndpoint);
+  const model = process.env.THREATHUNT_LLM_MODEL?.trim() || LLM_AUTO_MODEL;
   assertBriefEndpointAllowed(endpoint);
   const mode = briefMode(b.mode);
   const rows = Array.isArray(b.rows) ? b.rows : [];
@@ -481,8 +528,9 @@ function handleBriefPreview(b: BriefBody): BriefPreview {
 
 async function handleBrief(b: BriefBody): Promise<unknown> {
   const p = prepareBrief(b);
-  const brief = await callLlm(p.endpoint, p.model, p.prompt);
-  return { brief, model: p.model, mode: p.mode, generated_at: new Date().toISOString() };
+  const model = p.model === LLM_AUTO_MODEL ? await resolveLlmModel(p.endpoint) : p.model;
+  const brief = await callLlm(p.endpoint, model, p.prompt);
+  return { brief, model, mode: p.mode, generated_at: new Date().toISOString() };
 }
 
 function sendFile(res: ServerResponse, path: string, type: string): void {
