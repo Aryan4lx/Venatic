@@ -90,6 +90,31 @@ test('formatEvidence Markdown table cells escape pipes and newlines', () => {
   assert.ok(!md.includes('a|b\nnext'));
 });
 
+test('formatEvidence ipynb exports a pinned, read-only pivot seed notebook', async () => {
+  const out = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'finding', format: 'ipynb', finding, rawLimit: 1 });
+  assert.equal(out.format, 'ipynb');
+  assert.equal(out.filename, 'venatic-evidence-acme-ev1-finding.ipynb');
+  const nb = JSON.parse(out.body) as { nbformat: number; cells: { cell_type: string; source: string[]; outputs?: unknown[] }[] };
+  assert.equal(nb.nbformat, 4);
+  const text = nb.cells.map((c) => c.source.join('')).join('\n');
+  assert.equal(nb.cells[0].cell_type, 'markdown');
+  assert.match(nb.cells[0].source.join(''), /venatic pivot seed - acme \/ ev1/);
+  assert.ok(text.includes('TENANT = "acme"'));
+  assert.ok(text.includes('LABEL = "ev1"'));
+  assert.ok(text.includes('CONTEXT = "finding"'));
+  assert.ok(text.includes('HUNT = "beaconing"'));
+  assert.ok(text.includes("PIVOT = \"203.0.113.66\""));
+  assert.ok(text.includes('mode=ro'), 'db connection stays read-only');
+  assert.ok(text.includes('SEED_FINDINGS = json.loads('), 'findings snapshot embedded');
+  assert.ok(text.includes('SEED_RAW = json.loads('), 'raw rows snapshot embedded');
+  assert.ok(text.includes('raw alpha'), 'embedded raw row content present');
+  assert.ok(text.includes('Per-host volume baseline'), 'starter exploration cells appended');
+  const queue = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'queue', format: 'ipynb', rawLimit: 0, filters: { severity: 'high', detector: 'beaconing' } });
+  const qtext = (JSON.parse(queue.body) as { cells: { source: string[] }[] }).cells.map((c) => c.source.join('')).join('\n');
+  assert.ok(qtext.includes('CONTEXT = "queue"'));
+  assert.ok(qtext.includes('VIEW_FILTERS = {"severity": "high", "detector": "beaconing"}'), 'queue view filters embedded');
+});
+
 test('formatEvidence HTML escapes finding content', async () => {
   const out = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'finding', format: 'html', finding, rawLimit: 1 });
   assert.ok(out.body.includes('&lt;script&gt;x&lt;/script&gt;'));

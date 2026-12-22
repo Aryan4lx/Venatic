@@ -79,7 +79,7 @@ function renderFindingView() {
         <p class="hint">Pack includes this finding, feedback, note, thresholds and only the selected raw rows - not the whole log.</p>
         <div class="finding-actions">
           <label class="lbl" for="findingEvidenceFormat">format</label>
-          <select id="findingEvidenceFormat"><option value="md">Markdown</option><option value="html">HTML</option><option value="json">JSON</option></select>
+          <select id="findingEvidenceFormat"><option value="md">Markdown</option><option value="html">HTML</option><option value="json">JSON</option><option value="ipynb">Notebook</option></select>
           <label class="lbl" for="findingEvidenceRaw">raw rows</label>
           <select id="findingEvidenceRaw"><option value="0">none</option><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option></select>
           <button type="button" id="findingExport">export evidence</button>

@@ -391,11 +391,14 @@ map onto venatic's local-first single-analyst scope:
   `POST /api/iobs/evaluate`) and the CLI (`iob-add`, `iob-list`, `iob-eval`,
   `iob-remove`); a dashboard management view is not built yet. Local schema
   first; STIX IOB import/export remains future work.
-- **Notebook as pivot surface (candidate, extends P3.7).** venatic already ships
-  read-only `notebooks/hunt-starter.ipynb` and the JupyterLab venv. Candidate:
-  export the current finding/queue context as a ready-to-run notebook seed
-  (tenant, dataset, filter cells) so exploratory pivots stay reproducible and
-  can be promoted to a TS hunt with fixtures. Keep the DB read-only.
+- **Notebook as pivot surface (shipped, extends P3.7).** venatic ships
+  read-only `notebooks/hunt-starter.ipynb` and the JupyterLab venv. Evidence
+  export now includes `format: ipynb` (CLI `th evidence --format ipynb`,
+  `POST /api/evidence`, and the queue/finding export selectors): the notebook
+  pins tenant + dataset, embeds the context findings and selected raw rows as
+  a snapshot, adds a live pivot query over the read-only DB, and appends the
+  starter exploration cells. A pattern that proves itself is promoted to a TS
+  hunt with fixtures in `src/hunts.ts`.
 - **LLM next-step suggestion (candidate, extends P3.8).** The talk calls an
   OpenAI-compatible endpoint from a hunt step and continues the flow from the
   response. venatic already has a loopback-default briefing. Candidate: an

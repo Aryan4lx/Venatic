@@ -12,8 +12,9 @@ import { listThresholds } from './thresholds.js';
 import { huntMatches, listSuppressions } from './suppressions.js';
 import type { FindingEvidenceRef } from './contracts.js';
 import type { PlaybookStep } from './playbooks.js';
+import { renderNotebookSeed } from './notebook.js';
 
-export const EVIDENCE_FORMATS = ['md', 'html', 'json'] as const;
+export const EVIDENCE_FORMATS = ['md', 'html', 'json', 'ipynb'] as const;
 export type EvidenceFormat = (typeof EVIDENCE_FORMATS)[number];
 
 export interface EvidenceFindingInput {
@@ -241,7 +242,7 @@ function optionalText(value: unknown, name: string, max: number): string | undef
 function parseFormat(value: unknown): EvidenceFormat {
   if (value === undefined || value === null || value === '') return 'md';
   if (typeof value !== 'string' || !(EVIDENCE_FORMATS as readonly string[]).includes(value)) {
-    throw new Error(`invalid format '${String(value)}' (use md, html or json)`);
+    throw new Error(`invalid format '${String(value)}' (use md, html, json or ipynb)`);
   }
   return value as EvidenceFormat;
 }
@@ -504,8 +505,7 @@ function slug(s: string): string {
 }
 
 export function evidenceFilename(tenant: string, datasetLabel: string, kind: 'finding' | 'queue', format: EvidenceFormat): string {
-  const ext = format === 'md' ? 'md' : format === 'html' ? 'html' : 'json';
-  return `venatic-evidence-${slug(tenant)}-${slug(datasetLabel)}-${kind}.${ext}`;
+  return `venatic-evidence-${slug(tenant)}-${slug(datasetLabel)}-${kind}.${format}`;
 }
 
 function mdCell(v: unknown): string {
@@ -727,6 +727,11 @@ ${rawEventTableHtml(pack.rawRows)}
 export function formatEvidence(pack: EvidencePack, format: EvidenceFormat): string {
   if (format === 'json') return `${JSON.stringify(pack, null, 2)}\n`;
   if (format === 'html') return renderHtml(pack);
+  if (format === 'ipynb') {
+    const first = pack.findings[0];
+    const pivot = first ? subjectQuery(first.subject) : pack.manifest.filters.view?.search;
+    return renderNotebookSeed(pack, pivot || undefined);
+  }
   return renderMarkdown(pack);
 }
 

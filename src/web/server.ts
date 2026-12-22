@@ -701,6 +701,7 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           let type = 'text/markdown; charset=utf-8';
           if (result.format === 'json') type = 'application/json; charset=utf-8';
           else if (result.format === 'html') type = 'text/html; charset=utf-8';
+          else if (result.format === 'ipynb') type = 'application/x-ipynb+json; charset=utf-8';
           return sendDownload(res, type, result.filename, result.body);
         }
         case req.method === 'POST' && url.pathname === '/api/brief/preview':

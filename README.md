@@ -154,10 +154,12 @@ th events -t acme --port 443 --from 2026-10-31T10:00:00Z --to 2026-10-31T11:00:0
 th events -t acme -q example.com --limit 20 --json
 th events -t acme --proto tcp --csv events.csv # all matching rows; an explicit --limit caps the export
 
-# evidence packs for a finding or the current triage queue (md, html, or json)
+# evidence packs for a finding or the current triage queue (md, html, json, or ipynb)
 # JSON includes a run manifest (dataset id, hunt versions, thresholds, suppressions, feedback, filters)
+# ipynb is a ready-to-run, read-only Jupyter pivot seed pinned to the tenant/dataset and context
 th evidence -t acme -l zeek-test --hunt beaconing --subject 203.0.113.66 --detail "beacon to 203.0.113.66:443" --score 70 --raw 5 --format md
 th evidence -t acme --kind queue --format json --raw 3 --out queue-evidence.json
+th evidence -t acme -l zeek-test --hunt beaconing --subject 203.0.113.66 --score 70 --raw 5 --format ipynb --out pivot.ipynb
 ```
 
 Scores are 0-100 and are triage aids, not verdicts: beaconing blends interval
@@ -414,7 +416,7 @@ back to it
   host context,
   note editing and dispositions, and back to queue restores the filters and
   focuses the same investigate button; both the queue and Finding evidence
-  view export Markdown/HTML/JSON evidence packs (`export evidence`) with
+  view export Markdown/HTML/JSON/Notebook evidence packs (`export evidence`) with
   counts, thresholds, dispositions, notes and only the selected raw rows (up
   to 50 per finding, queue total 100 - never the whole log); Investigate ->
   Correlation merges findings across detectors by explicit IP/domain entity

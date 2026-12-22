@@ -2249,7 +2249,7 @@ program
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'events dataset label (default: most recent events dataset)')
   .option('--kind <kind>', 'queue or finding (default: finding when --hunt is given, else queue)')
-  .option('--format <fmt>', 'md, html or json', 'md')
+  .option('--format <fmt>', 'md, html, json or ipynb (pivot seed notebook)', 'md')
   .option('--hunt <name>', 'detector name for a finding pack')
   .option('--subject <text>', 'finding subject for a finding pack')
   .option('--detail <text>', 'finding detail for a finding pack')

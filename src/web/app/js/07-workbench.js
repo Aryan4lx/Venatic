@@ -216,7 +216,7 @@ function renderEnsemble(res, suppressed, belowThreshold) {
       <label class="qchk"><input id="qGroup" type="checkbox" checked> group identical</label>
       <button id="qExport" type="button">export CSV</button>
       <span class="qgroup">
-        <label>evidence <select id="qEvidenceFormat"><option value="md">Markdown</option><option value="html">HTML</option><option value="json">JSON</option></select></label>
+        <label>evidence <select id="qEvidenceFormat"><option value="md">Markdown</option><option value="html">HTML</option><option value="json">JSON</option><option value="ipynb">Notebook</option></select></label>
         <button id="qEvidence" type="button">export evidence</button>
       </span>
       <span id="qEvidenceMsg" class="hint" aria-live="polite"></span>
