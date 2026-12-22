@@ -273,28 +273,96 @@ function panTime(s: string | undefined): number | null {
   return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) : null;
 }
 
-/** Palo Alto PAN-OS traffic/threat CSV syslog (type at field 4, src/dst/ports/protocol/bytes at fixed positions). */
+// PAN-OS 11 traffic/threat CSV field indices (0-based). A THREAT row replaces the
+// traffic byte/category positions after action with threat-specific fields.
+const PAN_TRAFFIC_IDX = {
+  type: 3, // log type (TRAFFIC | THREAT)
+  time: 5, // time generated
+  src: 6, // source address
+  dst: 7, // destination address
+  natSrc: 8, // NAT source IP
+  natDst: 9, // NAT destination IP
+  rule: 10, // security rule name
+  srcUser: 11, // source user
+  dstUser: 12, // destination user
+  app: 13, // application
+  srcZone: 15, // source zone
+  dstZone: 16, // destination zone
+  sessionId: 20, // session ID
+  srcPort: 22, // source port
+  dstPort: 23, // destination port
+  proto: 24, // IP protocol
+  action: 25, // action
+  bytesSent: 27, // bytes sent
+  bytesRecv: 28, // bytes received
+  category: 32, // traffic URL/category
+  threatUrl: 26, // THREAT URL/filename
+  threatContentType: 27, // THREAT threat/content type
+  threatCategory: 28, // THREAT category
+  threatSeverity: 29, // THREAT severity
+  threatId: 31, // THREAT threat ID
+} as const;
+
+function nonEmpty(v: string | undefined): string | undefined {
+  const t = v?.trim();
+  return t ? t : undefined;
+}
+
+function nonUnspecifiedIp(v: string | undefined): string | undefined {
+  const t = nonEmpty(v);
+  return t && t !== '0.0.0.0' && t !== '::' ? t : undefined;
+}
+
+/** Palo Alto PAN-OS traffic/threat CSV syslog (fixed fields, see PAN_TRAFFIC_IDX). */
 export function parsePaloAlto(msg: string, ts: number | null): EventRow | null {
   if (!/^\d+,\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2},/.test(msg)) return null;
   const f = msg.split(',');
   if (f.length < 30) return null;
-  const type = f[3]?.trim().toUpperCase();
+  const type = f[PAN_TRAFFIC_IDX.type]?.trim().toUpperCase();
   if (type !== 'TRAFFIC' && type !== 'THREAT') return null;
-  const src = f[6]?.trim();
-  const dst = f[7]?.trim();
+  const src = f[PAN_TRAFFIC_IDX.src]?.trim();
+  const dst = f[PAN_TRAFFIC_IDX.dst]?.trim();
   if (!isIp(src) || !isIp(dst)) return null;
   const row: EventRow = {
-    ts: panTime(f[5]) ?? ts,
+    ts: panTime(f[PAN_TRAFFIC_IDX.time]) ?? ts,
     src_ip: src,
-    src_port: numOrNull(f[22]?.trim()),
+    src_port: numOrNull(f[PAN_TRAFFIC_IDX.srcPort]?.trim()),
     dst_ip: dst,
-    dst_port: numOrNull(f[23]?.trim()),
-    proto: normProto(f[24]),
-    bytes_sent: numOrNull(f[27]?.trim()),
-    bytes_recv: numOrNull(f[28]?.trim()),
+    dst_port: numOrNull(f[PAN_TRAFFIC_IDX.dstPort]?.trim()),
+    proto: normProto(f[PAN_TRAFFIC_IDX.proto]),
+    bytes_sent: numOrNull(f[PAN_TRAFFIC_IDX.bytesSent]?.trim()),
+    bytes_recv: numOrNull(f[PAN_TRAFFIC_IDX.bytesRecv]?.trim()),
   };
-  if (f[15]?.trim()) row.src_zone = f[15].trim();
-  if (f[16]?.trim()) row.dst_zone = f[16].trim();
+  const action = normalizeAction(f[PAN_TRAFFIC_IDX.action]);
+  if (action) row.action = action;
+  const rule = nonEmpty(f[PAN_TRAFFIC_IDX.rule]);
+  if (rule) row.rule_name = rule;
+  const app = nonEmpty(f[PAN_TRAFFIC_IDX.app]);
+  if (app) row.app = app;
+  const user = nonEmpty(f[PAN_TRAFFIC_IDX.srcUser]) ?? nonEmpty(f[PAN_TRAFFIC_IDX.dstUser]);
+  if (user) row.user_name = user;
+  const session = nonEmpty(f[PAN_TRAFFIC_IDX.sessionId]);
+  if (session) row.session_id = session;
+  const natSrc = nonUnspecifiedIp(f[PAN_TRAFFIC_IDX.natSrc]);
+  if (natSrc) row.nat_src_ip = natSrc;
+  const natDst = nonUnspecifiedIp(f[PAN_TRAFFIC_IDX.natDst]);
+  if (natDst) row.nat_dst_ip = natDst;
+  const srcZone = nonEmpty(f[PAN_TRAFFIC_IDX.srcZone]);
+  if (srcZone) row.src_zone = srcZone;
+  const dstZone = nonEmpty(f[PAN_TRAFFIC_IDX.dstZone]);
+  if (dstZone) row.dst_zone = dstZone;
+  if (type === 'THREAT') {
+    const threatName = nonEmpty(f[PAN_TRAFFIC_IDX.threatId]) ?? nonEmpty(f[PAN_TRAFFIC_IDX.threatContentType]);
+    if (threatName) row.threat_name = threatName;
+    row.threat_type = 'pan-threat';
+    const severity = nonEmpty(f[PAN_TRAFFIC_IDX.threatSeverity]);
+    if (severity) row.severity = severity;
+    const threatCategory = nonEmpty(f[PAN_TRAFFIC_IDX.threatCategory]);
+    if (threatCategory) row.app_category = threatCategory;
+  } else {
+    const category = nonEmpty(f[PAN_TRAFFIC_IDX.category]);
+    if (category) row.app_category = category;
+  }
   return row;
 }
 

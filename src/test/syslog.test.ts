@@ -219,6 +219,15 @@ test('parseSyslogLine maps Palo Alto PAN-OS traffic CSV, Juniper SRX RT_FLOW and
   assert.equal(pan.event.proto, 'tcp');
   assert.equal(pan.event.bytes_sent, 1024);
   assert.equal(pan.event.bytes_recv, 512);
+  assert.equal(pan.event.action, 'allow');
+  assert.equal(pan.event.rule_name, 'allow-out');
+  assert.equal(pan.event.app, 'web-browsing');
+  assert.equal(pan.event.user_name, 'jdoe');
+  assert.equal(pan.event.src_zone, 'trust');
+  assert.equal(pan.event.dst_zone, 'untrust');
+  assert.equal(pan.event.session_id, '12345');
+  assert.equal(pan.event.nat_src_ip, undefined);
+  assert.equal(pan.event.nat_dst_ip, undefined);
   assert.equal(pan.event.src_zone, 'trust');
   assert.equal(pan.event.dst_zone, 'untrust');
   assert.equal(pan.event.raw_line, PAN);
@@ -273,6 +282,60 @@ test('parseSyslogLine handles RFC5424 structured data and retains unknown lines 
   assert.equal(g.event.raw_line, generic);
 
   assert.equal(parseSyslogLine('   ', 2026), null);
+});
+
+test('parsePaloAlto maps traffic action, rule, app, category, user, NAT and threat fields', () => {
+  const allow = parsePaloAlto(
+    '1,2026/10/31 20:14:00,0123456789,TRAFFIC,end,2026/10/31 20:14:00,192.0.2.10,203.0.113.5,198.51.100.10,10.0.0.5,allow-out,jdoe,,ssl,vsys1,trust,untrust,ethernet1/1,ethernet1/2,log-forwarding,12345,1,54321,443,tcp,allow,2048,1024,512,20,2026/10/31 20:14:00,10,web,0.0.0.0,1,0,0',
+    2026,
+  );
+  assert.ok(allow);
+  assert.equal(allow.action, 'allow');
+  assert.equal(allow.rule_name, 'allow-out');
+  assert.equal(allow.app, 'ssl');
+  assert.equal(allow.app_category, 'web');
+  assert.equal(allow.user_name, 'jdoe');
+  assert.equal(allow.src_zone, 'trust');
+  assert.equal(allow.dst_zone, 'untrust');
+  assert.equal(allow.session_id, '12345');
+  assert.equal(allow.nat_src_ip, '198.51.100.10');
+  assert.equal(allow.nat_dst_ip, '10.0.0.5');
+  assert.equal(allow.threat_type, undefined);
+  assert.equal(allow.threat_name, undefined);
+
+  const deny = parsePaloAlto(
+    '1,2026/10/31 20:14:01,0123456789,TRAFFIC,end,2026/10/31 20:14:01,192.0.2.10,203.0.113.5,0.0.0.0,10.0.0.5,deny-all,,bob,unknown-tcp,vsys1,trust,untrust,ethernet1/1,ethernet1/2,log-forwarding,12346,1,54322,23,tcp,deny,260,60,200,4,2026/10/31 20:14:01,5,malicious,0.0.0.0,1,0,0',
+    2026,
+  );
+  assert.ok(deny);
+  assert.equal(deny.action, 'deny');
+  assert.equal(deny.rule_name, 'deny-all');
+  assert.equal(deny.user_name, 'bob');
+  assert.equal(deny.app, 'unknown-tcp');
+  assert.equal(deny.app_category, 'malicious');
+  assert.equal(deny.src_port, 54322);
+  assert.equal(deny.dst_port, 23);
+  assert.equal(deny.nat_src_ip, undefined);
+  assert.equal(deny.nat_dst_ip, '10.0.0.5');
+
+  const threat = parsePaloAlto(
+    '1,2026/10/31 20:14:02,0123456789,THREAT,virus,2026/10/31 20:14:02,192.0.2.10,203.0.113.5,0.0.0.0,0.0.0.0,block-malware,jdoe,,web-browsing,vsys1,trust,untrust,ethernet1/1,ethernet1/2,log-forwarding,12347,1,54323,80,tcp,alert,EICAR.txt,Virus/Win32.EICAR,malware,high,client-to-server,12345,0,0,0,0,0',
+    2026,
+  );
+  assert.ok(threat);
+  assert.equal(threat.src_ip, '192.0.2.10');
+  assert.equal(threat.src_port, 54323);
+  assert.equal(threat.dst_ip, '203.0.113.5');
+  assert.equal(threat.dst_port, 80);
+  assert.equal(threat.proto, 'tcp');
+  assert.equal(threat.src_zone, 'trust');
+  assert.equal(threat.dst_zone, 'untrust');
+  assert.equal(threat.rule_name, 'block-malware');
+  assert.equal(threat.user_name, 'jdoe');
+  assert.equal(threat.session_id, '12347');
+  assert.equal(threat.threat_name, '12345');
+  assert.equal(threat.threat_type, 'pan-threat');
+  assert.equal(threat.severity, 'high');
 });
 
 test('parseFilterlog and parseCiscoAsa reject non-matching input', () => {
