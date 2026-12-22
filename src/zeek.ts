@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { createInterface } from 'node:readline';
 import type { EventRow } from './store.js';
+import { normalizeRcode } from './normalize.js';
 
 const num = (v?: string): number | null => {
   if (v === undefined) return null;
@@ -69,6 +70,20 @@ function ips(v: string | undefined): string[] | undefined {
   return out.length ? out.slice(0, 16) : undefined;
 }
 
+function zeekFlag(v: string | undefined): number | undefined {
+  if (v === undefined) return undefined;
+  const x = v.toLowerCase();
+  if (x === 't' || x === 'true' || x === '1') return 1;
+  if (x === 'f' || x === 'false' || x === '0') return 0;
+  return undefined;
+}
+
+function zeekTtls(v: string | undefined): number[] | undefined {
+  if (!v) return undefined;
+  const out = v.split(',').map((s) => s.trim()).filter((s) => s !== '').map(Number).filter((n) => Number.isFinite(n));
+  return out.length ? out : undefined;
+}
+
 function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
   const get = (f: string): string | undefined => {
     const i = h.fields.indexOf(f);
@@ -79,6 +94,12 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
   const ms = (f: string): number | null => {
     const s = num(get(f));
     return s === null ? null : Math.round(s * 1000);
+  };
+  const optNum = (f: string): number | null | undefined => {
+    const raw = get(f);
+    if (raw === undefined) return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
   };
   const row: EventRow = {};
   switch (h.path) {
@@ -92,6 +113,13 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
       row.duration_ms = ms('duration');
       row.bytes_sent = num(get('orig_bytes'));
       row.bytes_recv = num(get('resp_bytes'));
+      row.flow_uid = get('uid');
+      row.community_id = get('community_id');
+      row.conn_state = get('conn_state');
+      row.history = get('history');
+      row.app = get('service');
+      row.src_pkts = optNum('orig_pkts');
+      row.dst_pkts = optNum('resp_pkts');
       return row.src_ip && row.dst_ip ? row : null;
     case 'dns':
       row.ts = ms('ts');
@@ -100,15 +128,20 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
       row.dst_port = num(get('id.resp_p'));
       row.proto = str(get('proto'));
       row.dst_host = str(get('query'))?.replace(/\.$/, '');
-      row.rcode = str(get('rcode_name'));
+      row.rcode = normalizeRcode(str(get('rcode_name')));
       row.qtype = str(get('qtype_name'));
       row.dns_answers = ips(get('answers'));
+      row.flow_uid = get('uid');
+      row.dns_ttls = zeekTtls(get('TTLs'));
+      row.dns_rejected = zeekFlag(get('rejected')) === 1 ? 1 : undefined;
       return row.dst_host ? row : null;
     case 'http':
       row.ts = ms('ts');
       row.src_ip = str(get('id.orig_h'));
       row.dst_ip = str(get('id.resp_h'));
+      row.src_port = optNum('id.orig_p');
       row.dst_port = num(get('id.resp_p'));
+      row.proto = 'tcp';
       row.dst_host = str(get('host'))?.replace(/:\d+$/, '');
       row.method = str(get('method'));
       row.uri = str(get('uri'));
@@ -116,6 +149,9 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
       row.user_agent = str(get('user_agent'));
       row.bytes_sent = num(get('request_body_len'));
       row.bytes_recv = num(get('response_body_len'));
+      row.flow_uid = get('uid');
+      row.http_referrer = get('referrer');
+      row.http_status_msg = get('status_msg');
       return row.src_ip ? row : null;
     case 'ssl':
       row.ts = ms('ts');
@@ -130,6 +166,10 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
       row.tls_ja3 = str(get('ja3'));
       row.tls_cert_subject = str(get('subject'));
       row.tls_cert_issuer = str(get('issuer'));
+      row.flow_uid = get('uid');
+      row.tls_ja3s = get('ja3s');
+      row.tls_validation = get('validation_status');
+      row.tls_sni_match = zeekFlag(get('sni_matches_cert'));
       return row.src_ip && row.dst_ip ? row : null;
     default:
       return null; // weird, files, ... - unsupported for now

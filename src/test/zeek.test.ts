@@ -79,6 +79,125 @@ test('readZeekLog maps ssl.log into TLS event columns', async () => {
   }
 });
 
+test('readZeekLog enriches conn.log with flow, state, history, app and packet counts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const log = join(dir, 'conn.log');
+  try {
+    writeFileSync(
+      log,
+      [
+        '#separator \\x09',
+        '#path\tconn',
+        '#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tcommunity_id\tconn_state\thistory\tservice\torig_pkts\tresp_pkts',
+        '1767254400.001000\tCconn1\t10.0.0.5\t51000\t203.0.113.77\t443\ttcp\t1:abc\tSF\tShADadFf\tssl\t5\t7',
+        '1767254400.002000\tCconn2\t10.0.0.6\t51001\t203.0.113.78\t80\ttcp\t1:def\tS0\tS\t-\t-\t-',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(log, (e) => rows.push(e));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].flow_uid, 'Cconn1');
+    assert.equal(rows[0].community_id, '1:abc');
+    assert.equal(rows[0].conn_state, 'SF');
+    assert.equal(rows[0].history, 'ShADadFf');
+    assert.equal(rows[0].app, 'ssl');
+    assert.equal(rows[0].src_pkts, 5);
+    assert.equal(rows[0].dst_pkts, 7);
+    assert.equal(rows[1].app, undefined);
+    assert.equal(rows[1].src_pkts, undefined);
+    assert.equal(rows[1].dst_pkts, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('readZeekLog enriches ssl.log with flow uid, JA3S, validation and cert-match flag', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const log = join(dir, 'ssl.log');
+  try {
+    writeFileSync(
+      log,
+      [
+        '#separator \\x09',
+        '#path\tssl',
+        '#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tserver_name\tja3s\tvalidation_status\tsni_matches_cert',
+        '1767254400.001000\tCssl1\t10.0.0.5\t51000\t203.0.113.77\t443\tlegacy.example\tja3s123\tok\tT',
+        '1767254400.002000\tCssl2\t10.0.0.5\t51001\t203.0.113.77\t443\tbad.example\t-\t-\tF',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(log, (e) => rows.push(e));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].flow_uid, 'Cssl1');
+    assert.equal(rows[0].tls_ja3s, 'ja3s123');
+    assert.equal(rows[0].tls_validation, 'ok');
+    assert.equal(rows[0].tls_sni_match, 1);
+    assert.equal(rows[1].tls_ja3s, undefined);
+    assert.equal(rows[1].tls_validation, undefined);
+    assert.equal(rows[1].tls_sni_match, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('readZeekLog enriches http.log with flow uid, referrer, status msg, port and proto', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const log = join(dir, 'http.log');
+  try {
+    writeFileSync(
+      log,
+      [
+        '#separator \\x09',
+        '#path\thttp',
+        '#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\thost\tmethod\turi\tstatus_code\tstatus_msg\treferrer',
+        '1767254400.001000\tChttp1\t10.0.0.5\t51000\t203.0.113.77\t80\tportal.example\tGET\t/login\t200\tOK\thttp://ref.example/',
+        '1767254400.002000\tChttp2\t10.0.0.5\t51001\t203.0.113.77\t80\tportal.example\tGET\t/x\t404\t-\t-',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(log, (e) => rows.push(e));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].flow_uid, 'Chttp1');
+    assert.equal(rows[0].http_referrer, 'http://ref.example/');
+    assert.equal(rows[0].http_status_msg, 'OK');
+    assert.equal(rows[0].src_port, 51000);
+    assert.equal(rows[0].proto, 'tcp');
+    assert.equal(rows[1].http_referrer, undefined);
+    assert.equal(rows[1].http_status_msg, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('readZeekLog enriches dns.log with flow uid, TTL vector, rejection flag and canonical rcode', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const log = join(dir, 'dns.log');
+  try {
+    writeFileSync(
+      log,
+      [
+        '#separator \\x09',
+        '#path\tdns',
+        '#fields\tts\tuid\tid.orig_h\tid.resp_h\tid.resp_p\tproto\tquery\tqtype_name\trcode_name\tanswers\tTTLs\trejected',
+        '1767254400.001000\tCdns1\t10.0.0.5\t10.0.0.1\t53\tudp\tflux.example.net\tA\tNOERROR\t1.2.3.4\t300,60,abc\tT',
+        '1767254400.002000\tCdns2\t10.0.0.5\t10.0.0.1\t53\tudp\tnx.example.net\tA\t3\t-\t-\tF',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(log, (e) => rows.push(e));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].flow_uid, 'Cdns1');
+    assert.deepEqual(rows[0].dns_ttls, [300, 60]);
+    assert.equal(rows[0].dns_rejected, 1);
+    assert.equal(rows[0].rcode, 'NOERROR');
+    assert.equal(rows[1].dns_ttls, undefined);
+    assert.equal(rows[1].dns_rejected, undefined);
+    assert.equal(rows[1].rcode, 'NXDOMAIN');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test('ingestZeekDataset imports ssl.log rows and exposes TLS columns through event search', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
   const db = openDb(join(dir, 'test.db'));
