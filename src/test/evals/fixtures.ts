@@ -748,4 +748,18 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       insertEvent(ctx.db, ds, { ts: 3000, src_ip: '10.0.0.7', dst_ip: '203.0.113.52', dst_port: 443, proto: 'tcp', action: 'deny', app: 'ssl', bytes_sent: 30_000_000, bytes_recv: 0, duration_ms: 500 });
     },
   },
+  {
+    hunt: 'policy-anomaly',
+    explanation: 'A rule never seen in the tenant earlier window is flagged as new; a rule seen in both windows is ignored.',
+    adversarial: ['secret-egress'],
+    benign: ['allow-web'],
+    params: { limit: '1' },
+    setup(ctx) {
+      const prev = events(ctx, 'events0');
+      insertEvent(ctx.db, prev, { ts: 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, proto: 'tcp', action: 'allow', rule_id: '1', rule_name: 'allow-web', src_zone: 'inside', dst_zone: 'outside' });
+      const ds = events(ctx, 'events1');
+      insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow', rule_id: '1', rule_name: 'allow-web', src_zone: 'inside', dst_zone: 'outside' });
+      insertEvent(ctx.db, ds, { ts: 3000, src_ip: '10.0.0.66', dst_ip: '203.0.113.52', dst_port: 8443, proto: 'tcp', action: 'allow', rule_id: '77', rule_name: 'secret-egress', src_zone: 'inside', dst_zone: 'outside' });
+    },
+  },
 ];

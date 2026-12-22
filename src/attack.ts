@@ -111,6 +111,7 @@ export const HUNT_ATTACK_MAP: Record<string, HuntAttackMapping> = {
   misconfig: { basis: 'evidence', sources: ['network-events', 'http-events'] },
   'deny-spike': { basis: 'evidence', sources: ['network-events'] },
   'exfil-app': { basis: 'evidence', sources: ['network-events'] },
+  'policy-anomaly': { basis: 'evidence', sources: ['network-events'] },
   ingress: { basis: 'evidence', sources: ['network-events'] },
 };
 

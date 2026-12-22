@@ -178,6 +178,14 @@ function renderExfilApp(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)} &rarr; <b>${esc(r.dst_host || r.dst_ip)}</b></td><td>${esc(r.app || '-')}</td><td class="num">${fmtBytes(r.sentBytes)}</td><td class="num">${fmtBytes(r.recvBytes)}</td><td class="num">${r.ratio === Infinity ? 'one-way' : r.ratio.toFixed(1) + ':1'}</td><td class="num">${r.flows}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderPolicyAnomaly(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Policy anomalies (${rows.length})`, `
+    <p class="hint">default or implicit rules, or rules never seen in the tenant's other event windows - a first-seen rule can be a shadow policy, a default rule can be a misconfigured deny. Confirm with the firewall owner before escalating.</p>
+    <table><tr><th>score</th><th>rule</th><th>zones</th><th class="num">hits</th><th class="num">bytes</th><th class="num">srcs</th><th>flags</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.rule_name || r.rule_id || '-')}</b></td><td>${esc(r.src_zone || '-')} &rarr; ${esc(r.dst_zone || '-')}</td><td class="num">${r.hits}</td><td class="num">${fmtBytes(r.bytes)}</td><td class="num">${r.distinctSrcs}</td><td>${[r.isNew ? 'new' : '', r.isDefault ? 'default' : ''].filter(Boolean).join(', ') || '-'}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
 function renderDenySpike(rows) {
   if (!rows.length) return '';
   return huntSection(`Deny spikes (${rows.length})`, `
@@ -219,6 +227,7 @@ const HUNT_RENDERERS = {
   misconfig: (r) => renderMisconfig(r.findings),
   'deny-spike': (r) => renderDenySpike(r.findings),
   'exfil-app': (r) => renderExfilApp(r.findings),
+  'policy-anomaly': (r) => renderPolicyAnomaly(r.findings),
   intel: (r) => renderIntelHits(r.findings),
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),

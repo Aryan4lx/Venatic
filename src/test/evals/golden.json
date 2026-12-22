@@ -728,5 +728,26 @@
     ],
     "tp": 1,
     "fp": 0
+  },
+  "policy-anomaly": {
+    "findings": [
+      {
+        "hunt": "policy-anomaly",
+        "subject": "secret-egress",
+        "rule_id": "77",
+        "rule_name": "secret-egress",
+        "src_zone": "inside",
+        "dst_zone": "outside",
+        "hits": 1,
+        "bytes": 0,
+        "distinctSrcs": 1,
+        "isNew": true,
+        "isDefault": false,
+        "score": 58,
+        "detail": "1 hits, 0 B, 1 src(s), zone inside -> outside [new]"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
   }
 }

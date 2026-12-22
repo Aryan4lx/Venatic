@@ -92,6 +92,7 @@ import {
   renderIsoForest,
   renderDenySpike,
   renderExfilApp,
+  renderPolicyAnomaly,
   huntHeader,
   c,
   formatBytes,
@@ -105,7 +106,7 @@ import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanPr
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
-import { huntDenySpike, huntExfilApp } from './nethunts.js';
+import { huntDenySpike, huntExfilApp, huntPolicyAnomaly } from './nethunts.js';
 import { huntGaps } from './gaps.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -787,6 +788,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
           ratio: o.ratio ? parseFloat(o.ratio) : undefined,
           limit,
         })), opts);
+        break;
+      case 'policy-anomaly':
+        renderPolicyAnomaly(keep('policy-anomaly', huntPolicyAnomaly(db, ds.id, { limit })), opts);
         break;
       case 'policy': {
         const findings = keep('policy', huntPolicy(db, tenant, ds.id, { limit }));

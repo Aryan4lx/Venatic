@@ -39,6 +39,7 @@ export type HuntRendererKey =
   | 'ml-anomaly'
   | 'deny-spike'
   | 'exfil-app'
+  | 'policy-anomaly'
   | 'ensemble'
   | 'custom'
   | 'queue-only';
@@ -732,6 +733,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '--min-bytes, --ratio',
+  },
+  {
+    id: 'policy-anomaly',
+    label: 'Policy anomalies',
+    family: 'network',
+    purpose: 'Default or first-seen firewall rules appearing in this window.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'policy-anomaly',
+    version: 1,
+    defaultSeverity: 'medium',
+    optionsHelp: '--limit',
   },
   {
     id: 'ensemble',

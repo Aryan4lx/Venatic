@@ -346,6 +346,28 @@ test('GET /api/hunt runs deny-spike over network event filters', async () => {
   }
 });
 
+test('GET /api/hunt runs policy-anomaly across tenant events datasets', async () => {
+  const prev = createDataset(db, 'policy-test', 'prev', 'events');
+  const pw = new EventWriter(db, prev.id);
+  pw.add({ ts: 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, proto: 'tcp', action: 'allow', rule_id: '1', rule_name: 'allow-web', src_zone: 'inside', dst_zone: 'outside' });
+  pw.flush();
+  const cur = createDataset(db, 'policy-test', 'cur', 'events');
+  const cw = new EventWriter(db, cur.id);
+  cw.add({ ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow', rule_id: '1', rule_name: 'allow-web', src_zone: 'inside', dst_zone: 'outside' });
+  cw.add({ ts: 3000, src_ip: '10.0.0.66', dst_ip: '203.0.113.52', dst_port: 8443, proto: 'tcp', action: 'allow', rule_id: '77', rule_name: 'secret-egress', src_zone: 'inside', dst_zone: 'outside' });
+  cw.flush();
+  try {
+    const res = await getJson('/api/hunt?tenant=policy-test&hunt=policy-anomaly&label=cur');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.findings.length, 1);
+    assert.equal(res.body.findings[0].subject, 'secret-egress');
+    assert.equal(res.body.findings[0].isNew, true);
+  } finally {
+    deleteDataset(db, cur.id);
+    deleteDataset(db, prev.id);
+  }
+});
+
 test('allow-list suppressions hide matching findings and are managed over the API', async () => {
   const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
   assert.equal(before.status, 200);

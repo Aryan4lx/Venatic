@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDataset, latestDataset, type Dataset } from './store.js';
 import { huntBeaconing, huntFftBeacons, huntLongConns, huntVolume, huntDnsTunnel, huntDnsClusters, huntLateral, huntPortScan, huntTransfer, huntExfil, huntWeb, huntDdnsC2, huntResponseOutlier, huntPcr, huntIngress, huntRareUri, huntDga, huntAuthBrute, huntDnsLookalike, huntAuthSpray, huntCloudControl, huntImpossibleTravel, huntTlsWeak, huntTlsNonStdPort, huntHttpNonStdPort, huntHttpEncodedUri, huntFastFlux, huntIsoForest } from './hunts.js';
 import { huntPolicy } from './policy.js';
-import { huntDenySpike, huntExfilApp } from './nethunts.js';
+import { huntDenySpike, huntExfilApp, huntPolicyAnomaly } from './nethunts.js';
 import { huntMisconfig } from './misconfig.js';
 import { huntGaps } from './gaps.js';
 import { scoreHosts } from './nn.js';
@@ -276,6 +276,9 @@ export async function executeHunt(db: DatabaseSync, dbPath: string, tenant: stri
       break;
     case 'exfil-app':
       findings = applyRows('exfil-app', huntExfilApp(db, ds.id, { minBytes: num('min-bytes'), ratio: num('ratio'), limit: num('limit') }));
+      break;
+    case 'policy-anomaly':
+      findings = applyRows('policy-anomaly', huntPolicyAnomaly(db, ds.id, { limit: num('limit') }));
       break;
     // tenant-scoped coverage hunts: full result spread alongside the dataset meta
     case 'coverage':

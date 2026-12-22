@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, createDataset } from '../store.js';
-import { huntDenySpike, huntExfilApp, isExternalIp } from '../nethunts.js';
+import { huntDenySpike, huntExfilApp, huntPolicyAnomaly, isExternalIp } from '../nethunts.js';
 import { executeHunt } from '../huntpayload.js';
 import { HUNT_CATALOG } from '../huntcatalog.js';
 
@@ -131,11 +131,70 @@ test('deny-spike with no denies returns empty', () => {
   });
 });
 
+test('policy-anomaly flags first-seen rules and ignores rules seen in other tenant windows', () => {
+  withTempDb((db, ds) => {
+    const prev = createDataset(db, 't1', 'events0', 'events').id;
+    insertEvent(db, prev, { ts: 1, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, rule_id: '1', rule_name: 'allow-web', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 2, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, rule_id: '1', rule_name: 'allow-web', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 3, src_ip: '10.0.0.66', dst_ip: '203.0.113.52', dst_port: 8443, rule_id: '77', rule_name: 'secret-egress', src_zone: 'inside', dst_zone: 'outside', bytes_sent: 5000, bytes_recv: 1000 });
+    insertEvent(db, ds, { ts: 4, src_ip: '10.0.0.67', dst_ip: '203.0.113.52', dst_port: 8443, rule_id: '77', rule_name: 'secret-egress', src_zone: 'inside', dst_zone: 'outside', bytes_sent: 1000, bytes_recv: 0 });
+    const findings = huntPolicyAnomaly(db, ds, {});
+    assert.equal(findings.length, 1);
+    const f = findings[0];
+    assert.equal(f.hunt, 'policy-anomaly');
+    assert.equal(f.subject, 'secret-egress');
+    assert.equal(f.rule_id, '77');
+    assert.equal(f.rule_name, 'secret-egress');
+    assert.equal(f.src_zone, 'inside');
+    assert.equal(f.dst_zone, 'outside');
+    assert.equal(f.hits, 2);
+    assert.equal(f.bytes, 7000);
+    assert.equal(f.distinctSrcs, 2);
+    assert.equal(f.isNew, true);
+    assert.equal(f.isDefault, false);
+    assert.equal(f.score, 60);
+    assert.match(f.detail, /2 hits.*2 src\(s\), zone inside -> outside \[new\]/);
+  });
+});
+
+test('policy-anomaly flags default rules and treats rules in a tenant with one events dataset as known', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, rule_id: '0', rule_name: 'Any-Any', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 2, src_ip: '10.0.0.6', dst_ip: '203.0.113.50', dst_port: 443, rule_id: '-1', rule_name: 'cleanup', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 3, src_ip: '10.0.0.7', dst_ip: '203.0.113.50', dst_port: 443, rule_id: '9', rule_name: 'Implicit Deny', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 4, src_ip: '10.0.0.8', dst_ip: '203.0.113.50', dst_port: 443, rule_id: '42', rule_name: 'custom', src_zone: 'inside', dst_zone: 'outside' });
+    const findings = huntPolicyAnomaly(db, ds, {});
+    assert.equal(findings.length, 3);
+    assert.ok(findings.every((f) => f.isDefault && !f.isNew));
+    assert.ok(findings.every((f) => f.score >= 70));
+    assert.ok(!findings.some((f) => f.subject === 'custom'));
+  });
+});
+
+test('policy-anomaly marks a new default rule with the combined score and respects limit', () => {
+  withTempDb((db, ds) => {
+    const prev = createDataset(db, 't1', 'events0', 'events').id;
+    insertEvent(db, prev, { ts: 1, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, rule_id: '1', rule_name: 'known', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 2, src_ip: '10.0.0.66', dst_ip: '203.0.113.51', dst_port: 443, rule_id: '0', rule_name: 'Default Deny', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 3, src_ip: '10.0.0.67', dst_ip: '203.0.113.51', dst_port: 443, rule_id: '0', rule_name: 'Default Deny', src_zone: 'inside', dst_zone: 'outside' });
+    insertEvent(db, ds, { ts: 4, src_ip: '10.0.0.68', dst_ip: '203.0.113.52', dst_port: 80, rule_id: '78', rule_name: 'first-seen', src_zone: 'inside', dst_zone: 'outside' });
+    const both = huntPolicyAnomaly(db, ds, { limit: 1 });
+    assert.equal(both.length, 1);
+    assert.equal(both[0].subject, 'Default Deny');
+    assert.equal(both[0].isNew, true);
+    assert.equal(both[0].isDefault, true);
+    assert.ok(both[0].score >= 85);
+    assert.match(both[0].detail, /\[new\] \[default\]/);
+  });
+});
+
 test('every network family hunt executes through huntPayload', async () => {
   await withTempDb(async (db, ds, dbPath) => {
     insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, action: 'deny' });
     const ids = HUNT_CATALOG.filter((h) => h.family === 'network').map((h) => h.id);
     assert.ok(ids.includes('deny-spike'));
+    assert.ok(ids.includes('exfil-app'));
+    assert.ok(ids.includes('policy-anomaly'));
     for (const id of ids) {
       const payload = await executeHunt(db, dbPath, 't1', new URLSearchParams({ hunt: id, label: 'events1', limit: '5' }));
       assert.ok(payload && typeof payload === 'object' && Array.isArray((payload as { findings?: unknown }).findings), `${id} returns findings array`);

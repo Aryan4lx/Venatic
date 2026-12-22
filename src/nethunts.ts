@@ -152,3 +152,87 @@ export function huntExfilApp(
   findings.sort((a, b) => b.score - a.score || b.sentBytes - a.sentBytes || a.subject.localeCompare(b.subject));
   return findings.slice(0, limit);
 }
+
+export interface PolicyAnomalyFinding {
+  hunt: 'policy-anomaly';
+  subject: string;
+  rule_id: string | null;
+  rule_name: string | null;
+  src_zone: string | null;
+  dst_zone: string | null;
+  hits: number;
+  bytes: number;
+  distinctSrcs: number;
+  isNew: boolean;
+  isDefault: boolean;
+  score: number;
+  detail: string;
+}
+
+export function huntPolicyAnomaly(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { limit?: number } = {},
+): PolicyAnomalyFinding[] {
+  const limit = Math.max(1, opts.limit ?? 25);
+  const dsRow = db.prepare('SELECT tenant FROM datasets WHERE id = ?').get(datasetId) as Row | undefined;
+  if (!dsRow) throw new Error(`no dataset with id ${datasetId}`);
+  const tenant = String(dsRow.tenant);
+  const dsCount = Number((db.prepare("SELECT COUNT(*) AS n FROM datasets WHERE tenant = ? AND kind = 'events'").get(tenant) as Row).n);
+  const knownRows = db
+    .prepare(
+      `SELECT DISTINCT rule_id, rule_name FROM events
+       WHERE dataset_id IN (SELECT id FROM datasets WHERE tenant = ? AND kind = 'events' AND id != ?)
+         AND (rule_id IS NOT NULL OR rule_name IS NOT NULL)`,
+    )
+    .all(tenant, datasetId) as Row[];
+  const knownIds = new Set<string>();
+  const knownNames = new Set<string>();
+  for (const r of knownRows) {
+    if (r.rule_id !== null) knownIds.add(String(r.rule_id));
+    if (r.rule_name !== null) knownNames.add(String(r.rule_name));
+  }
+  const rows = db
+    .prepare(
+      `SELECT rule_id, rule_name, src_zone, dst_zone, COUNT(*) AS hits,
+              SUM(COALESCE(bytes_sent, 0) + COALESCE(bytes_recv, 0)) AS bytes,
+              COUNT(DISTINCT src_ip) AS distinctSrcs
+       FROM events
+       WHERE dataset_id = ? AND (rule_id IS NOT NULL OR rule_name IS NOT NULL)
+       GROUP BY rule_id, rule_name, src_zone, dst_zone`,
+    )
+    .all(datasetId) as Row[];
+  const findings: PolicyAnomalyFinding[] = [];
+  for (const r of rows) {
+    const ruleId = r.rule_id === null ? null : String(r.rule_id);
+    const ruleName = r.rule_name === null ? null : String(r.rule_name);
+    const isNew = dsCount > 1 && !((ruleId !== null && knownIds.has(ruleId)) || (ruleName !== null && knownNames.has(ruleName)));
+    const isDefault = (ruleId !== null && (ruleId === '0' || ruleId === '-1')) || (ruleName !== null && /default|implicit|deny-all/i.test(ruleName));
+    if (!isDefault && !isNew) continue;
+    const srcZone = r.src_zone === null ? null : String(r.src_zone);
+    const dstZone = r.dst_zone === null ? null : String(r.dst_zone);
+    const hits = Number(r.hits);
+    const bytes = Number(r.bytes);
+    const distinctSrcs = Number(r.distinctSrcs);
+    const base = isDefault && isNew ? 85 : isDefault ? 70 : 55;
+    const score = Math.min(100, base + Math.min(15, Math.round(10 * Math.log10(hits + 1))));
+    const subject = ruleName ?? ruleId ?? '(unknown rule)';
+    findings.push({
+      hunt: 'policy-anomaly',
+      subject,
+      rule_id: ruleId,
+      rule_name: ruleName,
+      src_zone: srcZone,
+      dst_zone: dstZone,
+      hits,
+      bytes,
+      distinctSrcs,
+      isNew,
+      isDefault,
+      score,
+      detail: `${hits} hits, ${formatBytes(bytes)}, ${distinctSrcs} src(s), zone ${srcZone ?? '-'} -> ${dstZone ?? '-'}${isNew ? ' [new]' : ''}${isDefault ? ' [default]' : ''}`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.hits - a.hits || a.subject.localeCompare(b.subject));
+  return findings.slice(0, limit);
+}
