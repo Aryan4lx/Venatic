@@ -524,3 +524,6 @@ npm run bench:events -- --rows 100000 --runs 10   # 100k/1M-row event search fix
 in `.github/workflows/ci.yml` runs the same command on pushes and pull requests
 using only the synthetic fixtures committed in this repository. Recorded
 search/query-plan benchmarks live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+Release notes: GitHub Releases are auto-generated from commits - never edit
+them by hand. [CHANGELOG.md](CHANGELOG.md) is curated from shipped commits only.
