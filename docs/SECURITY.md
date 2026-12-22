@@ -75,5 +75,15 @@ no user accounts, roles or TLS. It is not intended to be exposed on a network.
 - Remote LLM use is opt-in and deliberately leaves the machine; review what
   findings data is sent before enabling `THREATHUNT_LLM_ALLOW_REMOTE=1`.
 
-Report security issues privately to the maintainer rather than opening a
+## Reporting a vulnerability
+
+Report security issues privately through GitHub Security Advisories:
+https://github.com/Aryan4lx/Venatic/security/advisories/new - do not open a
 public issue with reproduction data or private logs.
+
+- **Supported versions:** the latest 0.2.x release. Pre-1.0 releases get fixes
+  on the current minor only.
+- **Response expectations:** best-effort acknowledgement within 7 days, and a
+  fix or documented mitigation for confirmed high-severity issues targeted
+  within 30 days. This is a single-maintainer local tool with no paid support
+  or bug bounty.

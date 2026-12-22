@@ -1,25 +1,32 @@
 {
   "name": "venatic",
-  "version": "0.1.0",
-  "description": "Threat hunting platform for SOC teams - DNS hostname baseline diffing, more modules to come",
-  "private": true,
+  "version": "0.2.0",
+  "description": "Local-first threat hunting workbench for SOC analysts: log import, baselines, hunts, triage, and evidence packs",
   "type": "module",
   "license": "MIT",
   "keywords": [
     "threat-hunting",
     "soc",
-    "dns",
+    "dfir",
     "security",
+    "evtx",
+    "zeek",
+    "syslog",
     "baseline-diff"
+  ],
+  "files": [
+    "dist",
+    "notebooks"
   ],
   "bin": {
     "venatic": "./dist/index.js",
     "th": "./dist/index.js"
   },
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.13"
   },
   "scripts": {
+    "prepack": "npm run build",
     "build": "tsc && node scripts/web-assets.mjs",
     "th": "tsx src/index.ts",
     "test": "node --import tsx --test \"src/test/**/*.test.ts\"",

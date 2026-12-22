@@ -1,15 +1,16 @@
 # venatic
 
-Threat hunting for SOC teams. Import DNS query logs your analysts export as
-CSV, then diff each new export against a stored baseline to instantly see
-NEW, REMOVED, and CHANGED hostnames per customer. Diff imported Zeek event
-windows the same way to surface first-seen destinations. Import Zeek TSV logs
-(conn/dns/http/ssl), SIEM CSV exports (FortiOS/IIS), JSON/NDJSON exports (Sysmon,
-CloudTrail, Microsoft 365/Azure, GCP Cloud Audit Logs, Cloudflare Logpush, or a
-normalized event schema) and syslog
-(FortiOS, IIS, pfSense filterlog, Cisco ASA, Palo Alto PAN-OS, Juniper SRX RT_FLOW, Check Point), and run network hunts:
-beaconing, FFT beacon detection, long connections, volume outliers, DNS
-tunneling/DGA, DNS clustering, ML host anomalies, and an ensemble ranking.
+Local-first threat hunting workbench for SOC analysts. Import DNS query logs
+your analysts export as CSV and diff each new export against a stored baseline
+to instantly see NEW, REMOVED, and CHANGED hostnames per customer. Diff
+imported Zeek event windows the same way to surface first-seen destinations.
+Import Zeek TSV logs (conn/dns/http/ssl), SIEM CSV exports (FortiOS/IIS),
+JSON/NDJSON exports (Sysmon, CloudTrail, Microsoft 365/Azure, GCP Cloud Audit
+Logs, Cloudflare Logpush, or a normalized event schema) and syslog (FortiOS,
+IIS, pfSense filterlog, Cisco ASA, Palo Alto PAN-OS, Juniper SRX RT_FLOW,
+Check Point), and run network hunts: beaconing, FFT beacon detection, long
+connections, volume outliers, DNS tunneling/DGA, DNS clustering, ML host
+anomalies, and an ensemble ranking.
 
 Multi-tenant by design: every dataset is tagged with a tenant (customer) name
 and tenants never mix. Storage is SQLite (built into Node, no external
@@ -21,13 +22,24 @@ Shipped phase history: [docs/PLAN.md](docs/PLAN.md). Next work and audit:
 
 ## Setup
 
+Quickstart (install, upgrade, rollback, troubleshooting):
+[docs/QUICKSTART.md](docs/QUICKSTART.md).
+
+From source:
+
 ```sh
 npm install
 npm run build
 npm link        # optional: installs `venatic` (alias `th`) globally
 ```
 
-Requires Node >= 22.5 (uses the built-in `node:sqlite` module). Data lives in
+From a release tarball (no build step):
+
+```sh
+npm install -g ./venatic-0.2.0.tgz
+```
+
+Requires Node >= 22.13 (node:sqlite is unflagged from 22.13.0). Data lives in
 `~/.threathunt/threathunt.db` by default; override with `--db <path>` or the
 `THREATHUNT_DB` env var. Run commands via `venatic ...` / `th ...` (after
 npm link) or `npm run th -- ...` / `node dist/index.js ...`.

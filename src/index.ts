@@ -1741,8 +1741,12 @@ function cmdCleanupStage(o: { olderThan?: string; dryRun?: boolean; json?: boole
   for (const path of result.removed) console.log(`  ${path}`);
 }
 
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string };
 const program = new Command();
-program.name('venatic').description('venatic - threat hunting for SOC teams; DNS hostname baseline diffing').version('0.1.0');
+program
+  .name('venatic')
+  .description('local-first threat hunting workbench for SOC analysts')
+  .version(pkg.version ?? '0.0.0');
 
 program
   .command('import')
