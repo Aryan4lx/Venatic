@@ -1831,7 +1831,7 @@ program
 
 program
   .command('import-zeek')
-  .description('import Zeek TSV logs (conn/dns/http/ssl, raw or .gz; file or directory) as an events dataset')
+  .description('import Zeek TSV logs (conn/dns/http/ssl/files/smb_files/kerberos/ntlm/notice/weird plus known_hosts/known_services/software assets; raw or .gz; file or directory) as an events dataset')
   .argument('<target>', 'Zeek .log/.log.gz file or a directory containing them')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'dataset label (default: file/dir name without extension)')
@@ -1923,7 +1923,7 @@ program
 
 program
   .command('import-siem')
-  .description('import a SIEM CSV export whose "Raw Event Log" column carries FortiOS (traffic, utm/dns) or IIS W3C lines')
+  .description('import a SIEM CSV export whose "Raw Event Log" column carries FortiOS KV (traffic; UTM dns/virus/ips/app-ctrl/webfilter) or IIS W3C lines')
   .argument('<file>', 'SIEM CSV export with a Raw Event Log column')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'dataset label (default: file name without extension)')
@@ -1933,7 +1933,7 @@ program
 
 program
   .command('import-json')
-  .description('import JSON/NDJSON event exports (Windows Event/Sysmon JSON, CloudTrail, Azure/M365, normalized records)')
+  .description('import JSON/NDJSON event exports (Windows Event/Sysmon, CloudTrail, Azure/M365, GCP Cloud Audit, Cloudflare Logpush, AWS Security Hub, normalized records)')
   .argument('<file>', 'JSON array, envelope object, or NDJSON file (.gz supported)')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'dataset label (default: file name without extension)')
@@ -1943,7 +1943,7 @@ program
 
 program
   .command('import-syslog')
-  .description('import syslog files (RFC 3164/5424) with FortiOS, IIS, pfSense filterlog and Cisco ASA parsing')
+  .description('import syslog files (RFC 3164/5424) with FortiOS, IIS, pfSense filterlog, Cisco ASA, Palo Alto PAN-OS, Juniper SRX and Check Point parsing')
   .argument('<file>', 'syslog text file (.gz supported)')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('-l, --label <name>', 'dataset label (default: file name without extension)')

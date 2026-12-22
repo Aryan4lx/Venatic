@@ -1,16 +1,13 @@
 # venatic
 
-Local-first threat hunting workbench for SOC analysts. Import DNS query logs
-your analysts export as CSV and diff each new export against a stored baseline
-to instantly see NEW, REMOVED, and CHANGED hostnames per customer. Diff
-imported Zeek event windows the same way to surface first-seen destinations.
-Import Zeek TSV logs (conn/dns/http/ssl), SIEM CSV exports (FortiOS/IIS),
-JSON/NDJSON exports (Sysmon, CloudTrail, Microsoft 365/Azure, GCP Cloud Audit
-Logs, Cloudflare Logpush, or a normalized event schema) and syslog (FortiOS,
-IIS, pfSense filterlog, Cisco ASA, Palo Alto PAN-OS, Juniper SRX RT_FLOW,
-Check Point), and run network hunts: beaconing, FFT beacon detection, long
-connections, volume outliers, DNS tunneling/DGA, DNS clustering, ML host
-anomalies, and an ensemble ranking.
+Local-first **network threat-hunting workbench** for SOC analysts. Import Zeek,
+firewall/syslog, CSV and JSON network logs, search raw events, run 48 built-in
+hunts, triage findings, and export evidence packs - all on your machine.
+Import DNS query CSVs and diff each export against a stored baseline (NEW,
+REMOVED and CHANGED hostnames), diff imported Zeek event windows for
+first-seen destinations, and hunt network activity such as beaconing, DNS
+tunneling/DGA, lateral SMB movement, deny spikes, auth failure bursts and
+allowed-egress exfiltration.
 
 Multi-tenant by design: every dataset is tagged with a tenant (customer) name
 and tenants never mix. Storage is SQLite (built into Node, no external
@@ -19,6 +16,24 @@ million.
 
 Shipped phase history: [docs/PLAN.md](docs/PLAN.md). Next work and audit:
 [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Quick start
+
+```sh
+npm install -g ./venatic-0.2.0.tgz   # or: npm install && npm run build && npm link
+venatic serve                        # http://127.0.0.1:8422 (foreground; Ctrl+C stops cleanly)
+```
+
+No logs handy? In the dashboard open **Data & models** and choose **Load demo
+tenant** for an offline synthetic dataset (events plus DNS baselines). Or import
+network logs directly:
+
+```sh
+venatic import-zeek C:\Proj\zeek\logs -t acme -l zeek-jan1
+venatic import-syslog fw.log.gz -t acme -l fw-jan1
+venatic hunt deny-spike -t acme -l fw-jan1
+venatic evidence -t acme -l fw-jan1 --hunt deny-spike --subject 10.0.0.66 --detail "denied scan" --score 70 --format md
+```
 
 ## Setup
 
@@ -37,6 +52,16 @@ From a release tarball (no build step):
 
 ```sh
 npm install -g ./venatic-0.2.0.tgz
+```
+
+Verify the tarball against `SHA256SUMS.txt` from the same release:
+
+```sh
+sha256sum -c SHA256SUMS.txt   # Linux / Git Bash; macOS: shasum -a 256 -c SHA256SUMS.txt
+```
+
+```powershell
+Get-FileHash .\venatic-0.2.0.tgz -Algorithm SHA256   # compare with SHA256SUMS.txt
 ```
 
 Requires Node >= 22.13 (node:sqlite is unflagged from 22.13.0). Data lives in
@@ -75,12 +100,55 @@ raise). `--json` / `--csv` always contain the complete diff. In the
 dashboard's Baseline diff tab, `download CSV` streams the same complete
 diff through `/api/diff-csv`.
 
+## Events and evidence
+
+Raw events keep their source columns and the original log line. Search them
+with `venatic events` (exact src/dst/port/proto, inclusive local-time window,
+and free-text across IPs, host, URI, user agent, DNS answers and raw log
+lines; 3+ character terms use the FTS5 trigram index). The dashboard
+**Investigate -> Events** view and `/api/events` additionally filter by verdict
+(`action`), `app`, `rule`, `user` and `fileHash`, and page server-side. The
+`--csv` CLI export, dashboard **download CSV** and `/api/events-csv` stream all
+matching rows with the network columns.
+
+Evidence packs capture a finding or the current triage queue with only the
+selected raw rows, thresholds, suppressions, feedback and notes - never the
+whole log:
+
+```sh
+venatic evidence -t acme --kind queue --format json --raw 3 --out queue-evidence.json
+venatic evidence -t acme -l zeek-jan1 --hunt beaconing --subject 203.0.113.66 \
+  --detail "beacon to 203.0.113.66:443" --score 70 --raw 5 --format ipynb --out pivot.ipynb
+```
+
+Formats: Markdown, HTML, JSON (with a run manifest) and a read-only Jupyter
+pivot seed (`ipynb`).
+
+## Supported sources and fields
+
+| Source / command | Formats and vendors | Field coverage summary |
+|---|---|---|
+| Zeek (`import-zeek`, `import-pcap`) | TSV raw or `.gz`, file or recursive directory: `conn`, `dns`, `http`, `ssl`, `files`, `smb_files`, `kerberos`, `ntlm`, `notice`, `weird`; asset logs `known_hosts`, `known_services`, `software` update inventory | src/dst IP+port, bytes, duration, proto, zones, flow_uid/community_id/conn_state/history, DNS answers/TTLs/rejected, TLS version/cipher/SNI/JA3/JA3S/cert subject/issuer/validation, HTTP method/URI/status/referrer/UA, file hash/name/MIME and SMB action/path, auth_result/error_msg, threat fields |
+| SIEM CSV (`import-siem`) | wrapper CSV whose `Raw Event Log` holds FortiOS KV (`traffic`, UTM `dns`/`virus`/`ips`/`app-ctrl`/`webfilter`) or IIS/W3C lines | verdict/action, rule/app/user/zones, bytes, ports, DNS/HTTP fields, raw line retained |
+| Syslog (`import-syslog`) | RFC 3164/5424: FortiOS KV, IIS/W3C, pfSense `filterlog`, Cisco ASA 302013-302016, Palo Alto PAN-OS TRAFFIC/THREAT, Juniper SRX RT_FLOW, Check Point CEF/KV | action/verdict, rule/policy, app, user, zones, session/flow id, NAT, bytes/duration, threat/severity, raw fallback |
+| JSON/NDJSON (`import-json`) | normalized event schema and aliases; Windows/Sysmon JSON, AWS CloudTrail, Microsoft 365/Azure (Entra sign-ins, O365 audit), GCP Cloud Audit, Cloudflare Logpush, AWS Security Hub findings | network, DNS and auth fields via aliases; unrecognized objects kept raw-only |
+| Windows EVTX (`import-evtx`) | binary `.evtx` (Security, Sysmon and other channels) rebuilt as Windows event JSON | mapped through the JSON connector; network/DNS events map, logon/process/account events kept raw-only |
+
+Events store verdict/action, rule id/name, app/app_category, user_name,
+file_hash/file_name/mime_type, TLS fields, auth_result/error_msg,
+flow/conn fields, byte/packet counts, zones/NAT, threat/severity and `raw_line`.
+The FTS index covers IPs, hosts, URI, user agent, DNS answers, TLS/JA3/cert
+fields, raw line, rule, threat, file name/hash and user; indexes cover verdict,
+app, rule, user, file hash, destination, port, protocol and time. Schema v4 is
+created or migrated automatically (with a pre-migration backup).
+
 ## Zeek logs & hunts
 
 Import Zeek TSV logs (raw or .gz, a single file or a whole directory,
-recursively). Currently supported log types: `conn`, `dns`, `http`, `ssl`
-(TLS version, cipher, SNI, JA3, certificate subject/issuer; others are skipped
-with a note).
+recursively). Supported log types: `conn`, `dns`, `http`, `ssl`, `files`,
+`smb_files`, `kerberos`, `ntlm`, `notice`, `weird`; asset logs `known_hosts`,
+`known_services` and `software` update the tenant inventory. Unsupported log
+types are skipped with a note.
 
 ```sh
 # import a directory of zeek logs as an events dataset
@@ -106,11 +174,13 @@ th hunt long-conns -t acme --min-duration 2h
 th hunt volume -t acme --by dst
 th hunt dnstunnel -t acme --min-conns 50
 
-# known-bad indicators (domain, IP or CIDR) cross-checked against DNS baselines and events
+# known-bad indicators (domain, IP, CIDR or SHA-256 hash) cross-checked against DNS baselines and events
 th intel-add 203.0.113.66 -t acme --note "feed or ticket"
+th intel-add 3f786850e387550fdab836ed7e6dc881de23001b7b1b8a3f7c6f5c4e3d2b1a0c -t acme --note "known file hash"
 th intel-import feed.txt -t acme
 th intel-list -t acme
 th hunt intel -t acme -l zeek-test
+th hunt file-intel -t acme -l zeek-test
 th intel-remove --id 1 -t acme
 
 # behavior indicators: a hunt with fixed parameters, description and references
@@ -181,6 +251,27 @@ regularity (CV of gaps between connections), payload-size regularity, and
 connection count; DNS tunneling blends unique-subdomain count, label entropy,
 NXDOMAIN ratio, and TXT share (reverse-lookup `.arpa` zones are excluded).
 Always verify a candidate before escalating.
+
+## Hunts (48 built-in)
+
+| Family | Hunts |
+|---|---|
+| Traffic (11) | `beaconing`, `fft-beacons`, `long-conns`, `volume`, `transfer`, `exfil`, `resp-outlier`, `pcr`, `ingress`, `tls-weak`, `tls-nonstd-port` |
+| DNS (6) | `dnstunnel`, `dns-clusters`, `ddns-c2`, `dga`, `dns-lookalike`, `fast-flux` |
+| Host (2) | `lateral`, `scan` |
+| Web (4) | `web`, `rare-uri`, `http-nonstd-port`, `http-encoded-uri` |
+| Auth (4) | `auth-brute`, `auth-spray`, `cloud-control`, `impossible-travel` |
+| Policy (2) | `policy`, `misconfig` |
+| Network (6) | `deny-spike`, `exfil-app`, `policy-anomaly`, `smb-lateral`, `network-auth`, `tls-anomaly` |
+| Intel (2) | `intel`, `file-intel` |
+| Coverage (7) | `gaps`, `coverage`, `chokepoints`, `inventory`, `drift`, `peers`, `epochs` |
+| ML (3) | `ml-anomaly`, `ml-lines`, `iso-forest` |
+| Triage (1) | `ensemble` |
+
+Run any hunt with `venatic hunt <name> -t <tenant> [-l <dataset>]`; `--json`
+and `--limit` work everywhere, and hunt-specific flags are shown in `venatic
+hunt --help` (for example `--min-denies`/`--min-ports`, `--min-bytes`/`--ratio`,
+`--min-targets` and `--min-fails`).
 
 ## Hunt catalog
 
@@ -492,6 +583,51 @@ Events streams the complete result (to disk via the File System Access API when
 available, otherwise as a browser download), and the CLI `--csv` export streams
 the complete diff.
 
+## Schedules and daemon
+
+`venatic serve` is the foreground process that hosts the dashboard, the job
+worker (imports, training, run-all hunts) and the schedule timer. Stop it with
+Ctrl+C or SIGTERM; both trigger a graceful shutdown that closes the HTTP server
+and database. There is no OS service installer and Venatic does not daemonize
+itself. To run it at boot, use the templates in
+[docs/SERVICE_TEMPLATES.md](docs/SERVICE_TEMPLATES.md) (Windows Task Scheduler,
+systemd, launchd). Keep the process supervised and stop it before running
+`venatic restore`.
+
+Schedules are at-least-once: each timer tick enqueues every due schedule
+(ordered by due time, capped at 50 per tick) with at most one active job per
+schedule. Missed runs during downtime are caught up rather than silently
+skipped.
+
+## Security model
+
+Venatic binds the dashboard to loopback (`127.0.0.1`) only and keeps findings
+local. The local server has a Host allowlist, cross-origin write rejection
+(`Origin` and `Sec-Fetch-Site`), a hashed-script CSP and security headers, a
+2 MB JSON body cap, a 50 MB inventory file cap, strict staging name/cap
+validation, and an optional shared password (`--password` or
+`VENATIC_PASSWORD`, sent as `x-venatic-token`). The optional LLM briefing and
+next-step suggestions require explicit configuration and refuse remote
+endpoints unless `THREATHUNT_LLM_ALLOW_REMOTE=1` is set. Local hunt modules are
+trusted in-process code, not a sandbox; see [docs/SECURITY.md](docs/SECURITY.md)
+and [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
+
+## Upgrade, rollback and troubleshooting
+
+- **Upgrade:** `openDb` detects an older schema and writes a verified
+  pre-migration backup next to the database
+  (`<db>.backup-v<N>-<timestamp>`, keeping the 3 newest) before migrating.
+  Manual checkpoints: `venatic backup <file>`, then `venatic doctor` after the
+  upgrade. Full steps: [docs/QUICKSTART.md](docs/QUICKSTART.md).
+- **Rollback:** stop the server, restore the pre-upgrade backup with
+  `venatic restore <file> --force`, install the previous tarball, and run
+  `venatic doctor`. Restore refuses a database that has open handles (including
+  a live dashboard server); close all connections first.
+- **Troubleshooting:** `node --version` must be >= 22.13; if port 8422 is busy
+  use `venatic serve --port 8423`; check the import report for skipped/raw-only
+  rows; `venatic doctor` reports schema, SQLite integrity, models, disk and
+  staging usage. See [docs/QUICKSTART.md](docs/QUICKSTART.md) for more.
+
 ### Optional LLM briefing
 
 The dashboard Briefing button first shows a preview of the exact prompt that
@@ -512,18 +648,23 @@ and renders the reply as an untrusted suggestion that never runs anything.
 `npm run eval:brief` grades a configured model against a synthetic
 analyst-written reference (`docs/BRIEFING_EVAL.md`).
 
-## Tests
+## Development
 
 ```sh
-npm run check   # tsc --noEmit, unit/HTTP tests, build + web asset copy
-npm test        # tests only
-npm run bench:events -- --rows 100000 --runs 10   # 100k/1M-row event search fixture
+npm run check                       # tsc --noEmit, unit/HTTP tests, build + web asset copy
+npm test                            # tests only
+npm run bench:events                # default 1,000,000 rows; ~117s on the reference machine
+npm run bench:events -- --rows 100000 --runs 10   # quick query-plan/search fixture
+npm run eval:brief                  # requires a configured loopback LLM
 ```
 
 `npm run check` is the single verification command. The GitHub Actions workflow
 in `.github/workflows/ci.yml` runs the same command on pushes and pull requests
-using only the synthetic fixtures committed in this repository. Recorded
-search/query-plan benchmarks live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+using only the synthetic fixtures committed in this repository. On the
+reference machine (Node v26.12.1, 2026-12-22) the 1,000,000-row import improved
+from 352.1s baseline to about 119s (116.5s and 118.9s across two runs) with the
+bulk import path; current search/query-plan benchmarks live in
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 Release notes: GitHub Releases are auto-generated from commits - never edit
 them by hand. [CHANGELOG.md](CHANGELOG.md) is curated from shipped commits only.
