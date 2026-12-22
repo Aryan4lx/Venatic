@@ -386,6 +386,24 @@ test('GET /api/hunt runs smb-lateral on internal SMB fan-out', async () => {
   }
 });
 
+test('GET /api/hunt runs network-auth on Kerberos/NTLM failure bursts', async () => {
+  const ds = createDataset(db, 'auth-test', 'auth1', 'events');
+  const w = new EventWriter(db, ds.id);
+  for (let i = 0; i < 12; i++) {
+    w.add({ ts: 1000 + i, src_ip: '10.0.0.88', dst_ip: i % 2 ? '10.0.0.20' : '10.0.0.21', dst_port: 88, proto: 'udp', app: 'kerberos', auth_result: 'fail', user_name: 'jsmith', error_msg: 'KDC_ERR_PREAUTH_FAILED' });
+  }
+  w.flush();
+  try {
+    const res = await getJson('/api/hunt?tenant=auth-test&hunt=network-auth&label=auth1');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.findings.length, 1);
+    assert.equal(res.body.findings[0].subject, '10.0.0.88 jsmith');
+    assert.equal(res.body.findings[0].fails, 12);
+  } finally {
+    deleteDataset(db, ds.id);
+  }
+});
+
 test('allow-list suppressions hide matching findings and are managed over the API', async () => {
   const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
   assert.equal(before.status, 200);

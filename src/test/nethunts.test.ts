@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, createDataset } from '../store.js';
-import { huntDenySpike, huntExfilApp, huntPolicyAnomaly, huntSmbLateral, isExternalIp } from '../nethunts.js';
+import { huntDenySpike, huntExfilApp, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral, isExternalIp } from '../nethunts.js';
 import { executeHunt } from '../huntpayload.js';
 import { HUNT_CATALOG } from '../huntcatalog.js';
 
@@ -31,7 +31,7 @@ function withTempDb(fn: (db: DatabaseSync, ds: number, dbPath: string) => void |
 const insertEvent = (
   db: DatabaseSync,
   datasetId: number,
-  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; proto?: string; action?: string; dst_host?: string; file_name?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string },
+  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; proto?: string; action?: string; dst_host?: string; file_name?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string; auth_result?: string; user_name?: string; error_msg?: string },
 ): void => {
   const keys = Object.keys(row) as (keyof typeof row)[];
   db.prepare(`INSERT INTO events (dataset_id, ${keys.join(', ')}) VALUES (?, ${keys.map(() => '?').join(', ')})`)
@@ -241,6 +241,66 @@ test('smb-lateral flags ADMIN$ writes on one target and scores admin-share multi
   });
 });
 
+test('network-auth flags a Kerberos failure burst and reports apps, top error and distinct targets', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 12; i++) {
+      insertEvent(db, ds, { ts: 1000 + i, src_ip: '10.0.0.5', dst_ip: i % 2 ? '10.0.0.20' : '10.0.0.21', dst_port: 88, app: 'kerberos', auth_result: 'fail', user_name: 'jsmith', error_msg: i < 8 ? 'KDC_ERR_PREAUTH_FAILED' : 'KDC_ERR_C_PRINCIPAL_UNKNOWN' });
+    }
+    const findings = huntNetworkAuth(db, ds, {});
+    assert.equal(findings.length, 1);
+    const f = findings[0];
+    assert.equal(f.hunt, 'network-auth');
+    assert.equal(f.subject, '10.0.0.5 jsmith');
+    assert.equal(f.src_ip, '10.0.0.5');
+    assert.equal(f.user_name, 'jsmith');
+    assert.equal(f.fails, 12);
+    assert.equal(f.distinctDsts, 2);
+    assert.deepEqual(f.apps, ['kerberos']);
+    assert.equal(f.errorMsg, 'KDC_ERR_PREAUTH_FAILED');
+    assert.equal(f.firstTs, 1000);
+    assert.equal(f.lastTs, 1011);
+    assert.equal(f.score, 56);
+    assert.match(f.detail, /12 failed kerberos auth from 10.0.0.5 for jsmith \(2 dst\(s\)\) \[KDC_ERR_PREAUTH_FAILED\]/);
+  });
+});
+
+test('network-auth ignores 9 fails, counts Kerberos and NTLM together, and ignores successes', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 9; i++) {
+      insertEvent(db, ds, { ts: 1000 + i, src_ip: '10.0.0.6', dst_ip: '10.0.0.20', dst_port: 88, app: 'kerberos', auth_result: 'fail', user_name: 'bob' });
+    }
+    for (let i = 0; i < 6; i++) {
+      insertEvent(db, ds, { ts: 2000 + i, src_ip: '10.0.0.7', dst_ip: '10.0.0.20', dst_port: 88, app: 'kerberos', auth_result: 'fail', user_name: 'alice' });
+      insertEvent(db, ds, { ts: 3000 + i, src_ip: '10.0.0.7', dst_ip: '10.0.0.21', dst_port: 445, app: 'ntlm', auth_result: 'fail', user_name: 'alice' });
+    }
+    for (let i = 0; i < 20; i++) {
+      insertEvent(db, ds, { ts: 4000 + i, src_ip: '10.0.0.8', dst_ip: '10.0.0.20', dst_port: 88, app: 'kerberos', auth_result: 'success', user_name: 'carol' });
+    }
+    const findings = huntNetworkAuth(db, ds, {});
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].subject, '10.0.0.7 alice');
+    assert.equal(findings[0].fails, 12);
+    assert.deepEqual(findings[0].apps, ['kerberos', 'ntlm']);
+    assert.equal(huntNetworkAuth(db, ds, { minFails: 5 }).length, 2);
+  });
+});
+
+test('network-auth groups by user when src_ip is absent and respects limit', () => {
+  withTempDb((db, ds) => {
+    for (let i = 0; i < 10; i++) {
+      insertEvent(db, ds, { ts: 1000 + i, user_name: 'asmith', dst_ip: '10.0.0.20', dst_port: 88, app: 'ntlm', auth_result: 'fail' });
+    }
+    for (let i = 0; i < 12; i++) {
+      insertEvent(db, ds, { ts: 2000 + i, src_ip: '10.0.0.9', dst_ip: '10.0.0.20', dst_port: 88, app: 'kerberos', auth_result: 'fail', user_name: 'bmith' });
+    }
+    const findings = huntNetworkAuth(db, ds, { limit: 1 });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].subject, '10.0.0.9 bmith');
+    const all = huntNetworkAuth(db, ds, {});
+    assert.ok(all.some((f) => f.subject === '- asmith' && f.src_ip === null && f.distinctDsts === 1));
+  });
+});
+
 test('every network family hunt executes through huntPayload', async () => {
   await withTempDb(async (db, ds, dbPath) => {
     insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.50', dst_port: 443, action: 'deny' });
@@ -249,6 +309,7 @@ test('every network family hunt executes through huntPayload', async () => {
     assert.ok(ids.includes('exfil-app'));
     assert.ok(ids.includes('policy-anomaly'));
     assert.ok(ids.includes('smb-lateral'));
+    assert.ok(ids.includes('network-auth'));
     for (const id of ids) {
       const payload = await executeHunt(db, dbPath, 't1', new URLSearchParams({ hunt: id, label: 'events1', limit: '5' }));
       assert.ok(payload && typeof payload === 'object' && Array.isArray((payload as { findings?: unknown }).findings), `${id} returns findings array`);

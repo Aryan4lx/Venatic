@@ -777,4 +777,18 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '10.0.0.30', dst_port: 445, proto: 'tcp', action: 'SMB_FILE_OPEN', app: 'smb', file_name: '\\\\print01\\PRINT$\\job.doc' });
     },
   },
+  {
+    hunt: 'network-auth',
+    explanation: 'A source/user pair with 15 Kerberos and NTLM failures is flagged; one benign failure stays quiet.',
+    adversarial: ['10.0.0.88', 'jsmith'],
+    benign: ['10.0.0.5'],
+    params: { limit: '1' },
+    setup(ctx) {
+      const ds = events(ctx);
+      for (let i = 0; i < 15; i++) {
+        insertEvent(ctx.db, ds, { ts: 1000 + i, src_ip: '10.0.0.88', dst_ip: i % 2 ? '10.0.0.20' : '10.0.0.21', dst_port: 88, proto: 'udp', app: i % 3 ? 'kerberos' : 'ntlm', auth_result: 'fail', user_name: 'jsmith', error_msg: 'KDC_ERR_PREAUTH_FAILED' });
+      }
+      insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '10.0.0.20', dst_port: 88, proto: 'udp', app: 'kerberos', auth_result: 'fail', user_name: 'bob', error_msg: 'KDC_ERR_PREAUTH_FAILED' });
+    },
+  },
 ];

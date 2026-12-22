@@ -772,5 +772,28 @@
     ],
     "tp": 1,
     "fp": 0
+  },
+  "network-auth": {
+    "findings": [
+      {
+        "hunt": "network-auth",
+        "subject": "10.0.0.88 jsmith",
+        "src_ip": "10.0.0.88",
+        "user_name": "jsmith",
+        "fails": 15,
+        "distinctDsts": 2,
+        "apps": [
+          "kerberos",
+          "ntlm"
+        ],
+        "errorMsg": "KDC_ERR_PREAUTH_FAILED",
+        "firstTs": 1000,
+        "lastTs": 1014,
+        "score": 57,
+        "detail": "15 failed kerberos/ntlm auth from 10.0.0.88 for jsmith (2 dst(s)) [KDC_ERR_PREAUTH_FAILED]"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
   }
 }

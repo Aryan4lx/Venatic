@@ -41,6 +41,7 @@ export type HuntRendererKey =
   | 'exfil-app'
   | 'policy-anomaly'
   | 'smb-lateral'
+  | 'network-auth'
   | 'ensemble'
   | 'custom'
   | 'queue-only';
@@ -766,6 +767,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '--min-targets, --limit',
+  },
+  {
+    id: 'network-auth',
+    label: 'Network auth failure bursts',
+    family: 'network',
+    purpose: 'Kerberos or NTLM failure bursts from one source/user pair.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'network-auth',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '--min-fails, --limit',
   },
   {
     id: 'ensemble',

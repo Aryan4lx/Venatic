@@ -178,6 +178,14 @@ function renderExfilApp(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)} &rarr; <b>${esc(r.dst_host || r.dst_ip)}</b></td><td>${esc(r.app || '-')}</td><td class="num">${fmtBytes(r.sentBytes)}</td><td class="num">${fmtBytes(r.recvBytes)}</td><td class="num">${r.ratio === Infinity ? 'one-way' : r.ratio.toFixed(1) + ':1'}</td><td class="num">${r.flows}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip)}">events</button></td></tr>`).join('')}</table>`);
 }
 
+function renderNetworkAuth(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Network auth failures (${rows.length})`, `
+    <p class="hint">repeated Kerberos or NTLM failures from one source/user pair - credential guessing or a misconfigured service account. Confirm the identity owner before escalating.</p>
+    <table><tr><th>score</th><th>source</th><th>user</th><th class="num">fails</th><th class="num">dst(s)</th><th>apps</th><th>error</th><th>detail</th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.src_ip || '-')}</b></td><td>${esc(r.user_name || '-')}</td><td class="num">${r.fails}</td><td class="num">${r.distinctDsts}</td><td>${esc((r.apps || []).join('/'))}</td><td class="hint">${esc(r.errorMsg || '-')}</td><td class="hint">${esc(r.detail)}</td></tr>`).join('')}</table>`);
+}
+
 function renderSmbLateral(rows) {
   if (!rows.length) return '';
   return huntSection(`Lateral SMB movement (${rows.length})`, `
@@ -237,6 +245,7 @@ const HUNT_RENDERERS = {
   'exfil-app': (r) => renderExfilApp(r.findings),
   'policy-anomaly': (r) => renderPolicyAnomaly(r.findings),
   'smb-lateral': (r) => renderSmbLateral(r.findings),
+  'network-auth': (r) => renderNetworkAuth(r.findings),
   intel: (r) => renderIntelHits(r.findings),
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),

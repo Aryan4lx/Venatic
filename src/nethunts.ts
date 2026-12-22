@@ -223,6 +223,81 @@ export function huntSmbLateral(
   return findings.slice(0, limit);
 }
 
+export interface NetworkAuthFinding {
+  hunt: 'network-auth';
+  subject: string;
+  src_ip: string | null;
+  user_name: string | null;
+  fails: number;
+  distinctDsts: number;
+  apps: string[];
+  errorMsg: string | null;
+  firstTs: number;
+  lastTs: number;
+  score: number;
+  detail: string;
+}
+
+export function huntNetworkAuth(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { minFails?: number; minTargets?: number; limit?: number } = {},
+): NetworkAuthFinding[] {
+  const minFails = Math.max(1, opts.minFails ?? 10);
+  const limit = Math.max(1, opts.limit ?? 25);
+  const groups = db
+    .prepare(
+      `SELECT src_ip, user_name, COUNT(*) AS fails, COUNT(DISTINCT dst_ip) AS distinctDsts,
+              MIN(ts) AS firstTs, MAX(ts) AS lastTs
+       FROM events
+       WHERE dataset_id = ? AND LOWER(auth_result) = 'fail' AND LOWER(app) IN ('kerberos', 'ntlm')
+         AND (src_ip IS NOT NULL OR user_name IS NOT NULL)
+       GROUP BY src_ip, user_name
+       HAVING COUNT(*) >= ?`,
+    )
+    .all(datasetId, minFails) as Row[];
+  const appsStmt = db.prepare(
+    `SELECT DISTINCT LOWER(app) AS app FROM events
+     WHERE dataset_id = ? AND LOWER(auth_result) = 'fail' AND LOWER(app) IN ('kerberos', 'ntlm')
+       AND src_ip IS ? AND user_name IS ?
+     ORDER BY app`,
+  );
+  const errorStmt = db.prepare(
+    `SELECT error_msg, COUNT(*) AS n FROM events
+     WHERE dataset_id = ? AND LOWER(auth_result) = 'fail' AND LOWER(app) IN ('kerberos', 'ntlm')
+       AND src_ip IS ? AND user_name IS ? AND error_msg IS NOT NULL
+     GROUP BY error_msg ORDER BY n DESC, error_msg ASC LIMIT 1`,
+  );
+  const findings: NetworkAuthFinding[] = [];
+  for (const g of groups) {
+    const srcIp = g.src_ip === null ? null : String(g.src_ip);
+    const userName = g.user_name === null ? null : String(g.user_name);
+    const fails = Number(g.fails);
+    const distinctDsts = Number(g.distinctDsts);
+    const apps = (appsStmt.all(datasetId, srcIp, userName) as Row[]).map((r) => String(r.app));
+    const errRow = errorStmt.get(datasetId, srcIp, userName) as Row | undefined;
+    const errorMsg = errRow?.error_msg == null ? null : String(errRow.error_msg);
+    const score = Math.min(100, Math.round(45 + 15 * Math.log10(fails / minFails + 1) + 3 * Math.min(distinctDsts, 10)));
+    const subject = `${srcIp ?? '-'} ${userName ?? '-'}`;
+    findings.push({
+      hunt: 'network-auth',
+      subject,
+      src_ip: srcIp,
+      user_name: userName,
+      fails,
+      distinctDsts,
+      apps,
+      errorMsg,
+      firstTs: Number(g.firstTs),
+      lastTs: Number(g.lastTs),
+      score,
+      detail: `${fails} failed ${apps.join('/')} auth from ${srcIp ?? '-'} for ${userName ?? '-'} (${distinctDsts} dst(s))${errorMsg ? ` [${errorMsg}]` : ''}`,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.fails - a.fails || a.subject.localeCompare(b.subject));
+  return findings.slice(0, limit);
+}
+
 export interface PolicyAnomalyFinding {
   hunt: 'policy-anomaly';
   subject: string;

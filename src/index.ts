@@ -94,6 +94,7 @@ import {
   renderExfilApp,
   renderPolicyAnomaly,
   renderSmbLateral,
+  renderNetworkAuth,
   huntHeader,
   c,
   formatBytes,
@@ -107,7 +108,7 @@ import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanPr
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
-import { huntDenySpike, huntExfilApp, huntPolicyAnomaly, huntSmbLateral } from './nethunts.js';
+import { huntDenySpike, huntExfilApp, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral } from './nethunts.js';
 import { huntGaps } from './gaps.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -387,6 +388,7 @@ interface HuntOpts {
   minBytes?: string;
   ratio?: string;
   minTargets?: string;
+  minFails?: string;
   by?: string;
   from?: string;
   to?: string;
@@ -796,6 +798,13 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'smb-lateral':
         renderSmbLateral(keep('smb-lateral', huntSmbLateral(db, ds.id, {
+          minTargets: o.minTargets ? parseInt(o.minTargets, 10) : undefined,
+          limit,
+        })), opts);
+        break;
+      case 'network-auth':
+        renderNetworkAuth(keep('network-auth', huntNetworkAuth(db, ds.id, {
+          minFails: o.minFails ? parseInt(o.minFails, 10) : undefined,
           minTargets: o.minTargets ? parseInt(o.minTargets, 10) : undefined,
           limit,
         })), opts);
@@ -1852,6 +1861,7 @@ program
   .option('--min-bytes <n>', 'exfil-app: min upload bytes per flow (default 10000000)')
   .option('--ratio <x>', 'exfil-app: min sent/recv ratio (default 3)')
   .option('--min-targets <n>', 'smb-lateral: min distinct internal targets (default 3)')
+  .option('--min-fails <n>', 'network-auth: min failed Kerberos/NTLM rows per source/user (default 10)')
   .option('--by <side>', 'volume: rank by src or dst hosts (default src)')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((name: string, o: HuntOpts) => cmdHunt(name, o));
