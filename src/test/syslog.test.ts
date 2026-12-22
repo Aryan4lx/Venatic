@@ -265,6 +265,49 @@ test('parseSyslogLine maps Palo Alto PAN-OS traffic CSV, Juniper SRX RT_FLOW and
   assert.equal(cpSd.event.raw_line, CHECKPOINT_SD);
 });
 
+test('parseCheckpoint maps CEF and KV verdict, rule, user, zone, app and threat fields', () => {
+  const cef = parseCheckpoint(
+    'CEF:0|Check Point|VPN-1 & FireWall-1|1.0|Log|Accept|5|src=192.0.2.10 dst=203.0.113.5 spt=45123 dpt=443 proto=tcp action=Accept rule=12 rule_name="Allow Web" suser=jsmith inzone=Internal outzone=External application=HTTPS app_category="Web Browsing" threat_name="Malware C2" severity=High session_id=abc-123',
+    2026,
+  );
+  assert.ok(cef);
+  assert.equal(cef.action, 'allow');
+  assert.equal(cef.rule_id, '12');
+  assert.equal(cef.rule_name, 'Allow Web');
+  assert.equal(cef.user_name, 'jsmith');
+  assert.equal(cef.src_zone, 'Internal');
+  assert.equal(cef.dst_zone, 'External');
+  assert.equal(cef.app, 'HTTPS');
+  assert.equal(cef.app_category, 'Web Browsing');
+  assert.equal(cef.threat_name, 'Malware C2');
+  assert.equal(cef.severity, 'High');
+  assert.equal(cef.session_id, 'abc-123');
+  assert.equal(cef.src_ip, '192.0.2.10');
+  assert.equal(cef.src_port, 45123);
+  assert.equal(cef.dst_ip, '203.0.113.5');
+  assert.equal(cef.dst_port, 443);
+  assert.equal(cef.proto, 'tcp');
+
+  const kv = parseCheckpoint(
+    'CheckPoint: action="Drop" src=192.0.2.11 dst=203.0.113.6 s_port=51000 service="https" proto=tcp rule="Allow Web" rule_id=0 user=jsmith inzone=Internal outzone=External product=Firewall app_category=Network attack="Port Scan" severity=Medium conn_id=conn-77',
+    2026,
+  );
+  assert.ok(kv);
+  assert.equal(kv.action, 'drop');
+  assert.equal(kv.rule_id, '0');
+  assert.equal(kv.rule_name, 'Allow Web');
+  assert.equal(kv.user_name, 'jsmith');
+  assert.equal(kv.src_zone, 'Internal');
+  assert.equal(kv.dst_zone, 'External');
+  assert.equal(kv.app, 'Firewall');
+  assert.equal(kv.app_category, 'Network');
+  assert.equal(kv.threat_name, 'Port Scan');
+  assert.equal(kv.severity, 'Medium');
+  assert.equal(kv.session_id, 'conn-77');
+  assert.equal(kv.src_port, 51000);
+  assert.equal(kv.dst_port, 443);
+});
+
 test('parseSyslogLine handles RFC5424 structured data and retains unknown lines raw-only', () => {
   const rfc5424 = '<34>1 2026-10-31T20:14:00.000Z fw01 app - ID47 [exampleSDID@32473 iut="3" eventSource="App"] audit denied for jdoe';
   const p = parseSyslogLine(rfc5424, 2026);

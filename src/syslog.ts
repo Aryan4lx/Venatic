@@ -367,8 +367,9 @@ export function parsePaloAlto(msg: string, ts: number | null): EventRow | null {
 }
 
 function attr(msg: string, key: string): string | undefined {
-  const re = new RegExp(`(?:^|[\\s;,\\[])${key}\\s*[:=]\\s*"?([^"\\s;,\\]]+)`, 'i');
-  return re.exec(msg)?.[1];
+  const re = new RegExp(`(?:^|[\\s;,\\[])${key}\\s*[:=]\\s*(?:"([^"]*)"|'([^']*)'|([^"\\s;,\\]]+))`, 'i');
+  const m = re.exec(msg);
+  return m ? (m[1] ?? m[2] ?? m[3]) : undefined;
 }
 
 /** Juniper SRX RT_FLOW syslog, both structured-data (@junos) and text session lines. */
@@ -418,6 +419,29 @@ export function parseCheckpoint(msg: string, ts: number | null): EventRow | null
     dst_port: numOrNull(attr(body, 'dpt') ?? attr(body, 'dst_port') ?? attr(body, 'd_port')) ?? (service ? SERVICE_PORTS[service] : undefined),
     proto: normProto(attr(body, 'proto') ?? attr(body, 'protocol')),
   };
+  const action = normalizeAction(attr(body, 'action'));
+  if (action) row.action = action;
+  const rule = attr(body, 'rule');
+  const numericRule = [rule, attr(body, 'rule_id')].find((v) => v !== undefined && /^\d+$/.test(v));
+  if (numericRule) row.rule_id = numericRule;
+  const ruleName = attr(body, 'rule_name') ?? (rule && !/^\d+$/.test(rule) ? rule : undefined);
+  if (ruleName) row.rule_name = ruleName;
+  const user = attr(body, 'suser') ?? attr(body, 'user') ?? attr(body, 'src_user');
+  if (user) row.user_name = user;
+  const srcZone = attr(body, 'inzone');
+  if (srcZone) row.src_zone = srcZone;
+  const dstZone = attr(body, 'outzone');
+  if (dstZone) row.dst_zone = dstZone;
+  const app = attr(body, 'application') ?? attr(body, 'app') ?? attr(body, 'product');
+  if (app) row.app = app;
+  const appCategory = attr(body, 'app_category');
+  if (appCategory) row.app_category = appCategory;
+  const threat = attr(body, 'threat_name') ?? attr(body, 'attack');
+  if (threat) row.threat_name = threat;
+  const severity = attr(body, 'severity');
+  if (severity) row.severity = severity;
+  const session = attr(body, 'session_id') ?? attr(body, 'session_uid') ?? attr(body, 'conn_id');
+  if (session) row.session_id = session;
   return row;
 }
 
