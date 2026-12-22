@@ -817,5 +817,39 @@
     ],
     "tp": 1,
     "fp": 0
+  },
+  "tls-anomaly": {
+    "findings": [
+      {
+        "hunt": "tls-anomaly",
+        "subject": "10.0.0.66 -> bad.example",
+        "src_ip": "10.0.0.66",
+        "dst_ip": "203.0.113.99",
+        "dst_host": "bad.example",
+        "flags": [
+          "invalid-cert",
+          "sni-mismatch"
+        ],
+        "flows": 1,
+        "validations": [
+          "invalid"
+        ],
+        "versions": [
+          "TLSv12"
+        ],
+        "issuers": [
+          "CN=Untrusted"
+        ],
+        "subjects": [
+          "CN=bad.example"
+        ],
+        "ja3": [],
+        "ja3s": [],
+        "score": 85,
+        "detail": "invalid-cert + sni-mismatch on 10.0.0.66 -> bad.example (validation invalid; TLSv12) in 1 flow(s)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
   }
 }

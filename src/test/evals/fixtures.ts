@@ -805,4 +805,16 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow', file_hash: 'e'.repeat(64), file_name: 'report.pdf' });
     },
   },
+  {
+    hunt: 'tls-anomaly',
+    explanation: 'An external TLS session with an invalid certificate and SNI mismatch is flagged; a valid external certificate stays quiet.',
+    adversarial: ['203.0.113.99'],
+    benign: ['203.0.113.20'],
+    params: { limit: '1' },
+    setup(ctx) {
+      const ds = events(ctx);
+      insertEvent(ctx.db, ds, { ts: 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.99', dst_host: 'bad.example', dst_port: 443, proto: 'tcp', app: 'ssl', tls_validation: 'invalid', tls_sni_match: 0, tls_version: 'TLSv12', tls_cert_issuer: 'CN=Untrusted', tls_cert_subject: 'CN=bad.example' });
+      insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.20', dst_host: 'good.example', dst_port: 443, proto: 'tcp', app: 'ssl', tls_validation: 'ok', tls_sni_match: 1, tls_version: 'TLSv13', tls_cert_issuer: 'CN=Good CA', tls_cert_subject: 'CN=good.example' });
+    },
+  },
 ];

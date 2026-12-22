@@ -96,6 +96,7 @@ import {
   renderSmbLateral,
   renderNetworkAuth,
   renderFileIntel,
+  renderTlsAnomaly,
   huntHeader,
   c,
   formatBytes,
@@ -109,7 +110,7 @@ import { ingestPrefixDataset, resolvePrefixDataset, trainProtoClassifier, scanPr
 import { hostInventory, netEdges, zoneFlows } from './netmap.js';
 import { tenantProfile } from './profile.js';
 import { huntPolicy } from './policy.js';
-import { huntDenySpike, huntExfilApp, huntFileIntel, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral } from './nethunts.js';
+import { huntDenySpike, huntExfilApp, huntFileIntel, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral, huntTlsAnomaly } from './nethunts.js';
 import { huntGaps } from './gaps.js';
 import { tenantRanges } from './ranges.js';
 import { tenantChokepoints } from './chokepoints.js';
@@ -812,6 +813,9 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       case 'file-intel':
         renderFileIntel(keep('file-intel', huntFileIntel(db, tenant, ds.id, { limit })), opts);
+        break;
+      case 'tls-anomaly':
+        renderTlsAnomaly(keep('tls-anomaly', huntTlsAnomaly(db, ds.id, { limit })), opts);
         break;
       case 'policy': {
         const findings = keep('policy', huntPolicy(db, tenant, ds.id, { limit }));

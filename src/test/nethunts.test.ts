@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, createDataset } from '../store.js';
-import { huntDenySpike, huntExfilApp, huntFileIntel, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral, isExternalIp } from '../nethunts.js';
+import { huntDenySpike, huntExfilApp, huntFileIntel, huntNetworkAuth, huntPolicyAnomaly, huntSmbLateral, huntTlsAnomaly, isExternalIp } from '../nethunts.js';
 import { addIntel } from '../intel.js';
 import { executeHunt } from '../huntpayload.js';
 import { HUNT_CATALOG } from '../huntcatalog.js';
@@ -32,7 +32,7 @@ function withTempDb(fn: (db: DatabaseSync, ds: number, dbPath: string) => void |
 const insertEvent = (
   db: DatabaseSync,
   datasetId: number,
-  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; proto?: string; action?: string; dst_host?: string; file_hash?: string; file_name?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string; auth_result?: string; user_name?: string; error_msg?: string },
+  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; proto?: string; action?: string; dst_host?: string; file_hash?: string; file_name?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string; auth_result?: string; user_name?: string; error_msg?: string; tls_version?: string; tls_validation?: string; tls_sni_match?: number; tls_cert_subject?: string; tls_cert_issuer?: string; tls_ja3?: string; tls_ja3s?: string },
 ): void => {
   const keys = Object.keys(row) as (keyof typeof row)[];
   db.prepare(`INSERT INTO events (dataset_id, ${keys.join(', ')}) VALUES (?, ${keys.map(() => '?').join(', ')})`)
@@ -347,6 +347,56 @@ test('file-intel groups by source and file name, scores unnamed matches lower, a
     assert.equal(unnamed.score, 85);
     assert.match(unnamed.detail, /unnamed file/);
     assert.equal(huntFileIntel(db, 't1', ds, { limit: 1 }).length, 1);
+  });
+});
+
+test('tls-anomaly flags invalid cert and SNI mismatch on external TLS flows', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.99', dst_host: 'bad.example', tls_validation: 'invalid', tls_sni_match: 0, tls_version: 'TLSv12', tls_cert_issuer: 'CN=Self', tls_cert_subject: 'CN=bad.example', tls_ja3: 'abc', tls_ja3s: 'def' });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.0.66', dst_ip: '203.0.113.99', dst_host: 'bad.example', tls_validation: 'invalid', tls_sni_match: 0, tls_version: 'TLSv12', tls_cert_issuer: 'CN=Self', tls_cert_subject: 'CN=bad.example', tls_ja3: 'abc', tls_ja3s: 'def' });
+    const findings = huntTlsAnomaly(db, ds, {});
+    assert.equal(findings.length, 1);
+    const f = findings[0];
+    assert.equal(f.hunt, 'tls-anomaly');
+    assert.equal(f.subject, '10.0.0.66 -> bad.example');
+    assert.equal(f.src_ip, '10.0.0.66');
+    assert.equal(f.dst_ip, '203.0.113.99');
+    assert.equal(f.dst_host, 'bad.example');
+    assert.deepEqual(f.flags, ['invalid-cert', 'sni-mismatch']);
+    assert.equal(f.flows, 2);
+    assert.deepEqual(f.validations, ['invalid']);
+    assert.deepEqual(f.versions, ['TLSv12']);
+    assert.deepEqual(f.issuers, ['CN=Self']);
+    assert.deepEqual(f.subjects, ['CN=bad.example']);
+    assert.deepEqual(f.ja3, ['abc']);
+    assert.deepEqual(f.ja3s, ['def']);
+    assert.equal(f.score, 85);
+    assert.match(f.detail, /invalid-cert \+ sni-mismatch/);
+    assert.match(f.detail, /validation invalid; TLSv12/);
+  });
+});
+
+test('tls-anomaly ignores valid external endpoints and internal destinations, and scores sni mismatch and weak versions', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.20', dst_host: 'good.example', tls_validation: 'ok', tls_sni_match: 1, tls_version: 'TLSv13' });
+    insertEvent(db, ds, { ts: 1100, src_ip: '10.0.0.5', dst_ip: '10.0.0.20', dst_host: 'internal.local', tls_validation: 'invalid', tls_sni_match: 0, tls_version: 'TLSv12' });
+    insertEvent(db, ds, { ts: 1200, src_ip: '10.0.0.6', dst_ip: '203.0.113.21', dst_host: 'sni.example', tls_validation: 'ok', tls_sni_match: 0, tls_version: 'TLSv12' });
+    insertEvent(db, ds, { ts: 1300, src_ip: '10.0.0.7', dst_ip: '203.0.113.22', dst_host: 'weak.example', tls_validation: 'expired', tls_sni_match: 1, tls_version: 'TLSv10' });
+    insertEvent(db, ds, { ts: 1400, src_ip: '10.0.0.8', dst_ip: '203.0.113.23', dst_host: 'worse.example', tls_validation: 'invalid', tls_sni_match: 0, tls_version: 'SSLv3' });
+    const findings = huntTlsAnomaly(db, ds, {});
+    assert.equal(findings.length, 3);
+    const sniOnly = findings.find((f) => f.dst_ip === '203.0.113.21');
+    assert.ok(sniOnly);
+    assert.deepEqual(sniOnly.flags, ['sni-mismatch']);
+    assert.equal(sniOnly.score, 60);
+    const invalidWeak = findings.find((f) => f.dst_ip === '203.0.113.22');
+    assert.ok(invalidWeak);
+    assert.deepEqual(invalidWeak.flags, ['invalid-cert']);
+    assert.equal(invalidWeak.score, 75);
+    const bothWeak = findings.find((f) => f.dst_ip === '203.0.113.23');
+    assert.ok(bothWeak);
+    assert.equal(bothWeak.score, 90);
+    assert.equal(huntTlsAnomaly(db, ds, { limit: 1 })[0].dst_ip, '203.0.113.23');
   });
 });
 

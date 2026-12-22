@@ -6,7 +6,7 @@ import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures, isol
 import { extractHostProfiles, standardizeRows, PROFILE_FEATURES } from './nn.js';
 import { hostRoles } from './netmap.js';
 import { isPrivateV4 } from './ranges.js';
-import type { DenySpikeFinding, ExfilAppFinding, FileIntelFinding, NetworkAuthFinding, PolicyAnomalyFinding, SmbLateralFinding } from './nethunts.js';
+import type { DenySpikeFinding, ExfilAppFinding, FileIntelFinding, NetworkAuthFinding, PolicyAnomalyFinding, SmbLateralFinding, TlsAnomalyFinding } from './nethunts.js';
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR;
 export const c = (color: 'green' | 'red' | 'yellow' | 'gray' | 'cyan', s: string): string => (useColor ? styleText(color, s) : s);
@@ -701,6 +701,17 @@ export function renderFileIntel(findings: FileIntelFinding[], o: { json?: boolea
   for (const f of findings) {
     const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
     console.log(`${sev}  ${f.subject.padEnd(48)} ${String(f.flows).padStart(4)} flow(s)`);
+    console.log(`    ${c('gray', f.detail)}`);
+  }
+}
+
+export function renderTlsAnomaly(findings: TlsAnomalyFinding[], o: { json?: boolean }): void {
+  if (o.json) return void console.log(JSON.stringify(findings, null, 2));
+  if (!findings.length) return void console.log('no tls-anomaly candidates');
+  console.log(`tls-anomaly candidates: ${findings.length}\n`);
+  for (const f of findings) {
+    const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
+    console.log(`${sev}  ${f.subject.padEnd(48)} ${f.flags.join('+')} ${String(f.flows).padStart(4)} flow(s)`);
     console.log(`    ${c('gray', f.detail)}`);
   }
 }

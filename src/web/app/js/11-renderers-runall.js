@@ -210,6 +210,14 @@ function renderFileIntel(rows) {
     ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.file_name || '-')}</b></td><td><code>${esc(r.file_hash)}</code></td><td>${esc(r.src_ip || '-')}</td><td class="num">${r.flows}</td><td class="hint">${esc((r.dsts || []).join(', ') || '-')}</td><td class="num">${fmtStamp(r.firstTs)}</td><td class="num">${fmtStamp(r.lastTs)}</td><td class="hint">${esc(r.detail)}</td><td>${r.src_ip ? `<button class="ev-btn" data-src="${esc(r.src_ip)}" data-q="${esc(r.file_hash)}">events</button>` : ''}</td></tr>`).join('')}</table>`);
 }
 
+function renderTlsAnomaly(rows) {
+  if (!rows.length) return '';
+  return huntSection(`TLS cert / SNI anomalies (${rows.length})`, `
+    <p class="hint">external TLS flows with invalid certificate validation or SNI/cert mismatch - inspect the certificate issuer and JA3S before blocking a destination, since TLS interception can trigger both flags.</p>
+    <table><tr><th>score</th><th>source -> destination</th><th>flags</th><th class="num">flows</th><th>validation</th><th>version</th><th>issuer</th><th>ja3s</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td><b>${esc(r.subject)}</b></td><td>${esc((r.flags || []).join(', '))}</td><td class="num">${r.flows}</td><td>${esc((r.validations || []).join(', ') || '-')}</td><td>${esc((r.versions || []).join(', ') || '-')}</td><td class="hint">${esc((r.issuers || []).join(', ') || '-')}</td><td class="hint">${esc((r.ja3s || []).join(', ') || '-')}</td><td class="hint">${esc(r.detail)}</td><td>${r.src_ip ? `<button class="ev-btn" data-src="${esc(r.src_ip)}" data-q="${esc(r.dst_ip)}">events</button>` : ''}</td></tr>`).join('')}</table>`);
+}
+
 function renderDenySpike(rows) {
   if (!rows.length) return '';
   return huntSection(`Deny spikes (${rows.length})`, `
@@ -255,6 +263,7 @@ const HUNT_RENDERERS = {
   'smb-lateral': (r) => renderSmbLateral(r.findings),
   'network-auth': (r) => renderNetworkAuth(r.findings),
   'file-intel': (r) => renderFileIntel(r.findings),
+  'tls-anomaly': (r) => renderTlsAnomaly(r.findings),
   intel: (r) => renderIntelHits(r.findings),
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),

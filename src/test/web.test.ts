@@ -425,6 +425,23 @@ test('GET /api/hunt runs file-intel against SHA-256 indicators', async () => {
   }
 });
 
+test('GET /api/hunt runs tls-anomaly on invalid external certificates', async () => {
+  const ds = createDataset(db, 'tls-test', 'tls1', 'events');
+  const w = new EventWriter(db, ds.id);
+  w.add({ ts: 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.99', dst_host: 'bad.example', dst_port: 443, proto: 'tcp', tls_validation: 'invalid', tls_sni_match: 0, tls_version: 'TLSv12' });
+  w.flush();
+  try {
+    const res = await getJson('/api/hunt?tenant=tls-test&hunt=tls-anomaly&label=tls1');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.findings.length, 1);
+    assert.equal(res.body.findings[0].subject, '10.0.0.66 -> bad.example');
+    assert.deepEqual(res.body.findings[0].flags, ['invalid-cert', 'sni-mismatch']);
+    assert.equal(res.body.findings[0].score, 85);
+  } finally {
+    deleteDataset(db, ds.id);
+  }
+});
+
 test('allow-list suppressions hide matching findings and are managed over the API', async () => {
   const before = await getJson('/api/hunt?tenant=acme&hunt=beaconing&min-conns=20');
   assert.equal(before.status, 200);

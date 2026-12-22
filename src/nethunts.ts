@@ -469,3 +469,127 @@ export function huntFileIntel(
   findings.sort((a, b) => b.score - a.score || b.flows - a.flows || a.subject.localeCompare(b.subject) || (a.src_ip ?? '').localeCompare(b.src_ip ?? ''));
   return findings.slice(0, limit);
 }
+
+export interface TlsAnomalyFinding {
+  hunt: 'tls-anomaly';
+  subject: string;
+  src_ip: string;
+  dst_ip: string;
+  dst_host: string | null;
+  flags: Array<'invalid-cert' | 'sni-mismatch'>;
+  flows: number;
+  validations: string[];
+  versions: string[];
+  issuers: string[];
+  subjects: string[];
+  ja3: string[];
+  ja3s: string[];
+  score: number;
+  detail: string;
+}
+
+const WEAK_TLS_FOR_ANOMALY = new Set(['sslv3', 'ssl3', 'tlsv10', 'tls10', 'tls1', 'tlsv1', 'tls1.0', 'tlsv11', 'tls11', 'tls1.1']);
+
+function isWeakTlsForAnomaly(version: string): boolean {
+  return WEAK_TLS_FOR_ANOMALY.has(version.toLowerCase().replace(/[\s_-]+/g, ''));
+}
+
+function sortedUniqueStrings(values: Set<string>): string[] {
+  return [...values].sort((a, b) => a.localeCompare(b));
+}
+
+export function huntTlsAnomaly(
+  db: DatabaseSync,
+  datasetId: number,
+  opts: { limit?: number } = {},
+): TlsAnomalyFinding[] {
+  const limit = Math.max(1, opts.limit ?? 25);
+  const rows = db
+    .prepare(
+      `SELECT src_ip, dst_ip, dst_host, tls_validation, tls_sni_match,
+              tls_cert_issuer, tls_cert_subject, tls_ja3, tls_ja3s, tls_version
+       FROM events
+       WHERE dataset_id = ? AND dst_ip IS NOT NULL
+         AND (tls_validation IS NOT NULL OR tls_sni_match IS NOT NULL)`,
+    )
+    .all(datasetId) as Row[];
+  interface Agg {
+    srcIp: string;
+    dstIp: string;
+    dstHost: string | null;
+    flags: Set<'invalid-cert' | 'sni-mismatch'>;
+    flows: number;
+    validations: Set<string>;
+    versions: Set<string>;
+    issuers: Set<string>;
+    subjects: Set<string>;
+    ja3: Set<string>;
+    ja3s: Set<string>;
+  }
+  const groups = new Map<string, Agg>();
+  for (const r of rows) {
+    const srcIp = r.src_ip === null || r.src_ip === undefined ? '' : String(r.src_ip).trim();
+    const dstIp = r.dst_ip === null || r.dst_ip === undefined ? '' : String(r.dst_ip).trim();
+    if (!srcIp || !dstIp || !isExternalIp(dstIp)) continue;
+    const validation = r.tls_validation === null || r.tls_validation === undefined ? '' : String(r.tls_validation).trim();
+    const invalidCert = validation !== '' && !['ok', 'success'].includes(validation.toLowerCase());
+    const sniMatch = r.tls_sni_match === null || r.tls_sni_match === undefined ? null : Number(r.tls_sni_match);
+    const sniMismatch = sniMatch === 0;
+    if (!invalidCert && !sniMismatch) continue;
+    const dstHost = r.dst_host === null || r.dst_host === undefined ? '' : String(r.dst_host).trim();
+    const key = `${srcIp}\u0000${dstIp}\u0000${dstHost}`;
+    let agg = groups.get(key);
+    if (!agg) {
+      agg = {
+        srcIp, dstIp, dstHost: dstHost || null,
+        flags: new Set(), flows: 0,
+        validations: new Set(), versions: new Set(), issuers: new Set(), subjects: new Set(), ja3: new Set(), ja3s: new Set(),
+      };
+      groups.set(key, agg);
+    }
+    agg.flows++;
+    if (invalidCert) agg.flags.add('invalid-cert');
+    if (sniMismatch) agg.flags.add('sni-mismatch');
+    const add = (set: Set<string>, value: unknown) => {
+      const s = value === null || value === undefined ? '' : String(value).trim();
+      if (s) set.add(s);
+    };
+    add(agg.validations, validation);
+    add(agg.versions, r.tls_version);
+    add(agg.issuers, r.tls_cert_issuer);
+    add(agg.subjects, r.tls_cert_subject);
+    add(agg.ja3, r.tls_ja3);
+    add(agg.ja3s, r.tls_ja3s);
+  }
+  const findings: TlsAnomalyFinding[] = [];
+  for (const g of groups.values()) {
+    const versions = sortedUniqueStrings(g.versions);
+    const validations = sortedUniqueStrings(g.validations);
+    const flags: Array<'invalid-cert' | 'sni-mismatch'> = [];
+    if (g.flags.has('invalid-cert')) flags.push('invalid-cert');
+    if (g.flags.has('sni-mismatch')) flags.push('sni-mismatch');
+    let score = flags.length === 2 ? 85 : flags[0] === 'invalid-cert' ? 70 : 60;
+    if (versions.some(isWeakTlsForAnomaly)) score = Math.min(100, score + 5);
+    const subject = `${g.srcIp} -> ${g.dstHost ?? g.dstIp}`;
+    const detail = `${flags.join(' + ')} on ${subject} (validation ${validations.join(', ') || 'none'}; ${versions.join(', ') || 'unknown version'}) in ${g.flows} flow(s)`;
+    findings.push({
+      hunt: 'tls-anomaly',
+      subject,
+      src_ip: g.srcIp,
+      dst_ip: g.dstIp,
+      dst_host: g.dstHost,
+      flags,
+      flows: g.flows,
+      validations,
+      versions,
+      issuers: sortedUniqueStrings(g.issuers),
+      subjects: sortedUniqueStrings(g.subjects),
+      ja3: sortedUniqueStrings(g.ja3),
+      ja3s: sortedUniqueStrings(g.ja3s),
+      score,
+      detail,
+    });
+  }
+  findings.sort((a, b) => b.score - a.score || b.flows - a.flows || a.subject.localeCompare(b.subject));
+  return findings.slice(0, limit);
+}

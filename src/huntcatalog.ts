@@ -36,6 +36,7 @@ export type HuntRendererKey =
   | 'misconfig'
   | 'intel'
   | 'file-intel'
+  | 'tls-anomaly'
   | 'ml-lines'
   | 'ml-anomaly'
   | 'deny-spike'
@@ -573,6 +574,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     supportsThresholds: true,
     supportsSchedules: true,
     renderer: 'file-intel',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '--limit',
+  },
+  {
+    id: 'tls-anomaly',
+    label: 'TLS cert / SNI anomalies',
+    family: 'network',
+    purpose: 'External TLS flows with invalid certificate validation or SNI/cert mismatch.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'tls-anomaly',
     version: 1,
     defaultSeverity: 'high',
     optionsHelp: '--limit',
