@@ -75,6 +75,12 @@ function renderFindingView() {
         <div id="findingFbMsg" class="hint" aria-live="polite"></div>
       </div>
       <div class="finding-card">
+        <h2>Suggested next step</h2>
+        <p class="hint">Asks the configured LLM for one next investigative step from this finding. The suggestion is untrusted and nothing is run automatically - review it and act manually.</p>
+        <div class="finding-actions"><button type="button" id="findingNextStep">suggest next step</button></div>
+        <div id="findingNextStepOut" aria-live="polite"></div>
+      </div>
+      <div class="finding-card">
         <h2>Export evidence</h2>
         <p class="hint">Pack includes this finding, feedback, note, thresholds and only the selected raw rows - not the whole log.</p>
         <div class="finding-actions">
@@ -239,6 +245,7 @@ function renderPlaybookCard(pb) {
   const actions = [];
   if (label && !completed) actions.push(`<button type="button" class="primary pb-run" data-id="${pb.id}" aria-label="run step ${stepIndex + 1} of playbook ${esc(pb.name)}">run step ${stepIndex + 1}</button>`);
   if (prog && (stepIndex > 0 || completed)) actions.push(`<button type="button" class="pb-reset" data-id="${pb.id}" aria-label="reset progress for playbook ${esc(pb.name)} on ${esc(label || 'dataset')}">reset progress</button>`);
+  actions.push(`<button type="button" class="pb-suggest" data-id="${pb.id}" aria-label="suggest next step for playbook ${esc(pb.name)}">suggest next step</button>`);
   actions.push(`<button type="button" class="pb-edit" data-id="${pb.id}" aria-label="edit playbook ${esc(pb.name)}">edit</button>`);
   actions.push(`<button type="button" class="pb-export" data-id="${pb.id}" aria-label="export playbook ${esc(pb.name)} as JSON">export JSON</button>`);
   actions.push(`<button type="button" class="note-btn pb-del" data-id="${pb.id}" aria-label="remove playbook ${esc(pb.name)}">remove</button>`);
@@ -246,6 +253,7 @@ function renderPlaybookCard(pb) {
     <div class="pb-card-head"><h3 id="pbTitle-${pb.id}">${esc(pb.name)}</h3><span class="meta">${progressText}</span></div>
     <ol class="pb-steps">${stepsHtml || '<li class="hint">no steps</li>'}</ol>
     <div class="note-actions pb-actions">${actions.join('')}</div>
+    <div class="pb-next" id="pbNextOut-${pb.id}" aria-live="polite"></div>
   </article>`;
 }
 function playbookFileName(tenant, name) {
@@ -389,6 +397,19 @@ function renderBook() {
   for (const b of out.querySelectorAll('.pb-export')) b.onclick = () => {
     const pb = book.playbooks.find((x) => x.id === Number(b.dataset.id));
     if (pb) void exportPlaybookDoc(pb);
+  };
+  for (const b of out.querySelectorAll('.pb-suggest')) b.onclick = () => {
+    const pb = book.playbooks.find((x) => x.id === Number(b.dataset.id));
+    if (!pb) return;
+    const prog = playbookProgressFor(pb, state.datasetLabel);
+    const total = pb.steps.length;
+    const stepIndex = prog ? Math.min(prog.stepIndex, total) : 0;
+    const completed = total > 0 && stepIndex >= total;
+    llmNextStep(document.querySelector(`#pbNextOut-${pb.id}`), b, 'LLM next step', (redaction) => ({
+      tenant: state.tenant, datasetLabel: state.datasetLabel || 'unknown', mode: 'playbook',
+      playbook: { name: pb.name, currentStep: completed ? null : stepIndex, steps: pb.steps.map((s) => ({ hunt: s.hunt, view: s.view || '', minScore: s.minScore ?? null, note: s.note || '' })) },
+      redaction,
+    }));
   };
   for (const b of out.querySelectorAll('.pb-del')) b.onclick = async () => {
     if (!state.tenant) return;

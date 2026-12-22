@@ -297,6 +297,50 @@ function briefFraming() {
   return '<div class="warn" role="note">Untrusted suggestion - model output can be wrong or manipulated by log-derived text. Verify every claim against raw events before acting.</div>';
 }
 
+async function llmNextStep(out, trigger, title, buildBody) {
+  if (!out) return;
+  const capture = () => {
+    const maskEl = out.querySelector('.llm-mask-ips');
+    const detailEl = out.querySelector('.llm-omit-detail');
+    out.__redaction = { maskIps: maskEl ? maskEl.checked : false, omitDetail: detailEl ? detailEl.checked : false };
+    return out.__redaction;
+  };
+  const redaction = capture();
+  const seq = (out.__seq = (out.__seq || 0) + 1);
+  if (trigger) setBusy(trigger, true);
+  out.innerHTML = '<div class="empty">preparing preview...</div>';
+  try {
+    const r = await apiPost('/api/brief/preview', buildBody(redaction));
+    if (seq !== out.__seq) return;
+    const remote = r.endpointLoopback ? '' : ' - remote endpoint allowed by THREATHUNT_LLM_ALLOW_REMOTE=1';
+    let what = `${Number(r.includedRows)} findings`;
+    if (r.mode === 'playbook') { const n = Number(r.includedRows); what = `${n} playbook step${n === 1 ? '' : 's'}`; }
+    else if (r.mode === 'finding') what = 'one finding';
+    setHtml(out, `<h3>${esc(title)} - preview</h3>${briefFraming()}
+      <div class="meta">${esc(r.model)} at ${esc(r.endpointHost)} - sending ${esc(what)}${remote}</div>
+      <div class="brief-options">
+        <label><input type="checkbox" class="llm-mask-ips" ${r.redaction.maskIps ? 'checked' : ''}> Mask IPv4 addresses in subject and detail</label>
+        <label><input type="checkbox" class="llm-omit-detail" ${r.redaction.omitDetail ? 'checked' : ''}> Omit detail text (send hunt, subject, score only)</label>
+      </div>
+      <details open><summary class="hint">Exact prompt that will be sent</summary><pre class="brief brief-preview">${esc(r.prompt)}</pre></details>
+      <div class="toolbar"><button type="button" class="primary llm-send">Send to model</button><button type="button" class="llm-cancel">Cancel</button></div>`);
+    out.querySelector('.llm-mask-ips').onchange = () => llmNextStep(out, trigger, title, buildBody);
+    out.querySelector('.llm-omit-detail').onchange = () => llmNextStep(out, trigger, title, buildBody);
+    out.querySelector('.llm-cancel').onclick = () => { out.__seq = (out.__seq || 0) + 1; setHtml(out, ''); };
+    out.querySelector('.llm-send').onclick = async () => {
+      const sendBtn = out.querySelector('.llm-send');
+      setBusy(sendBtn, true);
+      try {
+        const r2 = await apiPost('/api/brief', buildBody(out.__redaction || r.redaction));
+        if (seq !== out.__seq) return;
+        setHtml(out, `<h3>${esc(title)}</h3>${briefFraming()}<div class="meta">${esc(r2.model)} - ${esc(r2.generated_at)}</div><div class="brief">${esc(r2.brief)}</div><div class="hint">Nothing was run. Review this suggestion and act manually.</div>`);
+      } catch (err) { if (seq === out.__seq) showError(out, err); }
+      finally { setBusy(sendBtn, false); }
+    };
+  } catch (err) { if (seq === out.__seq) showError(out, err); }
+  finally { if (trigger) setBusy(trigger, false); }
+}
+
 function briefBody() {
   return {
     tenant: state.tenant,

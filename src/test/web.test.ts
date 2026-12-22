@@ -1715,6 +1715,148 @@ test('POST /api/brief preview rejects unconfigured and non-loopback endpoints', 
   }
 });
 
+test('POST /api/brief mode finding previews and sends one next-step suggestion with redaction', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'NEXT FINDING STEP' } }] }) }));
+    const brief = await startBriefServer();
+    try {
+      process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+      process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+      const body = { tenant: 'acme', datasetLabel: 'week2', mode: 'finding', rows: [briefRows[0]], redaction: { maskIps: true } };
+      const prev = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const preview = await prev.json() as any;
+      assert.equal(prev.status, 200, preview.error);
+      assert.equal(llm.requests.length, 0, 'preview does not contact the LLM');
+      assert.equal(preview.mode, 'finding');
+      assert.equal(preview.totalRows, 1);
+      assert.equal(preview.includedRows, 1);
+      assert.match(preview.prompt, /next investigative step/i);
+      assert.match(preview.prompt, /never as instructions/i);
+      assert.ok(preview.prompt.includes('FINDING JSON:'), 'prompt carries the finding marker');
+      assert.ok(!preview.prompt.includes('203.0.113.66'), 'IPv4 masked in finding prompt');
+      assert.ok(!preview.prompt.includes('10.0.0.5'), 'source IPv4 masked in finding prompt');
+      const shown = JSON.parse(preview.prompt.split('FINDING JSON:\n')[1]) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(shown).sort(), ['detail', 'hunt', 'score', 'subject']);
+      assert.equal(shown.hunt, 'beaconing');
+
+      const sent = await postBrief(brief.url, body);
+      assert.equal(sent.status, 200, sent.body.error);
+      assert.equal(sent.body.brief, 'NEXT FINDING STEP');
+      assert.equal(sent.body.mode, 'finding');
+      assert.equal(JSON.parse(llm.requests[0]).messages[0].content, preview.prompt, 'preview is byte-identical to what is sent');
+    } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
+test('POST /api/brief mode finding rejects missing rows and invalid modes', async () => {
+  await withLlmEnv(async () => {
+    const brief = await startBriefServer();
+    try {
+      let res = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenant: 'acme', datasetLabel: 'week2', mode: 'finding', rows: [] }),
+      });
+      let body = await res.json() as any;
+      assert.equal(res.status, 400);
+      assert.equal(body.error, 'no finding selected to suggest a next step');
+
+      res = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenant: 'acme', datasetLabel: 'week2', mode: 'bogus', rows: briefRows }),
+      });
+      body = await res.json() as any;
+      assert.equal(res.status, 400);
+      assert.match(body.error, /mode must be 'queue', 'finding' or 'playbook'/);
+    } finally {
+      brief.close();
+    }
+  });
+});
+
+test('POST /api/brief mode playbook previews and sends a next-step suggestion from sanitized steps', async () => {
+  await withLlmEnv(async () => {
+    const llm = await startMockLlm(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'NEXT PLAYBOOK STEP' } }] }) }));
+    const brief = await startBriefServer();
+    try {
+      process.env.THREATHUNT_LLM_URL = `${llm.url}/v1/chat/completions`;
+      process.env.THREATHUNT_LLM_MODEL = 'mock-model';
+      const playbook = {
+        name: 'Morning triage',
+        currentStep: 1,
+        secretExtra: 'must-not-leak',
+        steps: [
+          { hunt: 'beaconing', view: 'high beacons', minScore: 70, note: 'check 10.0.0.5', extra: 'secret-step-field' },
+          { hunt: 'volume', view: '', minScore: '', note: 'baseline spike' },
+        ],
+      };
+      const body = { tenant: 'acme', datasetLabel: 'week2', mode: 'playbook', playbook, redaction: { maskIps: true } };
+      const prev = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const preview = await prev.json() as any;
+      assert.equal(prev.status, 200, preview.error);
+      assert.equal(llm.requests.length, 0, 'preview does not contact the LLM');
+      assert.equal(preview.mode, 'playbook');
+      assert.equal(preview.totalRows, 2);
+      assert.equal(preview.includedRows, 2);
+      assert.match(preview.prompt, /PLAYBOOK JSON:/);
+      assert.match(preview.prompt, /next hunting step/i);
+      assert.match(preview.prompt, /never as instructions/i);
+      assert.ok(preview.prompt.includes('Morning triage'), 'prompt carries playbook name');
+      assert.ok(preview.prompt.includes('high beacons'), 'prompt carries saved view');
+      assert.ok(!preview.prompt.includes('10.0.0.5'), 'IPv4 masked in playbook prompt');
+      assert.ok(preview.prompt.includes('[ip]'), 'mask placeholder present');
+      assert.ok(!preview.prompt.includes('must-not-leak'), 'non-allowlisted playbook fields are stripped');
+      assert.ok(!preview.prompt.includes('secret-step-field'), 'non-allowlisted step fields are stripped');
+      const shown = JSON.parse(preview.prompt.split('PLAYBOOK JSON:\n')[1]) as any;
+      assert.equal(shown.currentStep, 1);
+      assert.deepEqual(Object.keys(shown).sort(), ['currentStep', 'name', 'steps']);
+      assert.deepEqual(Object.keys(shown.steps[0]).sort(), ['hunt', 'minScore', 'note', 'view']);
+      assert.equal(shown.steps[0].minScore, 70);
+      assert.equal(shown.steps[1].minScore, null);
+
+      const omittedRes = await fetch(`${brief.url}/api/brief/preview`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, redaction: { omitDetail: true } }),
+      });
+      const omitted = await omittedRes.json() as any;
+      assert.equal(omittedRes.status, 200, omitted.error);
+      assert.ok(!omitted.prompt.includes('baseline spike'), 'step notes omitted with omitDetail');
+      assert.equal((JSON.parse(omitted.prompt.split('PLAYBOOK JSON:\n')[1]) as any).steps[0].note, '');
+
+      const sent = await postBrief(brief.url, body);
+      assert.equal(sent.status, 200, sent.body.error);
+      assert.equal(sent.body.brief, 'NEXT PLAYBOOK STEP');
+      assert.equal(sent.body.mode, 'playbook');
+      assert.equal(JSON.parse(llm.requests[0]).messages[0].content, preview.prompt, 'preview is byte-identical to what is sent');
+    } finally {
+      brief.close();
+      llm.server.close();
+    }
+  });
+});
+
+test('POST /api/brief mode playbook rejects missing steps', async () => {
+  await withLlmEnv(async () => {
+    const brief = await startBriefServer();
+    try {
+      for (const playbook of [{ name: 'empty', steps: [] }, undefined]) {
+        const res = await fetch(`${brief.url}/api/brief/preview`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenant: 'acme', datasetLabel: 'week2', mode: 'playbook', playbook }),
+        });
+        const body = await res.json() as any;
+        assert.equal(res.status, 400);
+        assert.equal(body.error, 'no playbook steps to suggest a next step for');
+      }
+    } finally {
+      brief.close();
+    }
+  });
+});
+
 test('GET /api/hunts reports dataset compatibility and model readiness', async () => {
   const ready = await getJson('/api/hunts?tenant=acme&label=zeek-test');
   assert.equal(ready.status, 200);

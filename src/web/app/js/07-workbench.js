@@ -511,6 +511,11 @@ function wireFindingActions(f) {
       setHtml(fbMsg, '<span class="ok">feedback cleared</span>');
     } catch (err) { setHtml(fbMsg, `<span class="bad">${esc(err.message || err)}</span>`); }
   };
+  const nextStepBtn = $('findingNextStep');
+  if (nextStepBtn) nextStepBtn.onclick = () => llmNextStep($('findingNextStepOut'), nextStepBtn, 'LLM next step', (redaction) => ({
+    tenant: state.tenant, datasetLabel: state.datasetLabel, mode: 'finding',
+    rows: [{ hunt: f.hunt, subject: f.subject, score: f.score, detail: f.detail }], redaction,
+  }));
   const exportBtn = $('findingExport');
   if (exportBtn) exportBtn.onclick = async () => {
     if (!state.tenant) return;

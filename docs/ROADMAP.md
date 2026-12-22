@@ -399,11 +399,15 @@ map onto venatic's local-first single-analyst scope:
   a snapshot, adds a live pivot query over the read-only DB, and appends the
   starter exploration cells. A pattern that proves itself is promoted to a TS
   hunt with fixtures in `src/hunts.ts`.
-- **LLM next-step suggestion (candidate, extends P3.8).** The talk calls an
+- **LLM next-step suggestion (shipped, extends P3.8).** The talk calls an
   OpenAI-compatible endpoint from a hunt step and continues the flow from the
-  response. venatic already has a loopback-default briefing. Candidate: an
-  optional "suggest next step" action on a finding/playbook using the same
-  env-var boundary, rendered as an untrusted suggestion and never auto-run.
+  response. venatic now offers a "suggest next step" action on Finding evidence
+  and on hunting-book playbooks. It reuses the briefing env-var boundary
+  (`THREATHUNT_LLM_URL`/`MODEL`, loopback-only unless
+  `THREATHUNT_LLM_ALLOW_REMOTE=1`) and `mode: finding|playbook` on
+  `/api/brief/preview` + `/api/brief`: the exact prompt is previewed with the
+  same IPv4 masking and detail/note omission, row/step fields are allowlisted,
+  and the reply is rendered as an untrusted suggestion that never auto-runs.
 
 Explicitly not adopted from the talk: Kestrel's DSL and autocomplete (venatic
 uses a fixed, tested hunt catalog), Kestrel-as-a-Service / JupyterHub /

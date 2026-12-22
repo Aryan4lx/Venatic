@@ -427,7 +427,9 @@ back to it
   ordered steps over existing hunts with optional saved views, threshold
   overrides and notes, resumable per events dataset, runnable step by step
   through Run all hunts, and exportable/importable as JSON carrying a
-  `venatic.run.v1` manifest; the Schedules tab saves
+  `venatic.run.v1` manifest; each finding and playbook can also ask the
+  configured LLM for one next-step suggestion (previewed with the same
+  redaction options, labelled untrusted, never auto-run); the Schedules tab saves
   recurring hunt assignments and shows each run's last result plus recent run
   history; a DB-backed background worker runs imports, training, run-all hunts,
   and scheduled hunts with progress, cancel, retry, timeouts, restart recovery,
@@ -485,9 +487,13 @@ against raw events. It is disabled unless `THREATHUNT_LLM_URL` and
 must be loopback (`localhost`, `127.0.0.1`, or `::1`) so findings stay on the
 machine. To send findings JSON to a remote endpoint, explicitly set
 `THREATHUNT_LLM_ALLOW_REMOTE=1`; only do that when you intend findings to leave
-the machine. Requests time out after 120 seconds. `npm run eval:brief` grades a
-configured model against a synthetic analyst-written reference
-(`docs/BRIEFING_EVAL.md`).
+the machine. Requests time out after 120 seconds. The same boundary powers the
+Suggest next step action on Finding evidence and on hunting-book playbooks,
+which sends only the finding or the playbook steps (after allowlisting, IPv4
+masking and optional detail/note omission), previews the exact prompt first,
+and renders the reply as an untrusted suggestion that never runs anything.
+`npm run eval:brief` grades a configured model against a synthetic
+analyst-written reference (`docs/BRIEFING_EVAL.md`).
 
 ## Tests
 
