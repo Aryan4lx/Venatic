@@ -47,8 +47,41 @@ test('parseSyslogLine maps RFC3164 pfSense filterlog rows', () => {
   assert.equal(p.event.dst_ip, '203.0.113.5');
   assert.equal(p.event.dst_port, 443);
   assert.equal(p.event.proto, 'tcp');
-  assert.equal(p.event.bytes_sent, 60);
+  assert.equal(p.event.action, 'deny');
+  assert.equal(p.event.rule_id, '1667247240');
+  assert.equal(p.event.src_zone, 'igc0');
+  assert.equal(p.event.bytes_sent, null);
+  assert.equal(p.event.bytes_recv, null);
   assert.equal(p.event.raw_line, PFSENSE);
+});
+
+test('parseFilterlog maps pass IPv4, block IPv6 and reject verdicts without packet-length bytes', () => {
+  const pf = (o: Record<number, string>) => {
+    const parts = PFSENSE.replace(/^.*filterlog:\s*/, '').split(',');
+    for (const [k, v] of Object.entries(o)) parts[Number(k)] = v;
+    return 'filterlog: ' + parts.join(',');
+  };
+  const pass = parseFilterlog(pf({ 6: 'pass' }), 1000);
+  assert.ok(pass);
+  assert.equal(pass.action, 'allow');
+  assert.equal(pass.rule_id, '1667247240');
+  assert.equal(pass.src_zone, 'igc0');
+  assert.equal(pass.bytes_sent, null);
+  assert.equal(pass.bytes_recv, null);
+
+  const block6 = parseFilterlog(pf({ 6: 'block', 8: '6', 17: '128', 18: '2001:db8::10', 19: '2001:db8::5' }), 1000);
+  assert.ok(block6);
+  assert.equal(block6.action, 'deny');
+  assert.equal(block6.src_ip, '2001:db8::10');
+  assert.equal(block6.dst_ip, '2001:db8::5');
+  assert.equal(block6.bytes_sent, null);
+  assert.equal(block6.bytes_recv, null);
+
+  const reject = parseFilterlog(pf({ 6: 'reject', 3: '', 4: '' }), 1000);
+  assert.ok(reject);
+  assert.equal(reject.action, 'reject');
+  assert.equal(reject.rule_id, undefined);
+  assert.equal(reject.src_zone, undefined);
 });
 
 test('parseSyslogLine maps Cisco ASA build and teardown with zones, duration and bytes', () => {

@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs';
 import { createGunzip } from 'node:zlib';
 import { createInterface } from 'node:readline';
 import { parseFortiKv, parseIisRaw } from './siem.js';
+import { normalizeAction } from './normalize.js';
 import type { EventRow } from './store.js';
 
 export interface SyslogReadResult {
@@ -130,15 +131,24 @@ export function parseFilterlog(msg: string, ts: number | null): EventRow | null 
   const proto = protoId !== null
     ? ({ 1: 'icmp', 6: 'tcp', 17: 'udp' } as Record<number, string>)[protoId] ?? `proto-${protoId}`
     : protoName || null;
-  return {
+  const nonEmpty = (v: string | undefined): string | undefined => (v && v.trim() && v.trim() !== '-' ? v.trim() : undefined);
+  const row: EventRow = {
     ts,
     src_ip: src,
     src_port: numOrNull(f[20]),
     dst_ip: dst,
     dst_port: numOrNull(f[21]),
     proto,
-    bytes_sent: numOrNull(f[17]),
+    bytes_sent: null,
+    bytes_recv: null,
   };
+  const action = normalizeAction(f[6]);
+  if (action) row.action = action;
+  const ruleId = nonEmpty(f[3]);
+  if (ruleId) row.rule_id = ruleId;
+  const srcZone = nonEmpty(f[4]);
+  if (srcZone) row.src_zone = srcZone;
+  return row;
 }
 
 /** Cisco ASA connection build/teardown (302013/302015 build, 302014/302016 teardown). */
