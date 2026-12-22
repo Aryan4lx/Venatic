@@ -151,18 +151,91 @@ export function parseFilterlog(msg: string, ts: number | null): EventRow | null 
   return row;
 }
 
-/** Cisco ASA connection build/teardown (302013/302015 build, 302014/302016 teardown). */
+interface CiscoAclTuple {
+  src_ip: string;
+  src_port: number;
+  dst_ip: string;
+  dst_port: number;
+  src_zone?: string;
+  dst_zone?: string;
+}
+
+function parseCiscoAclTuple(msg: string): CiscoAclTuple | null {
+  let m = /\bsrc\s+([^:\s]+):([^/\s]+)\/(\d+)\s+dst\s+([^:\s]+):([^/\s]+)\/(\d+)/i.exec(msg);
+  if (m) {
+    return { src_zone: m[1], src_ip: m[2], src_port: Number(m[3]), dst_zone: m[4], dst_ip: m[5], dst_port: Number(m[6]) };
+  }
+  m = /([A-Za-z0-9_.-]+)\/([0-9a-fA-F:.]+)\((\d+)\)\s*->\s*([A-Za-z0-9_.-]+)\/([0-9a-fA-F:.]+)\((\d+)\)/.exec(msg);
+  if (m) {
+    return { src_zone: m[1], src_ip: m[2], src_port: Number(m[3]), dst_zone: m[4], dst_ip: m[5], dst_port: Number(m[6]) };
+  }
+  m = /\bfrom\s+([^/\s]+)\/(\d+)\s+to\s+([^/\s]+)\/(\d+)/i.exec(msg);
+  if (m) return { src_ip: m[1], src_port: Number(m[2]), dst_ip: m[3], dst_port: Number(m[4]) };
+  return null;
+}
+
+function ciscoAction(word: string | undefined): string | null {
+  if (!word) return null;
+  const w = word.toLowerCase();
+  if (w.startsWith('den')) return 'deny';
+  if (w.startsWith('allow') || w.startsWith('perm')) return 'allow';
+  return normalizeAction(w);
+}
+
+function parseCiscoAcl(msg: string, ts: number | null, code: string): EventRow | null {
+  let actionWord: string | undefined;
+  let ruleId: string | undefined;
+  if (code === '106100') {
+    const acl = /\baccess-list\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+(denied?|permit(?:ted)?|allowed?|deny|allow)\b/i.exec(msg);
+    if (!acl) return null;
+    ruleId = acl[1] ?? acl[2] ?? acl[3];
+    actionWord = acl[4];
+  } else {
+    actionWord = /\b(denied?|permit(?:ted)?|allowed?|deny|allow)\b/i.exec(msg)?.[1];
+    if (!actionWord) return null;
+    if (code === '106023') {
+      const ag = /\baccess-group\s+(?:"([^"]+)"|'([^']+)'|([^\s\[\]]+))/i.exec(msg);
+      ruleId = ag?.[1] ?? ag?.[2] ?? ag?.[3];
+    }
+  }
+  const row: EventRow = { ts, action: ciscoAction(actionWord) };
+  if (ruleId) row.rule_id = ruleId;
+  const user = /\buser\s+(?:'([^']+)'|"([^"]+)"|([^\s,;]+))/i.exec(msg);
+  const userName = user?.[1] ?? user?.[2] ?? user?.[3];
+  if (userName) row.user_name = userName;
+  const tuple = parseCiscoAclTuple(msg);
+  if (tuple) {
+    row.src_ip = tuple.src_ip;
+    row.src_port = tuple.src_port;
+    row.dst_ip = tuple.dst_ip;
+    row.dst_port = tuple.dst_port;
+    if (tuple.src_zone) row.src_zone = tuple.src_zone;
+    if (tuple.dst_zone) row.dst_zone = tuple.dst_zone;
+  }
+  if (!row.src_zone) {
+    const iface = /\bon\s+interface\s+([A-Za-z0-9_.-]+)/i.exec(msg);
+    if (iface) row.src_zone = iface[1];
+  }
+  const proto = /\b(TCP|UDP|ICMP6?|ESP|GRE|SCTP)\b/i.exec(msg);
+  if (proto) row.proto = proto[1].toLowerCase();
+  return row;
+}
+
+/** Cisco ASA connection build/teardown (302xxx) and ACL deny/permit lines (106xxx). */
 export function parseCiscoAsa(msg: string, ts: number | null): EventRow | null {
-  const code = /%ASA-\d-(302013|302014|302015|302016):/.exec(msg);
+  const code = /%ASA-\d-(302013|302014|302015|302016|106001|106006|106007|106023|106100):/.exec(msg);
   if (!code) return null;
+  if (!code[1].startsWith('302')) return parseCiscoAcl(msg, ts, code[1]);
   const conn = /\bfor\s+([^:\s]+):([^\s/]+)\/(\d+)(?:\s+\([^)]*\))?\s+to\s+([^:\s]+):([^\s/]+)\/(\d+)/i.exec(msg);
   if (!conn) return null;
   const [, srcZone, srcIp, srcPort, dstZone, dstIp, dstPort] = conn;
   const protoWord = /\b(TCP|UDP|ICMP)\b/i.exec(msg)?.[1]?.toLowerCase() ?? null;
   const dur = /duration\s+(\d+):(\d{2}):(\d{2})/.exec(msg);
-  const bytes = /\bbytes\s+(\d+)/.exec(msg);
+  const bytes = /\bbytes\s+(\d+)(?:[\s,]+(\d+))?/.exec(msg);
+  const teardown = code[1] === '302014' || code[1] === '302016';
   const row: EventRow = {
     ts,
+    action: null,
     src_ip: srcIp,
     src_port: Number(srcPort),
     dst_ip: dstIp,
@@ -172,7 +245,10 @@ export function parseCiscoAsa(msg: string, ts: number | null): EventRow | null {
     dst_zone: dstZone,
   };
   if (dur) row.duration_ms = Number(dur[1]) * 3600000 + Number(dur[2]) * 60000 + Number(dur[3]) * 1000;
-  if (bytes) row.bytes_sent = Number(bytes[1]);
+  if (bytes) {
+    row.bytes_sent = Number(bytes[1]);
+    if (teardown && bytes[2] !== undefined) row.bytes_recv = Number(bytes[2]);
+  }
   return row;
 }
 
@@ -300,7 +376,7 @@ export function parseSyslogLine(line: string, nowYear: number = new Date().getUT
     row = parseFilterlog(msg, frame.ts);
     if (row) kind = 'pfsense';
   }
-  if (!row && /%ASA-\d-(302013|302014|302015|302016):/.test(msg)) {
+  if (!row && /%ASA-\d-(302013|302014|302015|302016|106001|106006|106007|106023|106100):/.test(msg)) {
     row = parseCiscoAsa(msg, frame.ts);
     if (row) kind = 'cisco';
   }

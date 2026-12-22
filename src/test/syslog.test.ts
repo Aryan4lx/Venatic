@@ -97,11 +97,93 @@ test('parseSyslogLine maps Cisco ASA build and teardown with zones, duration and
   assert.equal(build.event.dst_zone, 'inside');
   assert.equal(build.event.ts, Date.UTC(2026, 9, 31, 20, 15, 0));
 
+  assert.equal(build.event.action, null);
+
   const teardown = parseSyslogLine(ASA_TEARDOWN, 2026);
   assert.ok(teardown);
+  assert.equal(teardown.event.action, null);
   assert.equal(teardown.event.duration_ms, 5000);
   assert.equal(teardown.event.bytes_sent, 1234);
   assert.equal(teardown.event.raw_line, ASA_TEARDOWN);
+});
+
+test('parseSyslogLine maps Cisco ASA 106001/106006/106007/106023/106100 ACL lines', () => {
+  const acl106001 = parseSyslogLine(
+    '<166>Oct 31 20:16:00 asa01 %ASA-2-106001: Inbound TCP connection denied from 198.51.100.7/51234 to 10.0.0.5/443 flags SYN on interface outside',
+    2026,
+  );
+  assert.ok(acl106001);
+  assert.equal(acl106001.kind, 'cisco');
+  assert.equal(acl106001.event.action, 'deny');
+  assert.equal(acl106001.event.proto, 'tcp');
+  assert.equal(acl106001.event.src_ip, '198.51.100.7');
+  assert.equal(acl106001.event.src_port, 51234);
+  assert.equal(acl106001.event.dst_ip, '10.0.0.5');
+  assert.equal(acl106001.event.dst_port, 443);
+  assert.equal(acl106001.event.src_zone, 'outside');
+
+  const acl106006 = parseSyslogLine(
+    '<166>Oct 31 20:16:01 asa01 %ASA-2-106006: Deny inbound UDP from 198.51.100.7/5353 to 10.0.0.5/53 on interface outside',
+    2026,
+  );
+  assert.ok(acl106006);
+  assert.equal(acl106006.event.action, 'deny');
+  assert.equal(acl106006.event.proto, 'udp');
+  assert.equal(acl106006.event.src_port, 5353);
+  assert.equal(acl106006.event.dst_port, 53);
+  assert.equal(acl106006.event.src_zone, 'outside');
+
+  const acl106007 = parseSyslogLine(
+    '<166>Oct 31 20:16:02 asa01 %ASA-2-106007: Deny inbound UDP from 198.51.100.7/5353 to 10.0.0.5/53 due to DNS Response',
+    2026,
+  );
+  assert.ok(acl106007);
+  assert.equal(acl106007.event.action, 'deny');
+  assert.equal(acl106007.event.proto, 'udp');
+  assert.equal(acl106007.event.src_ip, '198.51.100.7');
+  assert.equal(acl106007.event.dst_ip, '10.0.0.5');
+
+  const acl106023 = parseSyslogLine(
+    '<166>Oct 31 20:16:03 asa01 %ASA-4-106023: Deny tcp src outside:198.51.100.7/51234 dst inside:10.0.0.5/443 by access-group "outside_access_in" [0x0, 0x0]',
+    2026,
+  );
+  assert.ok(acl106023);
+  assert.equal(acl106023.event.action, 'deny');
+  assert.equal(acl106023.event.rule_id, 'outside_access_in');
+  assert.equal(acl106023.event.proto, 'tcp');
+  assert.equal(acl106023.event.src_zone, 'outside');
+  assert.equal(acl106023.event.dst_zone, 'inside');
+  assert.equal(acl106023.event.src_ip, '198.51.100.7');
+  assert.equal(acl106023.event.src_port, 51234);
+  assert.equal(acl106023.event.dst_ip, '10.0.0.5');
+  assert.equal(acl106023.event.dst_port, 443);
+
+  const acl106100 = parseSyslogLine(
+    "<166>Oct 31 20:16:04 asa01 %ASA-6-106100: access-list inside_access_in permitted tcp inside/10.0.0.5(51234) -> outside/203.0.113.5(443) for user 'jsmith' hit-cnt 1 first hit [0x0, 0x0]",
+    2026,
+  );
+  assert.ok(acl106100);
+  assert.equal(acl106100.event.action, 'allow');
+  assert.equal(acl106100.event.rule_id, 'inside_access_in');
+  assert.equal(acl106100.event.user_name, 'jsmith');
+  assert.equal(acl106100.event.proto, 'tcp');
+  assert.equal(acl106100.event.src_zone, 'inside');
+  assert.equal(acl106100.event.dst_zone, 'outside');
+  assert.equal(acl106100.event.src_ip, '10.0.0.5');
+  assert.equal(acl106100.event.src_port, 51234);
+  assert.equal(acl106100.event.dst_ip, '203.0.113.5');
+  assert.equal(acl106100.event.dst_port, 443);
+});
+
+test('parseCiscoAsa reads both teardown byte counts for sent and received directions', () => {
+  const row = parseCiscoAsa(
+    '%ASA-6-302016: Teardown UDP connection 12345 for outside:198.51.100.7/51234 to inside:10.0.0.5/53 duration 0:00:05 bytes 111 222',
+    null,
+  );
+  assert.ok(row);
+  assert.equal(row.action, null);
+  assert.equal(row.bytes_sent, 111);
+  assert.equal(row.bytes_recv, 222);
 });
 
 test('parseSyslogLine maps FortiOS KV and IIS lines inside syslog frames', () => {
