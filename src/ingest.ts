@@ -86,7 +86,7 @@ async function ingestEvents(
   }
 }
 
-const ZEEK_EVENT_KINDS = ['conn', 'dns', 'http', 'ssl'];
+const ZEEK_EVENT_KINDS = ['conn', 'dns', 'http', 'ssl', 'files', 'smb_files', 'kerberos', 'ntlm', 'notice', 'weird'];
 const ZEEK_ASSET_KINDS = ['known_hosts', 'known_services', 'software'];
 
 function ingestZeekAssetOnly(db: DatabaseSync, o: IngestOpts, label: string, assets: ZeekAsset[], skipped: number): IngestResult {

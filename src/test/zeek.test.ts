@@ -198,6 +198,185 @@ test('readZeekLog enriches dns.log with flow uid, TTL vector, rejection flag and
   }
 });
 
+test('readZeekLog maps files.log with sha256-only hash and keeps hostless file rows', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const log = join(dir, 'files.log');
+  try {
+    writeFileSync(
+      log,
+      [
+        '#separator \\x09',
+        '#path\tfiles',
+        '#fields\tts\ttx_hosts\trx_hosts\tconn_uids\tfilename\tmime_type\tsha256\tmd5',
+        '1767254400.001000\t10.0.0.5,10.0.0.9\t203.0.113.77\tCf1,Cf2\tpayload.bin\tapplication/octet-stream\tAABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899\tdeadbeef',
+        '1767254400.002000\t-\t-\t-\tlonely.txt\ttext/plain\t-\tdeadbeef',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(log, (e) => rows.push(e));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].src_ip, '10.0.0.5');
+    assert.equal(rows[0].dst_ip, '203.0.113.77');
+    assert.equal(rows[0].flow_uid, 'Cf1');
+    assert.equal(rows[0].file_name, 'payload.bin');
+    assert.equal(rows[0].mime_type, 'application/octet-stream');
+    assert.equal(rows[0].file_hash, 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899');
+    assert.equal(rows[1].src_ip, null);
+    assert.equal(rows[1].dst_ip, null);
+    assert.equal(rows[1].file_name, 'lonely.txt');
+    assert.equal(rows[1].file_hash, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('readZeekLog maps smb_files.log action, file path and app', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const log = join(dir, 'smb_files.log');
+  try {
+    writeFileSync(
+      log,
+      [
+        '#separator \\x09',
+        '#path\tsmb_files',
+        '#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\taction\tpath\tname',
+        '1767254400.001000\tCsmb1\t10.0.0.5\t51000\t10.0.0.2\t445\tSMB_FILE_OPEN\t\\\\files\\share\tdoc.docx',
+        '1767254400.002000\tCsmb2\t10.0.0.5\t51001\t10.0.0.2\t445\tSMB_FILE_DELETE\t-\told.txt',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(log, (e) => rows.push(e));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].flow_uid, 'Csmb1');
+    assert.equal(rows[0].action, 'open');
+    assert.equal(rows[0].file_name, '\\\\files\\share\\doc.docx');
+    assert.equal(rows[0].app, 'smb');
+    assert.equal(rows[1].action, 'deleted');
+    assert.equal(rows[1].file_name, 'old.txt');
+    assert.equal(rows[1].app, 'smb');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('readZeekLog maps kerberos.log and ntlm.log auth fields', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const krb = join(dir, 'kerberos.log');
+  const ntlm = join(dir, 'ntlm.log');
+  try {
+    writeFileSync(
+      krb,
+      [
+        '#separator \\x09',
+        '#path\tkerberos',
+        '#fields\tts\tuid\tid.orig_h\tid.resp_h\tsuccess\tclient\terror_msg',
+        '1767254400.001000\tCk1\t10.0.0.5\t10.0.0.2\tT\tjsmith\t-',
+        '1767254400.002000\tCk2\t10.0.0.5\t10.0.0.2\tF\tjsmith\tKRB_ERR_GENERIC',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      ntlm,
+      [
+        '#separator \\x09',
+        '#path\tntlm',
+        '#fields\tts\tuid\tid.orig_h\tid.resp_h\tusername\tsuccess\tstatus',
+        '1767254400.003000\tCn1\t10.0.0.5\t10.0.0.2\tjsmith\tT\t-',
+        '1767254400.004000\tCn2\t10.0.0.5\t10.0.0.2\tjsmith\tF\tSTATUS_LOGON_FAILURE',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(krb, (e) => rows.push(e));
+    await readZeekLog(ntlm, (e) => rows.push(e));
+    assert.equal(rows.length, 4);
+    assert.equal(rows[0].app, 'kerberos');
+    assert.equal(rows[0].flow_uid, 'Ck1');
+    assert.equal(rows[0].user_name, 'jsmith');
+    assert.equal(rows[0].auth_result, 'success');
+    assert.equal(rows[0].error_msg, undefined);
+    assert.equal(rows[1].auth_result, 'fail');
+    assert.equal(rows[1].error_msg, 'KRB_ERR_GENERIC');
+    assert.equal(rows[2].app, 'ntlm');
+    assert.equal(rows[2].flow_uid, 'Cn1');
+    assert.equal(rows[2].user_name, 'jsmith');
+    assert.equal(rows[2].auth_result, 'success');
+    assert.equal(rows[2].error_msg, undefined);
+    assert.equal(rows[3].auth_result, 'fail');
+    assert.equal(rows[3].error_msg, 'STATUS_LOGON_FAILURE');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('readZeekLog maps notice.log and weird.log into threat fields', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const notice = join(dir, 'notice.log');
+  const weird = join(dir, 'weird.log');
+  try {
+    writeFileSync(
+      notice,
+      [
+        '#separator \\x09',
+        '#path\tnotice',
+        '#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tnote\tmsg\tsub',
+        '1767254400.001000\tCno1\t10.0.0.5\t51000\t203.0.113.77\t80\ttcp\tScan::Port_Scan\t10.0.0.5 scanned\tlocal',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      weird,
+      [
+        '#separator \\x09',
+        '#path\tweird',
+        '#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tname\taddl',
+        '1767254400.002000\tCw1\t10.0.0.5\t51000\t203.0.113.77\t80\tbad_TCP_checksum\textra detail',
+        '1767254400.003000\tCw2\t10.0.0.5\t51000\t203.0.113.77\t80\tbad_TCP_checksum\t-',
+      ].join('\n') + '\n',
+    );
+    const rows: EventRow[] = [];
+    await readZeekLog(notice, (e) => rows.push(e));
+    await readZeekLog(weird, (e) => rows.push(e));
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].threat_name, 'Scan::Port_Scan');
+    assert.equal(rows[0].threat_type, 'zeek-notice');
+    assert.equal(rows[0].flow_uid, 'Cno1');
+    assert.equal(rows[0].src_ip, '10.0.0.5');
+    assert.equal(rows[0].src_port, 51000);
+    assert.equal(rows[0].dst_port, 80);
+    assert.equal(rows[0].proto, 'tcp');
+    assert.equal(rows[0].raw_line, 'note=Scan::Port_Scan|msg=10.0.0.5 scanned|sub=local');
+    assert.equal(rows[1].threat_name, 'bad_TCP_checksum');
+    assert.equal(rows[1].threat_type, 'zeek-weird');
+    assert.equal(rows[1].flow_uid, 'Cw1');
+    assert.equal(rows[1].raw_line, 'extra detail');
+    assert.equal(rows[2].raw_line, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('ingestZeekDataset counts files.log as supported and does not skip it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
+  const db = openDb(join(dir, 'test.db'));
+  try {
+    const logs = join(dir, 'logs');
+    mkdirSync(logs);
+    writeFileSync(
+      join(logs, 'files.log'),
+      ['#separator \\x09', '#path\tfiles', '#fields\tts\ttx_hosts\trx_hosts\tfilename\tsha256', '1767254400.0\t10.0.0.5\t203.0.113.77\tpayload.bin\taabbccddeeff00112233445566778899aabbccddeeff00112233445566778899'].join('\n') + '\n',
+    );
+    const res = await ingestZeekDataset(db, { tenant: 'acme', target: logs, label: 'zeek-files' });
+    assert.equal(res.rows, 1);
+    assert.equal(res.skipped, 0);
+    assert.ok(res.summary[1]?.includes('files: 1'));
+    assert.ok(!res.summary[1]?.includes('skipped unsupported: files'));
+    const found = queryEvents(db, 'acme', { label: 'zeek-files', q: 'payload.bin' });
+    assert.equal(found.events.length, 1);
+    assert.equal(found.events[0].file_hash, 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test('ingestZeekDataset imports ssl.log rows and exposes TLS columns through event search', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-zeek-'));
   const db = openDb(join(dir, 'test.db'));

@@ -84,6 +84,119 @@ function zeekTtls(v: string | undefined): number[] | undefined {
   return out.length ? out : undefined;
 }
 
+type FieldGetter = (f: string) => string | undefined;
+type MsGetter = (f: string) => number | null;
+type OptNumGetter = (f: string) => number | null | undefined;
+
+function mapFilesEvent(get: FieldGetter, ms: MsGetter): EventRow | null {
+  const row: EventRow = {
+    ts: ms('ts'),
+    src_ip: ips(get('tx_hosts'))?.[0] ?? null,
+    dst_ip: ips(get('rx_hosts'))?.[0] ?? null,
+    flow_uid: get('conn_uids')?.split(',')[0]?.trim() || undefined,
+    file_name: get('filename'),
+    mime_type: get('mime_type'),
+  };
+  const sha = get('sha256');
+  if (sha && /^[a-f0-9]{64}$/i.test(sha)) row.file_hash = sha.toLowerCase();
+  return row.file_name || row.file_hash ? row : null;
+}
+
+const SMB_ACTIONS: Record<string, string> = {
+  OPEN: 'open',
+  READ: 'read',
+  WRITE: 'write',
+  RENAME: 'renamed',
+  DELETE: 'deleted',
+  SET_ATTRIBUTES: 'set_attributes',
+};
+
+function smbAction(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const lower = raw.toLowerCase();
+  const m = /^smb_file_(\w+)$/.exec(lower);
+  return (m && SMB_ACTIONS[m[1].toUpperCase()]) ?? lower;
+}
+
+function mapSmbFilesEvent(get: FieldGetter, ms: MsGetter): EventRow {
+  const path = get('path');
+  const name = get('name');
+  return {
+    ts: ms('ts'),
+    src_ip: str(get('id.orig_h')),
+    dst_ip: str(get('id.resp_h')),
+    flow_uid: get('uid'),
+    action: smbAction(get('action')),
+    file_name: path && name ? `${path}\\${name}` : name ?? path,
+    file_hash: null,
+    app: 'smb',
+  };
+}
+
+function authResult(v: string | undefined): string | undefined {
+  const f = zeekFlag(v);
+  return f === 1 ? 'success' : f === 0 ? 'fail' : undefined;
+}
+
+function mapKerberosEvent(get: FieldGetter, ms: MsGetter): EventRow {
+  return {
+    ts: ms('ts'),
+    src_ip: str(get('id.orig_h')),
+    dst_ip: str(get('id.resp_h')),
+    flow_uid: get('uid'),
+    user_name: get('client'),
+    auth_result: authResult(get('success')),
+    error_msg: get('error_msg'),
+    app: 'kerberos',
+  };
+}
+
+function mapNtlmEvent(get: FieldGetter, ms: MsGetter): EventRow {
+  return {
+    ts: ms('ts'),
+    src_ip: str(get('id.orig_h')),
+    dst_ip: str(get('id.resp_h')),
+    flow_uid: get('uid'),
+    user_name: get('username'),
+    auth_result: authResult(get('success')),
+    error_msg: get('status'),
+    app: 'ntlm',
+  };
+}
+
+function mapNoticeEvent(get: FieldGetter, ms: MsGetter, optNum: OptNumGetter): EventRow {
+  const parts = [
+    ['note', get('note')],
+    ['msg', get('msg')],
+    ['sub', get('sub')],
+  ].filter((p): p is [string, string] => p[1] !== undefined).map(([k, v]) => `${k}=${v}`);
+  return {
+    ts: ms('ts'),
+    src_ip: get('id.orig_h') ?? get('src'),
+    src_port: optNum('id.orig_p') ?? optNum('p'),
+    dst_ip: get('id.resp_h') ?? get('dst'),
+    dst_port: optNum('id.resp_p'),
+    proto: get('proto'),
+    threat_name: get('note'),
+    threat_type: 'zeek-notice',
+    flow_uid: get('uid'),
+    raw_line: parts.length ? parts.join('|') : undefined,
+  };
+}
+
+function mapWeirdEvent(get: FieldGetter, ms: MsGetter): EventRow | null {
+  const row: EventRow = {
+    ts: ms('ts'),
+    src_ip: get('id.orig_h'),
+    dst_ip: get('id.resp_h'),
+    threat_name: get('name'),
+    threat_type: 'zeek-weird',
+    flow_uid: get('uid'),
+    raw_line: get('addl'),
+  };
+  return row.threat_name || row.raw_line ? row : null;
+}
+
 function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
   const get = (f: string): string | undefined => {
     const i = h.fields.indexOf(f);
@@ -171,8 +284,20 @@ function mapEvent(h: ZeekHeader, data: string[]): EventRow | null {
       row.tls_validation = get('validation_status');
       row.tls_sni_match = zeekFlag(get('sni_matches_cert'));
       return row.src_ip && row.dst_ip ? row : null;
+    case 'files':
+      return mapFilesEvent(get, ms);
+    case 'smb_files':
+      return mapSmbFilesEvent(get, ms);
+    case 'kerberos':
+      return mapKerberosEvent(get, ms);
+    case 'ntlm':
+      return mapNtlmEvent(get, ms);
+    case 'notice':
+      return mapNoticeEvent(get, ms, optNum);
+    case 'weird':
+      return mapWeirdEvent(get, ms);
     default:
-      return null; // weird, files, ... - unsupported for now
+      return null; // other zeek logs are unsupported for now
   }
 }
 
