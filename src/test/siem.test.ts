@@ -68,6 +68,82 @@ test('parseFortiKv maps webfilter logs into web request fields', () => {
   assert.equal(legacy.uri, '/x');
 });
 
+test('parseFortiKv maps traffic action, policy, app, user and zone-role fields', () => {
+  const deny = parseFortiKv(FORTI_TRAFFIC);
+  assert.ok(deny);
+  assert.equal(deny.action, 'deny');
+  assert.equal(deny.rule_id, '0');
+  assert.equal(deny.session_id, '12345678');
+  assert.equal(deny.src_zone, 'wan1');
+  assert.equal(deny.dst_zone, 'port5');
+  assert.equal(deny.src_zone_role, 'undefined');
+  assert.equal(deny.dst_zone_role, 'wan');
+  assert.equal(deny.severity, 'warning');
+
+  const accept = parseFortiKv(
+    '<188>date=2026-10-31 time=20:16:00 devname="FGT-example-Active" tz="+0330" type="traffic" subtype="forward" level="notice" srcip=10.0.0.5 srcport=51000 srcintf="port1" srcintfrole="lan" dstip=203.0.113.20 dstport=443 dstintf="wan1" dstintfrole="wan" proto=6 action="accept" policyid=42 app="SSL" appcat="Network.Service" sessionid=987654 user="jsmith" duration=10 sentbyte=500000 rcvdbyte=100000',
+  );
+  assert.ok(accept);
+  assert.equal(accept.action, 'allow');
+  assert.equal(accept.rule_id, '42');
+  assert.equal(accept.app, 'SSL');
+  assert.equal(accept.app_category, 'Network.Service');
+  assert.equal(accept.session_id, '987654');
+  assert.equal(accept.user_name, 'jsmith');
+  assert.equal(accept.src_zone, 'port1');
+  assert.equal(accept.dst_zone, 'wan1');
+  assert.equal(accept.src_zone_role, 'lan');
+  assert.equal(accept.dst_zone_role, 'wan');
+  assert.equal(accept.severity, 'notice');
+});
+
+test('parseFortiKv normalizes utm DNS rcode values', () => {
+  const numeric = parseFortiKv('type="utm" subtype="dns" srcip=10.0.0.5 srcintf="port1" dstip=192.168.1.1 dstintf="lan" proto=17 qname="bad.example" rcode=3');
+  assert.ok(numeric);
+  assert.equal(numeric.rcode, 'NXDOMAIN');
+  const symbolic = parseFortiKv('type="utm" subtype="dns" srcip=10.0.0.5 dstip=192.168.1.1 qname="ok.example" rcode="NOERROR"');
+  assert.ok(symbolic);
+  assert.equal(symbolic.rcode, 'NOERROR');
+});
+
+test('parseFortiKv maps utm virus, ips and app-ctrl rows', () => {
+  const virus = parseFortiKv(
+    '<189>date=2026-10-31 time=20:16:10 devname="FGT-example-Active" tz="+0330" type="utm" subtype="virus" eventtype="virus" level="warning" srcip=10.0.0.5 srcport=52000 srcintf="port1" dstip=203.0.113.50 dstport=80 dstintf="wan1" proto=6 action="blocked" virus="EICAR_Test_File" filename="eicar.com" severity="high" app="HTTP"',
+  );
+  assert.ok(virus);
+  assert.equal(virus.action, 'deny');
+  assert.equal(virus.src_ip, '10.0.0.5');
+  assert.equal(virus.src_port, 52000);
+  assert.equal(virus.dst_ip, '203.0.113.50');
+  assert.equal(virus.dst_port, 80);
+  assert.equal(virus.proto, 'tcp');
+  assert.equal(virus.src_zone, 'port1');
+  assert.equal(virus.dst_zone, 'wan1');
+  assert.equal(virus.threat_name, 'EICAR_Test_File');
+  assert.equal(virus.threat_type, 'virus');
+  assert.equal(virus.severity, 'high');
+  assert.equal(virus.file_name, 'eicar.com');
+
+  const ips = parseFortiKv(
+    '<188>date=2026-10-31 time=20:16:20 type="utm" subtype="ips" level="alert" srcip=10.0.0.6 srcintf="port1" dstip=203.0.113.60 dstintf="wan1" proto=6 action="blocked" attack="TCP.IMAP.DOS" severity="high"',
+  );
+  assert.ok(ips);
+  assert.equal(ips.action, 'deny');
+  assert.equal(ips.threat_name, 'TCP.IMAP.DOS');
+  assert.equal(ips.threat_type, 'ips');
+  assert.equal(ips.severity, 'high');
+
+  const appCtrl = parseFortiKv(
+    '<188>date=2026-10-31 time=20:16:30 type="utm" subtype="app-ctrl" level="information" srcip=10.0.0.7 srcintf="port1" dstip=203.0.113.70 dstintf="wan1" proto=6 action="pass" app="Facebook" appcat="Social.Media"',
+  );
+  assert.ok(appCtrl);
+  assert.equal(appCtrl.action, 'allow');
+  assert.equal(appCtrl.app, 'Facebook');
+  assert.equal(appCtrl.threat_type, 'app-ctrl');
+  assert.equal(appCtrl.src_ip, '10.0.0.7');
+  assert.equal(appCtrl.dst_ip, '203.0.113.70');
+});
+
 test('parseFortiKv rejects unsupported types, empty webfilter rows, and traffic rows without ips', () => {
   assert.equal(parseFortiKv(FORTI_WEBFILTER_BARE), null); // webfilter needs a hostname or url
   assert.equal(parseFortiKv('type="event" subtype="system"'), null);

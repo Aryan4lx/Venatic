@@ -6,6 +6,8 @@ const ACTIONS: Record<string, string> = {
   pass: 'allow',
   permit: 'allow',
   block: 'deny',
+  blocked: 'deny',
+  denied: 'deny',
   deny: 'deny',
   drop: 'drop',
   reject: 'reject',

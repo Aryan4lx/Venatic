@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { parse } from 'csv-parse';
 import { normalizeHost } from './csv.js';
+import { normalizeAction, normalizeRcode } from './normalize.js';
 import type { EventRow } from './store.js';
 
 const PROTO_NAMES: Record<number, string> = { 1: 'icmp', 6: 'tcp', 17: 'udp' };
@@ -14,6 +15,10 @@ const protoName = (v: string | undefined): string | null => {
   const n = num(v);
   if (n === null) return null;
   return PROTO_NAMES[n] ?? `proto-${n}`;
+};
+const text = (v: string | undefined): string | null => {
+  const t = v?.trim();
+  return t ? t : null;
 };
 
 /** FortiOS date/time/tz (+0330 style) to epoch ms; falls back to eventtime nanoseconds. */
@@ -65,6 +70,8 @@ export function parseFortiKv(raw: string): EventRow | null {
       user_agent: kv['http_user_agent'] ?? kv['user_agent'] ?? null,
       bytes_sent: num(kv['sentbyte']),
       bytes_recv: num(kv['rcvdbyte']),
+      action: normalizeAction(kv['action']),
+      threat_type: 'webfilter',
       src_zone: kv['srcintf'] ?? null,
       dst_zone: kv['dstintf'] ?? null,
       raw_line: raw,
@@ -81,8 +88,35 @@ export function parseFortiKv(raw: string): EventRow | null {
       dst_port: num(kv['dstport']),
       proto: protoName(kv['proto']),
       dst_host: qname,
-      rcode: kv['rcode'] ?? null,
+      rcode: normalizeRcode(kv['rcode']),
       qtype: kv['qtype'] ?? null,
+      action: normalizeAction(kv['action']),
+      threat_type: 'dns',
+      src_zone: kv['srcintf'] ?? null,
+      dst_zone: kv['dstintf'] ?? null,
+      raw_line: raw,
+    };
+  }
+  const subtype = kv['subtype'];
+  if (type === 'utm' && (subtype === 'virus' || subtype === 'ips' || subtype === 'app-ctrl')) {
+    const srcIp = text(kv['srcip']);
+    const dstIp = text(kv['dstip']);
+    if (!srcIp && !dstIp) return null;
+    const threatName = text(kv['virus']) ?? text(kv['attack']) ?? text(kv['threatname']);
+    if ((subtype === 'virus' || subtype === 'ips') && !threatName) return null;
+    return {
+      ts: fortiosTs(kv),
+      src_ip: srcIp,
+      src_port: num(kv['srcport']),
+      dst_ip: dstIp,
+      dst_port: num(kv['dstport']),
+      proto: protoName(kv['proto']),
+      action: normalizeAction(kv['action']),
+      threat_name: threatName,
+      threat_type: subtype,
+      severity: text(kv['severity']) ?? text(kv['level']),
+      app: text(kv['app']),
+      file_name: subtype === 'virus' ? text(kv['filename']) : null,
       src_zone: kv['srcintf'] ?? null,
       dst_zone: kv['dstintf'] ?? null,
       raw_line: raw,
@@ -98,6 +132,17 @@ export function parseFortiKv(raw: string): EventRow | null {
       dst_ip: kv['dstip'],
       dst_port: num(kv['dstport']),
       proto: protoName(kv['proto']),
+      action: normalizeAction(kv['action']),
+      rule_id: text(kv['policyid']),
+      app: text(kv['app']),
+      app_category: text(kv['appcat']),
+      session_id: text(kv['sessionid']),
+      user_name: text(kv['user']),
+      src_zone_role: text(kv['srcintfrole']),
+      dst_zone_role: text(kv['dstintfrole']),
+      threat_name: text(kv['threatname']),
+      threat_type: text(kv['threattype']),
+      severity: text(kv['level']) ?? text(kv['severity']),
       duration_ms: dur === null ? null : dur * 1000,
       bytes_sent: num(kv['sentbyte']),
       bytes_recv: num(kv['rcvdbyte']),
@@ -106,7 +151,7 @@ export function parseFortiKv(raw: string): EventRow | null {
       raw_line: raw,
     };
   }
-  return null; // utm/virus, event, ... - unsupported for now
+  return null; // unsupported type (event, ...)
 }
 
 /**

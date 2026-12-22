@@ -9,6 +9,8 @@ test('normalizeAction maps aliases to canonical action vocabulary', () => {
     ['pass', 'allow'],
     ['permit', 'allow'],
     ['block', 'deny'],
+    ['blocked', 'deny'],
+    ['denied', 'deny'],
     ['deny', 'deny'],
     ['drop', 'drop'],
     ['reject', 'reject'],
