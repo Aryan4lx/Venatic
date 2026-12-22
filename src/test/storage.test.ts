@@ -244,6 +244,24 @@ test('event search index stays in sync through inserts, updates, deletes and dat
   }
 });
 
+test('EventWriter bulk search-index suspend rebuilds FTS and restores triggers', (t) => {
+  const db = openDb(join(tempDir(t), 'bulk-fts.db'));
+  try {
+    const ds = createDataset(db, 'acme', 'ev', 'events');
+    const writer = new EventWriter(db, ds.id);
+    writer.suspendSearchIndex();
+    writer.add({ id: 0, dataset_id: ds.id, ts: 1767225600000, raw_line: 'BulkTokenOne' } as never);
+    writer.add({ id: 0, dataset_id: ds.id, ts: 1767225601000, raw_line: 'BulkTokenTwo' } as never);
+    writer.flush();
+    writer.resumeSearchIndex();
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', q: 'bulktokentwo' }).events.length, 1);
+    db.prepare('INSERT INTO events (dataset_id, ts, raw_line) VALUES (?, ?, ?)').run(ds.id, 1767225602000, 'BulkTokenThree');
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', q: 'bulktokenthree' }).events.length, 1);
+  } finally {
+    db.close();
+  }
+});
+
 test('event query plans use FTS for normal searches and indexes for destination/filter queries', (t) => {
   const db = openDb(join(tempDir(t), 'plan.db'));
   try {

@@ -567,34 +567,30 @@ const EVENT_WRITE_COLUMNS = [
   ...NETWORK_COLUMNS.map(([name]) => name), 'raw_line',
 ] as const;
 
+// Array order must match EVENT_WRITE_COLUMNS (avoids building a 65-key object and column-name lookup per row).
 function eventWriteValues(datasetId: number, r: EventRow): (string | number | null)[] {
-  const vals: Record<string, string | number | null> = {
-    dataset_id: datasetId, ts: r.ts ?? null, src_ip: r.src_ip ?? null, src_port: r.src_port ?? null,
-    dst_ip: r.dst_ip ?? null, dst_port: r.dst_port ?? null, dst_host: r.dst_host ?? null, proto: r.proto ?? null,
-    duration_ms: r.duration_ms ?? null, bytes_sent: r.bytes_sent ?? null, bytes_recv: r.bytes_recv ?? null,
-    rcode: r.rcode ?? null, qtype: r.qtype ?? null,
-    dns_answers: r.dns_answers ? JSON.stringify(r.dns_answers) : null,
-    method: r.method ?? null, uri: r.uri ?? null, status: r.status ?? null, user_agent: r.user_agent ?? null,
-    tls_version: r.tls_version ?? null, tls_cipher: r.tls_cipher ?? null, tls_ja3: r.tls_ja3 ?? null,
-    tls_cert_subject: r.tls_cert_subject ?? null, tls_cert_issuer: r.tls_cert_issuer ?? null,
-    src_zone: r.src_zone ?? null, dst_zone: r.dst_zone ?? null,
-    action: r.action ?? null, rule_id: r.rule_id ?? null, rule_name: r.rule_name ?? null,
-    app: r.app ?? null, app_category: r.app_category ?? null,
-    src_zone_role: r.src_zone_role ?? null, dst_zone_role: r.dst_zone_role ?? null,
-    user_name: r.user_name ?? null, session_id: r.session_id ?? null,
-    threat_name: r.threat_name ?? null, threat_type: r.threat_type ?? null, severity: r.severity ?? null,
-    flow_uid: r.flow_uid ?? null, community_id: r.community_id ?? null, conn_state: r.conn_state ?? null, history: r.history ?? null,
-    src_pkts: r.src_pkts ?? null, dst_pkts: r.dst_pkts ?? null,
-    nat_src_ip: r.nat_src_ip ?? null, nat_dst_ip: r.nat_dst_ip ?? null,
-    nat_src_port: r.nat_src_port ?? null, nat_dst_port: r.nat_dst_port ?? null,
-    file_hash: r.file_hash ?? null, file_name: r.file_name ?? null, mime_type: r.mime_type ?? null,
-    tls_ja3s: r.tls_ja3s ?? null, tls_validation: r.tls_validation ?? null, tls_sni_match: r.tls_sni_match ?? null,
-    http_referrer: r.http_referrer ?? null, http_status_msg: r.http_status_msg ?? null,
-    dns_ttls: r.dns_ttls ? JSON.stringify(r.dns_ttls) : null, dns_rejected: r.dns_rejected ?? null,
-    auth_result: r.auth_result ?? null, error_msg: r.error_msg ?? null,
-    raw_line: r.raw_line ?? null,
-  };
-  return EVENT_WRITE_COLUMNS.map((col) => vals[col] ?? null);
+  return [
+    datasetId, r.ts ?? null, r.src_ip ?? null, r.src_port ?? null,
+    r.dst_ip ?? null, r.dst_port ?? null, r.dst_host ?? null, r.proto ?? null,
+    r.duration_ms ?? null, r.bytes_sent ?? null, r.bytes_recv ?? null, r.rcode ?? null, r.qtype ?? null,
+    r.dns_answers ? JSON.stringify(r.dns_answers) : null,
+    r.method ?? null, r.uri ?? null, r.status ?? null, r.user_agent ?? null,
+    r.tls_version ?? null, r.tls_cipher ?? null, r.tls_ja3 ?? null,
+    r.tls_cert_subject ?? null, r.tls_cert_issuer ?? null,
+    r.src_zone ?? null, r.dst_zone ?? null,
+    r.action ?? null, r.rule_id ?? null, r.rule_name ?? null, r.app ?? null, r.app_category ?? null,
+    r.src_zone_role ?? null, r.dst_zone_role ?? null, r.user_name ?? null, r.session_id ?? null,
+    r.threat_name ?? null, r.threat_type ?? null, r.severity ?? null,
+    r.flow_uid ?? null, r.community_id ?? null, r.conn_state ?? null, r.history ?? null,
+    r.src_pkts ?? null, r.dst_pkts ?? null,
+    r.nat_src_ip ?? null, r.nat_dst_ip ?? null, r.nat_src_port ?? null, r.nat_dst_port ?? null,
+    r.file_hash ?? null, r.file_name ?? null, r.mime_type ?? null,
+    r.tls_ja3s ?? null, r.tls_validation ?? null, r.tls_sni_match ?? null,
+    r.http_referrer ?? null, r.http_status_msg ?? null,
+    r.dns_ttls ? JSON.stringify(r.dns_ttls) : null, r.dns_rejected ?? null,
+    r.auth_result ?? null, r.error_msg ?? null,
+    r.raw_line ?? null,
+  ];
 }
 
 /** Buffered writer for events datasets - same batching pattern as HostWriter. */
@@ -612,7 +608,7 @@ export class EventWriter {
   add(row: EventRow): void {
     this.batch.push(row);
     this.seen++;
-    if (this.batch.length >= 5000) this.flush();
+    if (this.batch.length >= 50_000) this.flush();
   }
 
   flush(): void {
@@ -628,6 +624,30 @@ export class EventWriter {
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    }
+  }
+
+  private ftsSuspended = false;
+  private previousSynchronous: number | null = null;
+
+  /** Bulk imports drop FTS triggers and rebuild once in resumeSearchIndex (much faster than per-row triggers). */
+  suspendSearchIndex(): void {
+    if (this.ftsSuspended) return;
+    this.previousSynchronous = num(this.db.prepare('PRAGMA synchronous').get() as Row | undefined, 'synchronous');
+    this.db.exec('PRAGMA synchronous = NORMAL');
+    this.db.exec('DROP TRIGGER IF EXISTS events_fts_ai; DROP TRIGGER IF EXISTS events_fts_ad; DROP TRIGGER IF EXISTS events_fts_au;');
+    this.ftsSuspended = true;
+  }
+
+  resumeSearchIndex(): void {
+    if (!this.ftsSuspended) return;
+    try {
+      this.db.exec(EVENT_SEARCH_SCHEMA);
+      this.db.exec("INSERT INTO events_fts(events_fts) VALUES('rebuild')");
+    } finally {
+      if (this.previousSynchronous !== null) this.db.exec(`PRAGMA synchronous = ${this.previousSynchronous}`);
+      this.previousSynchronous = null;
+      this.ftsSuspended = false;
     }
   }
 

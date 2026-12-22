@@ -55,8 +55,14 @@ async function ingestEvents(
     }
     dataset = createDataset(db, tenant, `__import_tmp_${process.pid}_${Date.now()}`, 'events');
     const writer = new EventWriter(db, dataset.id);
-    const summary = await read(writer, dataset.id);
-    writer.flush(); // otherwise the final buffered batch never reaches the table
+    writer.suspendSearchIndex();
+    let summary: string;
+    try {
+      summary = await read(writer, dataset.id);
+      writer.flush(); // otherwise the final buffered batch never reaches the table
+    } finally {
+      writer.resumeSearchIndex();
+    }
     const total = db.prepare('SELECT COUNT(*) AS n FROM events WHERE dataset_id = ?').get(dataset.id) as { n: number | bigint };
     dataset.row_count = Number(total.n);
     if (dataset.row_count === 0) throw new Error(`no usable events found in ${o.target}`);

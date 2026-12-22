@@ -31,7 +31,7 @@ function time(fn: () => void, runs: number): { medianMs: number; minMs: number; 
   return { medianMs: Number(median(times).toFixed(2)), minMs: Number(Math.min(...times).toFixed(2)), runs: times.map((t) => Number(t.toFixed(2))) };
 }
 
-const rows = arg('rows', 100_000);
+const rows = arg('rows', 1_000_000);
 const runs = arg('runs', 15);
 const dir = mkdtempSync(join(tmpdir(), 'venatic-bench-'));
 const dbPath = join(dir, 'bench.db');
@@ -40,6 +40,8 @@ const db = openDb(dbPath);
 try {
   const ds = createDataset(db, 'bench', `events-${rows}`, 'events');
   const writer = new EventWriter(db, ds.id);
+  writer.suspendSearchIndex();
+  const addStarted = performance.now();
   for (let i = 0; i < rows; i++) {
     const src = `10.0.${i % 200}.${(i >> 8) % 200}`;
     const dst = `198.51.${(i >> 8) % 250}.${i % 250}`;
@@ -54,18 +56,29 @@ try {
       status: 200, user_agent: 'bench-agent/1.0', src_zone: 'LAN', dst_zone: 'WAN', raw_line: line,
     } as EventRow);
   }
+  const addMs = performance.now() - addStarted;
+  const flushStarted = performance.now();
   writer.flush();
+  const flushMs = performance.now() - flushStarted;
+  const ftsStarted = performance.now();
+  writer.resumeSearchIndex();
+  const ftsRebuildMs = performance.now() - ftsStarted;
   const insertMs = performance.now() - started;
   db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').all();
   const dbBytes = statSync(dbPath).size;
 
-  const probes: Record<'search' | 'searchIp' | 'searchRare' | 'dst' | 'port' | 'proto', EventQueryOptions> = {
+  const probes: Record<'search' | 'searchIp' | 'searchRare' | 'dst' | 'port' | 'proto' | 'action' | 'app' | 'rule' | 'user' | 'fileHash', EventQueryOptions> = {
     search: { label: ds.label, q: 'beacon-42' },
     searchIp: { label: ds.label, q: '198.51.100' },
     searchRare: { label: ds.label, q: `id=${rows - 1}` },
     dst: { label: ds.label, dst: '198.51.100.7' },
     port: { label: ds.label, port: 443 },
     proto: { label: ds.label, proto: 'tcp' },
+    action: { label: ds.label, action: 'deny' },
+    app: { label: ds.label, app: 'ssl' },
+    rule: { label: ds.label, rule: '10' },
+    user: { label: ds.label, user: 'jsmith' },
+    fileHash: { label: ds.label, fileHash: 'a'.repeat(64) },
   };
   const plans = Object.fromEntries(Object.entries(probes).map(([name, opts]) => [name, eventQueryPlan(db, 'bench', opts)]));
   for (const [name, plan] of Object.entries(plans)) {
@@ -93,6 +106,9 @@ try {
     node: process.version,
     rows,
     insertMs: Number(insertMs.toFixed(1)),
+    rowsPerSec: Math.round(rows / (insertMs / 1000)),
+    totalSeconds: Number((insertMs / 1000).toFixed(1)),
+    phasesMs: { addMs: Number(addMs.toFixed(1)), finalFlushMs: Number(flushMs.toFixed(1)), ftsRebuildMs: Number(ftsRebuildMs.toFixed(1)) },
     dbBytes,
     probes: { search: probes.search.q, searchIp: probes.searchIp.q, searchRare: probes.searchRare.q, dst: probes.dst.dst, port: probes.port.port, proto: probes.proto.proto },
     plans,
