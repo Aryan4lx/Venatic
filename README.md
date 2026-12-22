@@ -105,6 +105,8 @@ th intel-remove --id 1 -t acme
 th iob-add -t acme --name "beaconing 60s T1071" --hunt beaconing --params '{"min-conns":10}' --description "periodic C2 beaconing" --ref T1071
 th iob-list -t acme
 th iob-eval -t acme -l zeek-test
+th iob-export -t acme iobs.stix.json
+th iob-import -t acme iobs.stix.json
 th iob-remove -t acme --id 1
 
 # tenant suppression rules and per-hunt severity thresholds
@@ -397,8 +399,10 @@ back to it
   tab manages known-bad indicators (atomic IOCs) and scans DNS baselines or
   event traffic; tenant behavior indicators bind a hunt, fixed parameters, a
   pattern description and references to the tenant, evaluate with the same
-  hunt engine, and tag matching findings in evidence packs (CLI `iob-add`,
-  `iob-list`, `iob-eval`, `iob-remove` and JSON API);
+  hunt engine, and tag matching findings in evidence packs; behavior indicators
+  export and import as STIX 2.1 bundles with OCA behavior and detection objects
+  (CLI `iob-add`, `iob-list`, `iob-eval`, `iob-remove`, `iob-export`,
+  `iob-import`, Intel tab Export/Import STIX and JSON API);
   the Triage rules tab manages tenant suppressions, per-hunt severity
   thresholds and analyst feedback; precedence on every run is suppressions
   hide matching findings, feedback adjusts remaining scores, then thresholds
@@ -460,7 +464,8 @@ back to it
   `/api/playbooks`, `POST /api/playbooks`, `POST /api/playbooks/progress`,
   `POST /api/playbooks/export`, `POST /api/playbooks/import`,
   `POST /api/playbooks/delete`, `/api/iobs`, `POST /api/iobs`,
-  `POST /api/iobs/evaluate`, `POST /api/iobs/delete`,
+  `POST /api/iobs/evaluate`, `POST /api/iobs/export`, `POST /api/iobs/import`,
+  `POST /api/iobs/delete`,
   `POST /api/evidence`) - long imports, training, run-all hunts, and schedule
   runs return `202` with a job id; poll `/api/job` for progress, result, or error.
   Paged endpoints return `{ rows, total, limit, offset }` (`/api/events` returns

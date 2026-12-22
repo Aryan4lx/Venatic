@@ -119,7 +119,7 @@ import { qualityReport } from './quality.js';
 import { correlateFindings } from './correlation.js';
 import { attackCoverage } from './attack.js';
 import { listIntel, addIntel, removeIntel, importIntel, scanIntel, renderIntel } from './intel.js';
-import { evaluateIobs, listIobs, removeIob, saveIob } from './iobs.js';
+import { evaluateIobs, listIobs, removeIob, saveIob, exportIobsStix, importIobsStix } from './iobs.js';
 import { listSchedules, saveSchedule, removeSchedule, runSchedule, runDueSchedules, findSchedule, listScheduleRuns, type Schedule } from './schedules.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS, type EventRow } from './events.js';
 import { getHunt } from './huntcatalog.js';
@@ -1178,6 +1178,41 @@ function cmdIntelImport(file: string, o: { tenant?: string; note?: string; db?: 
   }
 }
 
+function cmdIobExport(file: string, o: { tenant?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const bundle = exportIobsStix(db, tenant);
+    const text = JSON.stringify(bundle, null, 2) + '\n';
+    if (file === '-') process.stdout.write(text);
+    else {
+      writeFileSync(file, text, 'utf8');
+      console.log(`exported ${bundle.objects.length} STIX object(s) for '${tenant}' to ${file}`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdIobImport(file: string, o: { tenant?: string; db?: string }): void {
+  const tenant = need(o.tenant, '--tenant <name> is required');
+  const db = openDb(resolveDbPath(o.db));
+  try {
+    const raw = file === '-' ? readFileSync(0, 'utf8') : readFileSync(file, 'utf8');
+    let doc: unknown;
+    try {
+      doc = JSON.parse(raw);
+    } catch {
+      throw new Error(`STIX file '${file}' is not valid JSON`);
+    }
+    const res = importIobsStix(db, tenant, doc);
+    console.log(`STIX IOB import for '${tenant}': ${res.added} added, ${res.updated} updated, ${res.skipped} skipped`);
+    for (const err of res.errors) console.log(c('red', `  ${err}`));
+  } finally {
+    db.close();
+  }
+}
+
 function cmdIobAdd(o: { tenant?: string; id?: string; name?: string; hunt?: string; params?: string; minScore?: string; description?: string; refs?: string[]; disabled?: boolean; db?: string }): void {
   const tenant = need(o.tenant, '--tenant <name> is required');
   let params: unknown = undefined;
@@ -2050,6 +2085,22 @@ program
   .option('--json', 'print the full evaluation report as JSON', false)
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((o: { tenant?: string; label?: string; id?: string; db?: string; json?: boolean }) => cmdIobEval(o));
+
+program
+  .command('iob-export')
+  .description('export behavior indicators as a STIX 2.1 bundle (OCA behavior/detection objects)')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .argument('<file>', 'output file (use - for stdout)')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: { tenant?: string; db?: string }) => cmdIobExport(file, o));
+
+program
+  .command('iob-import')
+  .description('import behavior indicators from a STIX 2.1 bundle exported by iob-export')
+  .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
+  .argument('<file>', 'STIX bundle file (use - for stdin)')
+  .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
+  .action((file: string, o: { tenant?: string; db?: string }) => cmdIobImport(file, o));
 
 program
   .command('suppress')

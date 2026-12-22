@@ -391,7 +391,11 @@ map onto venatic's local-first single-analyst scope:
   `POST /api/iobs/evaluate`), the CLI (`iob-add`, `iob-list`, `iob-eval`,
   `iob-remove`), and the dashboard Intel tab (add/edit/remove, enable toggle,
   evaluate against an events dataset with per-indicator counts and matches).
-  Local schema first; STIX IOB import/export remains future work.
+  STIX 2.1 IOB export/import ships via OCA `x-oca-behavior` and
+  `x-oca-detection` objects plus `detects` relationships, with the hunt
+  payload carried in `analytic.rule` (base64 JSON); exposed as CLI
+  `iob-export`/`iob-import`, `POST /api/iobs/export`, `POST /api/iobs/import`,
+  and Export/Import STIX buttons on the Intel tab.
 - **Notebook as pivot surface (shipped, extends P3.7).** venatic ships
   read-only `notebooks/hunt-starter.ipynb` and the JupyterLab venv. Evidence
   export now includes `format: ipynb` (CLI `th evidence --format ipynb`,

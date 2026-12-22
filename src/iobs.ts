@@ -1,5 +1,6 @@
 // Indicators of Behavior: tenant-scoped behavior indicators that run through
 // the existing hunt engine with fixed parameters and tag matching findings.
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { resolveEventsDataset, executeHunt } from './huntpayload.js';
 import { allHuntIds, getLocalHunt } from './extensions.js';
@@ -379,4 +380,181 @@ export async function evaluateIobs(
     results,
     findings,
   };
+}
+
+// Open Cybersecurity Alliance extension definitions used by STIX IOB export.
+const OCA_BEHAVIOR_EXT = 'extension-definition--9c59fd79-4215-4ba2-920d-3e4f320e1e62';
+const OCA_DETECTION_EXT = 'extension-definition--c4690e13-107e-4796-8158-0dcf1ae7bc89';
+const STIX_ANALYTIC_TYPE = 'venatic hunt - base64 encoded JSON';
+
+export interface StixBundle {
+  type: 'bundle';
+  id: string;
+  spec_version: '2.1';
+  objects: Record<string, unknown>[];
+}
+
+export interface IobStixImportResult {
+  added: number;
+  updated: number;
+  skipped: number;
+  errors: string[];
+}
+
+function stixUuid(seed: string): string {
+  const h = createHash('sha256').update(seed).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+function stixExternalRefs(refs: string[]): { source_name: string; url?: string; description?: string }[] {
+  return refs.map((ref) => (/^https?:\/\//i.test(ref) ? { source_name: 'reference', url: ref } : { source_name: 'reference', description: ref }));
+}
+
+function refFromStix(item: unknown): string | null {
+  if (!item || typeof item !== 'object') return null;
+  const r = item as { url?: unknown; description?: unknown; source_name?: unknown };
+  for (const v of [r.url, r.description, r.source_name]) {
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+  }
+  return null;
+}
+
+export function exportIobsStix(db: DatabaseSync, tenant: string): StixBundle {
+  const t = cleanTenant(tenant);
+  const iobs = listIobs(db, t);
+  const created = iobs.reduce((min, i) => (i.createdAt < min ? i.createdAt : min), iobs[0]?.createdAt ?? '');
+  const modified = iobs.reduce((max, i) => (i.updatedAt > max ? i.updatedAt : max), created || new Date().toISOString());
+  const identityId = `identity--${stixUuid('venatic:identity')}`;
+  const objects: Record<string, unknown>[] = [
+    {
+      type: 'identity',
+      spec_version: '2.1',
+      id: identityId,
+      created: created || new Date().toISOString(),
+      modified,
+      name: 'venatic',
+      identity_class: 'system',
+    },
+  ];
+  for (const iob of iobs) {
+    const key = `venatic:iob:${t}:${iob.name.toLowerCase()}`;
+    const behaviorId = `x-oca-behavior--${stixUuid(`${key}:behavior`)}`;
+    const detectionId = `x-oca-detection--${stixUuid(`${key}:detection`)}`;
+    const base = {
+      spec_version: '2.1',
+      created_by_ref: identityId,
+      created: iob.createdAt,
+      modified: iob.updatedAt,
+      name: iob.name,
+      description: iob.description,
+    };
+    objects.push(
+      {
+        ...base,
+        type: 'x-oca-behavior',
+        id: behaviorId,
+        behavior_class: 'anomalous',
+        ...(iob.references.length > 0 ? { external_references: stixExternalRefs(iob.references) } : {}),
+        extensions: { [OCA_BEHAVIOR_EXT]: { extension_type: 'new-sdo' } },
+      },
+      {
+        ...base,
+        type: 'x-oca-detection',
+        id: detectionId,
+        analytic: {
+          type: STIX_ANALYTIC_TYPE,
+          rule: Buffer.from(JSON.stringify({ engine: 'venatic', version: 1, hunt: iob.hunt, params: iob.params, minScore: iob.minScore, enabled: iob.enabled })).toString('base64'),
+        },
+        extensions: { [OCA_DETECTION_EXT]: { extension_type: 'new-sdo' } },
+      },
+      {
+        type: 'relationship',
+        spec_version: '2.1',
+        id: `relationship--${stixUuid(`${key}:relationship`)}`,
+        created_by_ref: identityId,
+        created: iob.createdAt,
+        modified: iob.updatedAt,
+        relationship_type: 'detects',
+        source_ref: detectionId,
+        target_ref: behaviorId,
+      },
+    );
+  }
+  const bundleId = stixUuid(`venatic:iob:bundle:${t}:${iobs.map((i) => `${i.id}:${i.updatedAt}`).join('|')}`);
+  return { type: 'bundle', id: `bundle--${bundleId}`, spec_version: '2.1', objects };
+}
+
+function stixObjectList(doc: unknown): Record<string, unknown>[] {
+  if (Array.isArray(doc)) return doc.filter((o): o is Record<string, unknown> => o !== null && typeof o === 'object');
+  if (doc && typeof doc === 'object') {
+    const d = doc as { type?: unknown; spec_version?: unknown; objects?: unknown };
+    if (d.type === 'bundle') {
+      if (d.spec_version !== '2.1') throw new Error('not a STIX 2.1 bundle');
+      if (!Array.isArray(d.objects)) throw new Error('STIX bundle has no objects array');
+      return d.objects.filter((o): o is Record<string, unknown> => o !== null && typeof o === 'object');
+    }
+    if (typeof d.type === 'string') return [doc as Record<string, unknown>];
+  }
+  throw new Error('not a STIX 2.1 bundle');
+}
+
+export function importIobsStix(db: DatabaseSync, tenant: string, doc: unknown): IobStixImportResult {
+  const t = cleanTenant(tenant);
+  const objects = stixObjectList(doc);
+  const detections = objects.filter((o) => o.type === 'x-oca-detection');
+  if (detections.length === 0) throw new Error('no x-oca-detection objects found in STIX document');
+
+  const behaviors = new Map<string, Record<string, unknown>>();
+  for (const o of objects) if (o.type === 'x-oca-behavior' && typeof o.id === 'string') behaviors.set(o.id, o);
+  const detects = new Map<string, string>();
+  for (const o of objects) {
+    if (o.type === 'relationship' && o.relationship_type === 'detects' && typeof o.source_ref === 'string' && typeof o.target_ref === 'string') {
+      detects.set(o.source_ref, o.target_ref);
+    }
+  }
+
+  const existing = new Set(listIobs(db, t).map((i) => i.name.toLowerCase()));
+  const result: IobStixImportResult = { added: 0, updated: 0, skipped: 0, errors: [] };
+  for (const det of detections) {
+    const detName = typeof det.name === 'string' ? det.name.trim() : '';
+    const label = detName || '(unnamed detection)';
+    const fail = (msg: string) => { result.skipped++; result.errors.push(`detection '${label}': ${msg}`); };
+    try {
+      const analytic = det.analytic as { rule?: unknown; type?: unknown } | undefined;
+      if (!analytic || typeof analytic !== 'object') throw new Error('missing analytic');
+      if (typeof analytic.type === 'string' && analytic.type !== STIX_ANALYTIC_TYPE) throw new Error(`unsupported analytic type '${analytic.type}'`);
+      if (typeof analytic.rule !== 'string' || analytic.rule === '') throw new Error('analytic.rule is missing');
+      let payload: unknown;
+      try {
+        payload = JSON.parse(Buffer.from(analytic.rule, 'base64').toString('utf8'));
+      } catch {
+        throw new Error('analytic.rule is not base64-encoded venatic JSON');
+      }
+      if (!payload || typeof payload !== 'object') throw new Error('analytic.rule payload is not an object');
+      const p = payload as Record<string, unknown>;
+      if (p.engine !== undefined && p.engine !== 'venatic') throw new Error(`unsupported analytic engine '${String(p.engine)}'`);
+      const linked = typeof det.id === 'string' ? detects.get(det.id) : undefined;
+      const behavior = linked ? behaviors.get(linked) : objects.find((o) => o.type === 'x-oca-behavior' && typeof o.name === 'string' && o.name.toLowerCase() === detName.toLowerCase());
+      const name = detName || (behavior && typeof behavior.name === 'string' ? behavior.name : '');
+      const description = (behavior && typeof behavior.description === 'string' ? behavior.description : undefined)
+        ?? (typeof det.description === 'string' ? det.description : '');
+      const refsRaw = behavior && Array.isArray(behavior.external_references)
+        ? behavior.external_references.map(refFromStix).filter((r): r is string => r !== null)
+        : Array.isArray(det.external_references) ? det.external_references.map(refFromStix).filter((r): r is string => r !== null) : [];
+      saveIob(db, t, {
+        name,
+        hunt: p.hunt,
+        params: p.params,
+        minScore: p.minScore,
+        description,
+        references: refsRaw,
+        enabled: typeof p.enabled === 'boolean' ? p.enabled : true,
+      });
+      if (existing.has(name.toLowerCase())) result.updated++;
+      else { result.added++; existing.add(name.toLowerCase()); }
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    }
+  }
+  return result;
 }

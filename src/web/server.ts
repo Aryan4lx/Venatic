@@ -34,7 +34,7 @@ import { attackCoverage } from '../attack.js';
 import { listIntel, addIntel, removeIntel } from '../intel.js';
 import { getBook, saveNote, removeNote, saveSavedQuery, removeSavedQuery } from '../book.js';
 import { listPlaybooks, savePlaybook, removePlaybook, savePlaybookProgress, exportPlaybook, importPlaybook } from '../playbooks.js';
-import { listIobs, saveIob, removeIob, evaluateIobs } from '../iobs.js';
+import { listIobs, saveIob, removeIob, evaluateIobs, exportIobsStix, importIobsStix } from '../iobs.js';
 import { huntPayload, huntReadiness, resolveEventsDataset } from '../huntpayload.js';
 import { allHuntCatalog, localHuntErrors } from '../extensions.js';
 import { queryEvents, iterateEvents, eventCsvRow, EVENT_CSV_COLUMNS } from '../events.js';
@@ -1038,6 +1038,16 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
           }
           const report = await evaluateIobs(db, dbPath, tenant, { label: typeof b.label === 'string' && b.label !== '' ? b.label : null, ...(id !== undefined ? { id } : {}) });
           return sendJson(res, 200, report);
+        }
+        case req.method === 'POST' && url.pathname === '/api/iobs/export': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown };
+          const tenant = requireTenant(b.tenant);
+          return sendJson(res, 200, exportIobsStix(db, tenant));
+        }
+        case req.method === 'POST' && url.pathname === '/api/iobs/import': {
+          const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; doc?: unknown };
+          const tenant = requireTenant(b.tenant);
+          return sendJson(res, 200, { ok: true, ...importIobsStix(db, tenant, b.doc) });
         }
         case req.method === 'POST' && url.pathname === '/api/iobs/delete': {
           const b = (JSON.parse((await readBody(req)) || '{}') ?? {}) as { tenant?: unknown; id?: unknown };

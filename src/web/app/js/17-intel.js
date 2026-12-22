@@ -226,4 +226,41 @@ $('refreshIob').onclick = async () => {
   await loadIobs();
   if ($('iobDs').value && $('iobEvalOut').children.length) await runIobEval();
 };
-
+$('iobExportBtn').onclick = async () => {
+  if (!state.tenant) return;
+  const out = $('iobOut');
+  setBusy($('iobExportBtn'), true);
+  try {
+    const bundle = await apiPost('/api/iobs/export', { tenant: state.tenant });
+    const blob = new Blob([JSON.stringify(bundle, null, 2) + '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${String(state.tenant).replace(/[^a-z0-9._-]+/gi, '-')}-iobs.stix.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setHtml(out, `<div class="ok">STIX bundle exported: ${bundle.objects.length} object(s)</div>`);
+  } catch (err) { showError(out, err); }
+  finally { setBusy($('iobExportBtn'), false); }
+};
+$('iobImportBtn').onclick = () => $('iobImportFile').click();
+$('iobImportFile').onchange = async () => {
+  const input = $('iobImportFile');
+  const file = input.files && input.files[0];
+  if (!file || !state.tenant) return;
+  const out = $('iobOut');
+  setBusy($('iobImportBtn'), true);
+  try {
+    const text = await file.text();
+    let doc;
+    try { doc = JSON.parse(text); } catch { throw new Error('STIX file is not valid JSON'); }
+    const r = await apiPost('/api/iobs/import', { tenant: state.tenant, doc });
+    await loadIobs();
+    const errors = Array.isArray(r.errors) && r.errors.length ? `<ul>${r.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : '';
+    setHtml(out, `<div class="ok">STIX IOB import: ${r.added} added, ${r.updated} updated, ${r.skipped} skipped${errors}</div>`);
+  } catch (err) { showError(out, err); }
+  finally { setBusy($('iobImportBtn'), false); input.value = ''; }
+};
+

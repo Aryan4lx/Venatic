@@ -64,7 +64,13 @@
       <span class="help" tabindex="0" title="Runs every enabled behavior indicator for this tenant against the selected event dataset and lists matching findings with the indicators that tagged them.">?</span>
       <button id="refreshIob" type="button">Refresh indicators</button>
     </div>
+    <div class="toolbar">
+      <button id="iobExportBtn" type="button">Export STIX</button>
+      <button id="iobImportBtn" type="button">Import STIX</button>
+      <input id="iobImportFile" type="file" accept=".json,application/json" class="sr-only" tabindex="-1" aria-hidden="true">
+      <span class="help" tabindex="0" title="Export behavior indicators as a STIX 2.1 bundle with OCA behavior and detection objects, or import a bundle exported by venatic or another OCA-compatible tool.">?</span>
+    </div>
     <div id="iobEvalOut" aria-live="polite"></div>
     <div id="iobListOut"></div>
   </section>
-
+

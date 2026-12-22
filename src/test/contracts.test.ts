@@ -182,6 +182,21 @@ const probes: Record<string, Probe> = {
     status: 200,
     run: (ctx) => jsonPost('/api/iobs/evaluate', { tenant: 'acme', label: 'zeek-test', id: ctx.iobId }),
   },
+  'POST /api/iobs/export': { status: 200, run: () => jsonPost('/api/iobs/export', { tenant: 'contract-x' }) },
+  'POST /api/iobs/import': {
+    status: 200,
+    run: () => jsonPost('/api/iobs/import', {
+      tenant: 'contract-x',
+      doc: {
+        type: 'bundle', spec_version: '2.1', id: 'bundle--00000000-0000-5000-8000-000000000000',
+        objects: [{
+          type: 'x-oca-detection', spec_version: '2.1', id: 'x-oca-detection--00000000-0000-5000-8000-000000000001',
+          name: 'contract imported iob', description: 'contract indicator',
+          analytic: { type: 'venatic hunt - base64 encoded JSON', rule: Buffer.from(JSON.stringify({ engine: 'venatic', version: 1, hunt: 'scan', params: {}, minScore: null, enabled: true })).toString('base64') },
+        }],
+      },
+    }),
+  },
   'POST /api/iobs/delete': { status: 200, run: (ctx) => jsonPost('/api/iobs/delete', { tenant: 'acme', id: ctx.iobId }) },
   'GET /api/intel': { status: 200, run: () => get('/api/intel?tenant=contract-x') },
   'POST /api/intel': {

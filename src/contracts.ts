@@ -141,6 +141,8 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { method: 'GET', path: '/api/iobs', response: 'json' },
   { method: 'POST', path: '/api/iobs', response: 'json' },
   { method: 'POST', path: '/api/iobs/evaluate', response: 'json' },
+  { method: 'POST', path: '/api/iobs/export', response: 'json' },
+  { method: 'POST', path: '/api/iobs/import', response: 'json' },
   { method: 'POST', path: '/api/iobs/delete', response: 'json' },
   { method: 'GET', path: '/api/intel', response: 'json' },
   { method: 'POST', path: '/api/intel', response: 'json' },
