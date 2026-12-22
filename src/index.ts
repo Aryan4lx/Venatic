@@ -32,7 +32,7 @@ import { generateEvidence } from './evidence.js';
 import { listModels, formatModelStatus } from './models.js';
 import { backupDatabase, restoreDatabase, doctorReport } from './operability.js';
 import { cleanupStage, STAGE_ROOT } from './staging.js';
-import { startServe } from './web/server.js';
+import { installShutdownHandlers, startServe } from './web/server.js';
 import {
   huntBeaconing,
   renderBeaconing,
@@ -2412,9 +2412,10 @@ program
   .option('--password <pw>', 'require this password for dashboard API calls (env VENATIC_PASSWORD also works)', process.env.VENATIC_PASSWORD)
   .action(async (o: { port: string; db?: string; password?: string }) => {
     const port = Number(o.port);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`invalid port '${o.port}'`);
-    const { url } = await startServe({ db: o.db, port, password: o.password });
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid port '${o.port}'`);
+    const { url, close } = await startServe({ db: o.db, port, password: o.password });
     console.log(`venatic dashboard running at ${url} (Ctrl+C to stop)`);
+    installShutdownHandlers(close);
   });
 
 program.parseAsync().catch((err: unknown) => {

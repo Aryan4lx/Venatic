@@ -1,11 +1,12 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync, mkdirSync, utimesSync, openSync, ftruncateSync, closeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createDataset, deleteDataset, HostWriter, EventWriter, refreshRowCount } from '../store.js';
 import { eventsCsv, EVENT_CSV_COLUMNS, type EventRow } from '../events.js';
-import { startServe, sweepStaleStage, callLlm, briefingEndpointAllowed } from '../web/server.js';
+import { installShutdownHandlers, startServe, sweepStaleStage, callLlm, briefingEndpointAllowed } from '../web/server.js';
 import { HUNT_CATALOG, HUNT_NAMES } from '../huntcatalog.js';
 import { addIntel } from '../intel.js';
 
@@ -2211,6 +2212,58 @@ test('POST /api/demo-tenant seeds deterministic demo data for the first-run work
   assert.equal(replaced.status, 200);
   assert.equal(replaced.body.rows, 52);
   assert.equal((await getJson('/api/datasets?tenant=demo')).body.length, 3);
+});
+
+test('startServe close is idempotent and frees the port', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'th-web-close-'));
+  const p = join(d, 'close.db');
+  const first = await startServe({ db: p, port: 0, open: false, schedulerMs: 0 });
+  assert.ok(first.port > 0);
+  first.close();
+  first.close();
+  const second = await startServe({ db: p, port: first.port, open: false, schedulerMs: 0 });
+  assert.equal(second.port, first.port);
+  second.close();
+  try { rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch { /* sqlite may hold files briefly */ }
+});
+
+test('installShutdownHandlers exits 0 once then 1 on a second signal and cleans up', () => {
+  const beforeInt = process.listenerCount('SIGINT');
+  const beforeTerm = process.listenerCount('SIGTERM');
+  let closes = 0;
+  const exits: number[] = [];
+  const cleanup = installShutdownHandlers(() => { closes++; }, (code) => { exits.push(code); });
+  assert.equal(process.listenerCount('SIGINT'), beforeInt + 1);
+  assert.equal(process.listenerCount('SIGTERM'), beforeTerm + 1);
+  process.emit('SIGINT');
+  process.emit('SIGTERM');
+  process.emit('SIGINT');
+  assert.equal(closes, 1);
+  assert.deepEqual(exits, [0, 1, 1]);
+  cleanup();
+  assert.equal(process.listenerCount('SIGINT'), beforeInt);
+  assert.equal(process.listenerCount('SIGTERM'), beforeTerm);
+  process.emit('SIGINT');
+  assert.deepEqual(exits, [0, 1, 1]);
+});
+
+test('spawned serve exits 0 on SIGINT', { skip: process.platform === 'win32' ? 'Windows child.kill(SIGINT) terminates abruptly; covered by direct handler tests and manual Windows check' : false }, async (t) => {
+  const d = mkdtempSync(join(tmpdir(), 'th-web-sigint-'));
+  const p = join(d, 'sig.db');
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'serve', '--port', '0', '--no-open', '--db', p], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => {
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    try { rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch { /* sqlite may hold files briefly */ }
+  });
+  let out = '';
+  child.stdout.on('data', (buf: Buffer) => { out += String(buf); });
+  for (let i = 0; i < 100 && !/running at http:\/\/127\.0\.0\.1:\d+/.test(out); i++) {
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  assert.match(out, /running at http:\/\/127\.0\.0\.1:\d+/, 'serve printed its URL');
+  child.kill('SIGINT');
+  const code = await new Promise<number | null>((res) => child.once('exit', (c) => res(c)));
+  assert.equal(code, 0);
 });
 
 test('server closes cleanly', () => {

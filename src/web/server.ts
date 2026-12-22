@@ -690,6 +690,25 @@ function parseDiffLimit(raw: string | null): number {
   return n;
 }
 
+export function installShutdownHandlers(close: () => void, exit: (code: number) => void = (code) => process.exit(code)): () => void {
+  let shuttingDown = false;
+  const onSignal = (): void => {
+    if (shuttingDown) {
+      exit(1);
+      return;
+    }
+    shuttingDown = true;
+    try { close(); } catch { /* best effort: still exit */ }
+    exit(0);
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  return () => {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  };
+}
+
 export async function startServe(o: ServeOpts = {}): Promise<{ port: number; close(): void; url: string }> {
   const dbPath = resolveDbPath(o.db);
   const db = openDb(dbPath);
@@ -1323,10 +1342,14 @@ export async function startServe(o: ServeOpts = {}): Promise<{ port: number; clo
     timer = setInterval(tick, o.schedulerMs ?? 60_000);
     timer.unref?.();
   }
+  let closed = false;
   const close = (): void => {
+    if (closed) return;
+    closed = true;
     if (timer) clearInterval(timer);
     manager.stop();
     server.close();
+    server.closeAllConnections?.();
     db.close();
   };
   if (o.open !== false) {
