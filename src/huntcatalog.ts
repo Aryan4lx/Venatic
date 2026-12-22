@@ -38,6 +38,7 @@ export type HuntRendererKey =
   | 'ml-lines'
   | 'ml-anomaly'
   | 'deny-spike'
+  | 'exfil-app'
   | 'ensemble'
   | 'custom'
   | 'queue-only';
@@ -715,6 +716,22 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     version: 1,
     defaultSeverity: 'medium',
     optionsHelp: '--min-denies, --min-ports',
+  },
+  {
+    id: 'exfil-app',
+    label: 'Exfil over allowed apps',
+    family: 'network',
+    purpose: 'Large upload-dominant flows to external destinations over allowed web or SSL apps.',
+    dataset: 'events',
+    tenantOnly: false,
+    requiredModel: null,
+    supportsSuppressions: true,
+    supportsThresholds: true,
+    supportsSchedules: true,
+    renderer: 'exfil-app',
+    version: 1,
+    defaultSeverity: 'high',
+    optionsHelp: '--min-bytes, --ratio',
   },
   {
     id: 'ensemble',

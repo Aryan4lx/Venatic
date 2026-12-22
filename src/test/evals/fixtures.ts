@@ -736,4 +736,16 @@ export const EVAL_FIXTURES: EvalFixture[] = [
       for (let i = 0; i < 25; i++) insertEvent(ctx.db, ds, { ts: 20_000 + i * 1000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow' });
     },
   },
+  {
+    hunt: 'exfil-app',
+    explanation: 'A host uploads 30 MB versus 1 MB received to an external host over allowed SSL; small uploads and denied bulk are ignored.',
+    adversarial: ['10.0.0.66'],
+    benign: ['10.0.0.5'],
+    setup(ctx) {
+      const ds = events(ctx);
+      insertEvent(ctx.db, ds, { ts: 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.50', dst_port: 443, proto: 'tcp', action: 'allow', app: 'ssl', bytes_sent: 30_000_000, bytes_recv: 1_000_000, duration_ms: 5000 });
+      insertEvent(ctx.db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, proto: 'tcp', action: 'allow', app: 'ssl', bytes_sent: 500_000, bytes_recv: 100_000, duration_ms: 1000 });
+      insertEvent(ctx.db, ds, { ts: 3000, src_ip: '10.0.0.7', dst_ip: '203.0.113.52', dst_port: 443, proto: 'tcp', action: 'deny', app: 'ssl', bytes_sent: 30_000_000, bytes_recv: 0, duration_ms: 500 });
+    },
+  },
 ];

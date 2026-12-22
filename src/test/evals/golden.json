@@ -707,5 +707,26 @@
     ],
     "tp": 1,
     "fp": 0
+  },
+  "exfil-app": {
+    "findings": [
+      {
+        "hunt": "exfil-app",
+        "subject": "10.0.0.66 -> 203.0.113.50",
+        "src_ip": "10.0.0.66",
+        "dst_ip": "203.0.113.50",
+        "dst_host": null,
+        "app": "ssl",
+        "sentBytes": 30000000,
+        "recvBytes": 1000000,
+        "ratio": 30,
+        "flows": 1,
+        "maxDurationMs": 5000,
+        "score": 67,
+        "detail": "ssl sent 28.6 MB vs 976.6 KB back (30.0:1) across 1 flow(s) via allowed egress (T1041)"
+      }
+    ],
+    "tp": 1,
+    "fp": 0
   }
 }

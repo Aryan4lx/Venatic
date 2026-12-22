@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, createDataset } from '../store.js';
-import { huntDenySpike } from '../nethunts.js';
+import { huntDenySpike, huntExfilApp, isExternalIp } from '../nethunts.js';
 import { executeHunt } from '../huntpayload.js';
 import { HUNT_CATALOG } from '../huntcatalog.js';
 
@@ -31,7 +31,7 @@ function withTempDb(fn: (db: DatabaseSync, ds: number, dbPath: string) => void |
 const insertEvent = (
   db: DatabaseSync,
   datasetId: number,
-  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; action?: string; dst_host?: string; bytes_sent?: number; bytes_recv?: number; app?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string },
+  row: { ts?: number; src_ip?: string; dst_ip?: string; dst_port?: number; action?: string; dst_host?: string; bytes_sent?: number; bytes_recv?: number; duration_ms?: number; app?: string; app_category?: string; rule_id?: string; rule_name?: string; src_zone?: string; dst_zone?: string },
 ): void => {
   const keys = Object.keys(row) as (keyof typeof row)[];
   db.prepare(`INSERT INTO events (dataset_id, ${keys.join(', ')}) VALUES (?, ${keys.map(() => '?').join(', ')})`)
@@ -78,6 +78,50 @@ test('deny-spike respects thresholds and limit', () => {
     assert.equal(top.length, 1);
     assert.equal(top[0].src_ip, '10.0.0.9');
   });
+});
+
+test('exfil-app flags large upload-dominant allowed egress and ignores internal, denied and small flows', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.66', dst_ip: '203.0.113.50', dst_port: 443, action: 'allow', app: 'ssl', bytes_sent: 30_000_000, bytes_recv: 1_000_000, duration_ms: 5000 });
+    insertEvent(db, ds, { ts: 2000, src_ip: '10.0.0.5', dst_ip: '203.0.113.51', dst_port: 443, action: 'allow', app: 'ssl', bytes_sent: 500_000, bytes_recv: 100_000 });
+    insertEvent(db, ds, { ts: 3000, src_ip: '10.0.0.7', dst_ip: '203.0.113.52', dst_port: 443, action: 'deny', app: 'ssl', bytes_sent: 30_000_000, bytes_recv: 0 });
+    insertEvent(db, ds, { ts: 4000, src_ip: '10.0.0.8', dst_ip: '10.0.0.2', dst_port: 443, action: 'allow', app: 'ssl', bytes_sent: 30_000_000, bytes_recv: 1_000_000 });
+    const findings = huntExfilApp(db, ds, {});
+    assert.equal(findings.length, 1);
+    const f = findings[0];
+    assert.equal(f.hunt, 'exfil-app');
+    assert.equal(f.subject, '10.0.0.66 -> 203.0.113.50');
+    assert.equal(f.src_ip, '10.0.0.66');
+    assert.equal(f.dst_ip, '203.0.113.50');
+    assert.equal(f.app, 'ssl');
+    assert.equal(f.sentBytes, 30_000_000);
+    assert.equal(f.recvBytes, 1_000_000);
+    assert.equal(f.ratio, 30);
+    assert.equal(f.flows, 1);
+    assert.equal(f.maxDurationMs, 5000);
+    assert.equal(f.score, 67);
+    assert.match(f.detail, /ssl sent 28\.6 MB vs 976\.6 KB back \(30\.0:1\)/);
+  });
+});
+
+test('exfil-app matches web app categories, uses dst_host in subject, and handles one-way transfers', () => {
+  withTempDb((db, ds) => {
+    insertEvent(db, ds, { ts: 1000, src_ip: '10.0.0.10', dst_ip: '198.51.100.10', dst_host: 'files.example.com', dst_port: 443, action: 'ALLOW', app: 'custom', app_category: 'Web Media', bytes_sent: 20_000_000, bytes_recv: 0, duration_ms: 200 });
+    const f = huntExfilApp(db, ds, {});
+    assert.equal(f.length, 1);
+    assert.equal(f[0].subject, '10.0.0.10 -> files.example.com');
+    assert.equal(f[0].dst_host, 'files.example.com');
+    assert.equal(f[0].ratio, Infinity);
+    assert.equal(f[0].score, 100);
+    assert.ok(f[0].detail.includes('one-way'));
+    assert.equal(huntExfilApp(db, ds, { minBytes: 25_000_000 }).length, 0);
+    assert.equal(huntExfilApp(db, ds, { minBytes: 20_000_000, ratio: 5 }).length, 1);
+  });
+});
+
+test('isExternalIp excludes private, loopback, link-local and non-IP values', () => {
+  for (const ip of ['10.0.0.1', '172.16.0.1', '192.168.1.1', '127.0.0.1', '169.254.1.1', '0.0.0.0', '::1', 'fe80::1', 'fd00::1', 'not-an-ip']) assert.equal(isExternalIp(ip), false, ip);
+  for (const ip of ['203.0.113.50', '8.8.8.8', '2001:4860:4860::8888']) assert.equal(isExternalIp(ip), true, ip);
 });
 
 test('deny-spike with no denies returns empty', () => {

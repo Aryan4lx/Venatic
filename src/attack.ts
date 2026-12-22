@@ -110,6 +110,7 @@ export const HUNT_ATTACK_MAP: Record<string, HuntAttackMapping> = {
   'fast-flux': { basis: 'inference', sources: ['dns-events'] },
   misconfig: { basis: 'evidence', sources: ['network-events', 'http-events'] },
   'deny-spike': { basis: 'evidence', sources: ['network-events'] },
+  'exfil-app': { basis: 'evidence', sources: ['network-events'] },
   ingress: { basis: 'evidence', sources: ['network-events'] },
 };
 
@@ -124,7 +125,7 @@ export const TECHNIQUES: readonly TechniqueDef[] = [
   { id: 'T1078.004', name: 'Valid Accounts: Cloud Accounts', tactics: ['initial-access', 'persistence', 'privilege-escalation'], hunts: ['cloud-control'], sources: ['cloud-events'] },
   { id: 'T1098', name: 'Account Manipulation', tactics: ['persistence', 'privilege-escalation'], hunts: ['cloud-control'], sources: ['cloud-events'] },
   { id: 'T1562.008', name: 'Impair Defenses: Disable or Modify Cloud Logs', tactics: ['defense-evasion'], hunts: ['cloud-control'], sources: ['cloud-events'] },
-  { id: 'T1041', name: 'Exfiltration Over C2 Channel', tactics: ['exfiltration'], hunts: ['exfil', 'transfer'], sources: ['network-events'] },
+  { id: 'T1041', name: 'Exfiltration Over C2 Channel', tactics: ['exfiltration'], hunts: ['exfil', 'exfil-app', 'transfer'], sources: ['network-events'] },
   { id: 'T1048', name: 'Exfiltration Over Alternative Protocol', tactics: ['exfiltration'], hunts: ['dnstunnel'], sources: ['dns-events'] },
   { id: 'T1105', name: 'Ingress Tool Transfer', tactics: ['command-and-control'], hunts: ['transfer', 'web'], sources: ['network-events', 'http-events'] },
   { id: 'T1021', name: 'Remote Services', tactics: ['lateral-movement'], hunts: ['lateral'], sources: ['network-events'] },

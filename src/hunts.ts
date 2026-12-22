@@ -6,7 +6,7 @@ import { fftMagnitudes, nextPow2, standardize, dbscan, pca2, qnameFeatures, isol
 import { extractHostProfiles, standardizeRows, PROFILE_FEATURES } from './nn.js';
 import { hostRoles } from './netmap.js';
 import { isPrivateV4 } from './ranges.js';
-import type { DenySpikeFinding } from './nethunts.js';
+import type { DenySpikeFinding, ExfilAppFinding } from './nethunts.js';
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR;
 export const c = (color: 'green' | 'red' | 'yellow' | 'gray' | 'cyan', s: string): string => (useColor ? styleText(color, s) : s);
@@ -645,6 +645,17 @@ export function renderDenySpike(findings: DenySpikeFinding[], o: { json?: boolea
   for (const f of findings) {
     const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
     console.log(`${sev}  ${f.src_ip.padEnd(16)} ${String(f.denies).padStart(5)} denies, ${String(f.distinctPorts).padStart(3)} ports`);
+    console.log(`    ${c('gray', f.detail)}`);
+  }
+}
+
+export function renderExfilApp(findings: ExfilAppFinding[], o: { json?: boolean }): void {
+  if (o.json) return void console.log(JSON.stringify(findings, null, 2));
+  if (!findings.length) return void console.log('no exfil-app candidates');
+  console.log(`exfil-app candidates: ${findings.length}\n`);
+  for (const f of findings) {
+    const sev = f.score >= 70 ? c('red', String(f.score).padStart(3)) : f.score >= 40 ? c('yellow', String(f.score).padStart(3)) : c('gray', String(f.score).padStart(3));
+    console.log(`${sev}  ${f.subject.padEnd(40)} ${formatBytes(f.sentBytes).padStart(10)} sent, ${f.flows} flow(s)`);
     console.log(`    ${c('gray', f.detail)}`);
   }
 }

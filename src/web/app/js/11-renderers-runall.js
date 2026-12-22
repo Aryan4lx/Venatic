@@ -170,6 +170,14 @@ function renderCustomHunt(rows) {
     <div class="hint">local module hunt - operator-installed detector, not a built-in; verify before acting</div>`);
 }
 
+function renderExfilApp(rows) {
+  if (!rows.length) return '';
+  return huntSection(`Exfil over allowed apps (${rows.length})`, `
+    <p class="hint">large upload-dominant flows to external destinations over allowed web or SSL apps - data leaving through traffic the firewall permitted, not blocked. Cloud backup and file-sharing apps can look like this too; confirm the destination before escalating.</p>
+    <table><tr><th>score</th><th>src &rarr; dst</th><th>app</th><th class="num">sent</th><th class="num">recvd</th><th class="num">ratio</th><th class="num">flows</th><th>detail</th><th></th></tr>
+    ${rows.map((r) => `<tr><td>${scoreBar(r.score)}</td><td>${esc(r.src_ip)} &rarr; <b>${esc(r.dst_host || r.dst_ip)}</b></td><td>${esc(r.app || '-')}</td><td class="num">${fmtBytes(r.sentBytes)}</td><td class="num">${fmtBytes(r.recvBytes)}</td><td class="num">${r.ratio === Infinity ? 'one-way' : r.ratio.toFixed(1) + ':1'}</td><td class="num">${r.flows}</td><td class="hint">${esc(r.detail)}</td><td><button class="ev-btn" data-src="${esc(r.src_ip)}" data-dst="${esc(r.dst_ip)}">events</button></td></tr>`).join('')}</table>`);
+}
+
 function renderDenySpike(rows) {
   if (!rows.length) return '';
   return huntSection(`Deny spikes (${rows.length})`, `
@@ -210,6 +218,7 @@ const HUNT_RENDERERS = {
   'fast-flux': (r) => renderFastFlux(r.findings),
   misconfig: (r) => renderMisconfig(r.findings),
   'deny-spike': (r) => renderDenySpike(r.findings),
+  'exfil-app': (r) => renderExfilApp(r.findings),
   intel: (r) => renderIntelHits(r.findings),
   'ml-anomaly': (r) => renderMl(r.findings),
   'ml-lines': (r) => renderLogLines(r.findings),
