@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb, createDataset, deleteDataset, cleanupDatasets, EventWriter, SCHEMA_VERSION } from '../store.js';
-import { queryEvents, eventQueryPlan } from '../events.js';
+import { queryEvents, eventQueryPlan, eventsCsv, EVENT_CSV_COLUMNS } from '../events.js';
 
 function tempDir(t: test.TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'venatic-storage-'));
@@ -196,6 +196,46 @@ test('event query plans use FTS for normal searches and indexes for destination/
     const protoPlan = eventQueryPlan(db, 'acme', { label: 'ev', proto: 'tcp' });
     assert.ok(protoPlan.some((line) => line.includes('idx_events_proto_lower_ts')), protoPlan.join('\n'));
     assert.ok(!protoPlan.some((line) => /^SCAN events\b/.test(line)), protoPlan.join('\n'));
+  } finally {
+    db.close();
+  }
+});
+
+test('queryEvents filters by verdict, app, rule, user and file hash, with FTS and short-q LIKE fallback', (t) => {
+  const db = openDb(join(tempDir(t), 'filters.db'));
+  try {
+    const ds = createDataset(db, 'acme', 'ev', 'events');
+    const hash = 'abcdef0123456789'.repeat(4);
+    const writer = new EventWriter(db, ds.id);
+    writer.add({
+      ts: 1767225600000, src_ip: '10.0.0.1', dst_ip: '198.51.100.7', proto: 'tcp',
+      action: 'deny', app: 'ssl', rule_id: '0', rule_name: 'default-deny', user_name: 'jsmith',
+      file_hash: hash, file_name: 'report.pdf', threat_name: 'C2 beacon', raw_line: 'line',
+    });
+    writer.add({ ts: 1767225601000, src_ip: '10.0.0.2', proto: 'tcp', action: 'allow', app: 'dns', raw_line: 'other' });
+    writer.flush();
+
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', action: 'deny' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', app: 'ssl' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', rule: 'default-deny' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', rule: '0' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', user: 'jsmith' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', fileHash: hash.toUpperCase() }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', q: 'default-deny' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', q: 'js' }).events.length, 1);
+    assert.equal(queryEvents(db, 'acme', { label: 'ev', q: 'beacon' }).events.length, 1);
+    assert.throws(() => queryEvents(db, 'acme', { label: 'ev', action: 'deny; drop' }), /invalid action/);
+    assert.throws(() => queryEvents(db, 'acme', { label: 'ev', fileHash: 'abc123' }), /invalid fileHash/);
+
+    const plan = eventQueryPlan(db, 'acme', { label: 'ev', action: 'deny' });
+    assert.ok(plan.some((line) => line.includes('idx_events_action_ts')), plan.join('\n'));
+
+    const header = eventsCsv([]).split('\r\n')[0].split(',');
+    assert.equal(header[header.length - 1], 'raw_line');
+    for (const col of ['action', 'rule_id', 'rule_name', 'app', 'app_category', 'user_name', 'file_hash', 'dns_ttls', 'error_msg']) {
+      assert.ok(header.includes(col), col);
+    }
+    assert.deepEqual(EVENT_CSV_COLUMNS, header);
   } finally {
     db.close();
   }

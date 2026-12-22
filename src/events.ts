@@ -8,6 +8,11 @@ export interface EventQueryOptions {
   dst?: string | null;
   port?: string | number | null;
   proto?: string | null;
+  action?: string | null;
+  app?: string | null;
+  rule?: string | null;
+  user?: string | null;
+  fileHash?: string | null;
   q?: string | null;
   from?: string | null;
   to?: string | null;
@@ -42,6 +47,40 @@ export interface EventRow {
   tls_cert_issuer: string | null;
   src_zone: string | null;
   dst_zone: string | null;
+  action: string | null;
+  rule_id: string | null;
+  rule_name: string | null;
+  app: string | null;
+  app_category: string | null;
+  src_zone_role: string | null;
+  dst_zone_role: string | null;
+  user_name: string | null;
+  session_id: string | null;
+  threat_name: string | null;
+  threat_type: string | null;
+  severity: string | null;
+  flow_uid: string | null;
+  community_id: string | null;
+  conn_state: string | null;
+  history: string | null;
+  src_pkts: number | null;
+  dst_pkts: number | null;
+  nat_src_ip: string | null;
+  nat_dst_ip: string | null;
+  nat_src_port: number | null;
+  nat_dst_port: number | null;
+  file_hash: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+  tls_ja3s: string | null;
+  tls_validation: string | null;
+  tls_sni_match: number | null;
+  http_referrer: string | null;
+  http_status_msg: string | null;
+  dns_ttls: string | null;
+  dns_rejected: number | null;
+  auth_result: string | null;
+  error_msg: string | null;
   raw_line: string | null;
   [key: string]: unknown;
 }
@@ -84,7 +123,12 @@ function parseWhen(raw: string, field: 'from' | 'to'): number {
 export const EVENT_CSV_COLUMNS = [
   'time_utc', 'src_ip', 'src_port', 'dst_ip', 'dst_port', 'dst_host', 'proto', 'duration_ms',
   'bytes_sent', 'bytes_recv', 'rcode', 'qtype', 'dns_answers', 'method', 'uri', 'status',
-  'user_agent', 'tls_version', 'tls_cipher', 'tls_ja3', 'tls_cert_subject', 'tls_cert_issuer', 'src_zone', 'dst_zone', 'raw_line',
+  'user_agent', 'tls_version', 'tls_cipher', 'tls_ja3', 'tls_cert_subject', 'tls_cert_issuer', 'src_zone', 'dst_zone',
+  'action', 'rule_id', 'rule_name', 'app', 'app_category', 'src_zone_role', 'dst_zone_role', 'user_name', 'session_id',
+  'threat_name', 'threat_type', 'severity', 'flow_uid', 'community_id', 'conn_state', 'history', 'src_pkts', 'dst_pkts',
+  'nat_src_ip', 'nat_src_port', 'nat_dst_ip', 'nat_dst_port', 'file_hash', 'file_name', 'mime_type', 'tls_ja3s',
+  'tls_validation', 'tls_sni_match', 'http_referrer', 'http_status_msg', 'dns_ttls', 'dns_rejected', 'auth_result', 'error_msg',
+  'raw_line',
 ] as const;
 
 /** One CSV line for an event row; timestamps are UTC ISO strings and all event columns are included. */
@@ -113,6 +157,17 @@ function buildEventQuery(db: DatabaseSync, tenant: string, o: EventQueryOptions)
   const ds = resolveEventsDataset(db, tenant, o.label ?? null);
   const proto = (o.proto ?? '').trim();
   if (proto && !/^[a-z0-9_-]{1,32}$/i.test(proto)) throw new Error(`invalid proto '${proto}'`);
+  const action = (o.action ?? '').trim().toLowerCase();
+  if (action && !/^[a-z0-9_.-]{1,48}$/i.test(action)) throw new Error(`invalid action '${action}'`);
+  const app = (o.app ?? '').trim().toLowerCase();
+  if (app && !/^[a-z0-9_.-]{1,48}$/i.test(app)) throw new Error(`invalid app '${app}'`);
+  const rule = (o.rule ?? '').trim();
+  if (rule.length > 128) throw new Error(`invalid rule '${rule.slice(0, 32)}...' (at most 128 characters)`);
+  const user = (o.user ?? '').trim();
+  if (user.length > 128) throw new Error(`invalid user '${user.slice(0, 32)}...' (at most 128 characters)`);
+  const fileHashRaw = (o.fileHash ?? '').trim();
+  if (fileHashRaw && !/^[a-f0-9]{32,64}$/i.test(fileHashRaw)) throw new Error(`invalid fileHash '${fileHashRaw}' (expected hex sha256/md5)`);
+  const fileHash = fileHashRaw.toLowerCase();
   const q = (o.q ?? '').trim();
   if (q.length > 200) throw new Error('q must be at most 200 characters');
   let port: number | undefined;
@@ -152,6 +207,26 @@ function buildEventQuery(db: DatabaseSync, tenant: string, o: EventQueryOptions)
     sql += ' AND lower(proto) = ?';
     params.push(proto.toLowerCase());
   }
+  if (action) {
+    sql += ' AND action = ?';
+    params.push(action);
+  }
+  if (app) {
+    sql += ' AND app = ?';
+    params.push(app);
+  }
+  if (rule) {
+    sql += ' AND (rule_id = ? OR rule_name = ?)';
+    params.push(rule, rule);
+  }
+  if (user) {
+    sql += ' AND user_name = ?';
+    params.push(user);
+  }
+  if (fileHash) {
+    sql += ' AND lower(file_hash) = ?';
+    params.push(fileHash);
+  }
   if (from !== undefined) {
     sql += ' AND ts >= ?';
     params.push(from);
@@ -163,8 +238,8 @@ function buildEventQuery(db: DatabaseSync, tenant: string, o: EventQueryOptions)
   if (q && !useFts) {
     // escape LIKE metacharacters so a literal % or _ searches for itself; trigram FTS needs at least 3 chars
     const pattern = `%${q.replace(/[!%_]/g, '!$&')}%`;
-    sql += " AND (src_ip LIKE ? ESCAPE '!' OR dst_ip LIKE ? ESCAPE '!' OR dst_host LIKE ? ESCAPE '!' OR uri LIKE ? ESCAPE '!' OR user_agent LIKE ? ESCAPE '!' OR dns_answers LIKE ? ESCAPE '!' OR tls_ja3 LIKE ? ESCAPE '!' OR tls_cert_subject LIKE ? ESCAPE '!' OR tls_cert_issuer LIKE ? ESCAPE '!' OR raw_line LIKE ? ESCAPE '!')";
-    params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+    sql += " AND (src_ip LIKE ? ESCAPE '!' OR dst_ip LIKE ? ESCAPE '!' OR dst_host LIKE ? ESCAPE '!' OR uri LIKE ? ESCAPE '!' OR user_agent LIKE ? ESCAPE '!' OR dns_answers LIKE ? ESCAPE '!' OR tls_ja3 LIKE ? ESCAPE '!' OR tls_cert_subject LIKE ? ESCAPE '!' OR tls_cert_issuer LIKE ? ESCAPE '!' OR raw_line LIKE ? ESCAPE '!' OR rule_name LIKE ? ESCAPE '!' OR threat_name LIKE ? ESCAPE '!' OR file_name LIKE ? ESCAPE '!' OR file_hash LIKE ? ESCAPE '!' OR user_name LIKE ? ESCAPE '!')";
+    params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
   }
   const countSql = sql.replace('SELECT events.* FROM', 'SELECT COUNT(*) AS n FROM');
   sql += ' ORDER BY ts DESC';

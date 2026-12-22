@@ -90,6 +90,42 @@ test('formatEvidence Markdown table cells escape pipes and newlines', () => {
   assert.ok(!md.includes('a|b\nnext'));
 });
 
+test('formatEvidence adds network summary columns when raw rows carry them', () => {
+  const pack: EvidencePack = {
+    schema: 'venatic.evidence.v2',
+    generatedAt: '2026-01-01T00:00:00.000Z',
+    tenant: 'acme',
+    dataset: { label: 'ev1', imported_at: '2026-01-01', row_count: 1 },
+    kind: 'finding',
+    thresholds: [],
+    counts: { findings: 1, rawRowsIncluded: 1, rawRowsPerFindingLimit: 1, suppressed: 0, belowThreshold: 0 },
+    findings: [{ hunt: 'beaconing', subject: 'host', detail: 'plain', score: 1 }],
+    rawRows: [{
+      id: 1, ts: 1000, src_ip: '10.0.0.5', dst_ip: '10.0.0.2', proto: 'tcp',
+      action: 'deny', rule_name: 'default-deny', app: 'ssl', file_name: 'drop.bin', raw_line: 'raw',
+    } as EvidencePack['rawRows'][number]],
+    manifest: {
+      schema: 'venatic.run.v1',
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      tool: { name: 'venatic', version: '0.1.0' },
+      tenant: 'acme',
+      kind: 'finding',
+      dataset: { id: 1, label: 'ev1', kind: 'events', imported_at: '2026-01-01', row_count: 1 },
+      hunts: [{ hunt: 'beaconing', version: 1 }],
+      thresholds: [],
+      suppressions: [],
+      feedback: [],
+      filters: { hunt: 'beaconing', label: 'ev1', rawLimit: 1 },
+    },
+  };
+  const md = formatEvidence(pack, 'md');
+  assert.match(md, /\| time \(UTC\) \| src \| dst \| proto \| action \| rule \| app \| file \| sent \|/);
+  assert.match(md, /\| deny \| default-deny \| ssl \| drop\.bin \|/);
+  const html = formatEvidence(pack, 'html');
+  assert.match(html, /<th>action<\/th><th>rule<\/th><th>app<\/th><th>file<\/th>/);
+  assert.match(html, /<td>drop\.bin<\/td>/);
+});
+
 test('formatEvidence ipynb exports a pinned, read-only pivot seed notebook', async () => {
   const out = await generateEvidence(db, dbPath, { tenant: 'acme', label: 'ev1', kind: 'finding', format: 'ipynb', finding, rawLimit: 1 });
   assert.equal(out.format, 'ipynb');

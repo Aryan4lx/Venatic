@@ -585,15 +585,27 @@ ${iobs}
 </ul>`;
 }
 
+const RAW_EXTRA_COLUMNS = [
+  ['action', 'action'], ['rule_name', 'rule'], ['app', 'app'], ['file_name', 'file'],
+] as const;
+
+function rawExtraColumns(rows: EvidenceEvent[]): (typeof RAW_EXTRA_COLUMNS)[number][] {
+  return RAW_EXTRA_COLUMNS.filter(([key]) => rows.some((e) => e[key] !== null && e[key] !== undefined));
+}
+
 function rawEventTableMd(rows: EvidenceEvent[]): string {
   if (!rows.length) return 'No raw rows were included.\n';
+  const extra = rawExtraColumns(rows);
+  const extraHead = extra.map(([, title]) => ` ${title} |`).join('');
+  const extraRule = extra.map(() => ' --- |').join('');
   const lines = [
-    '| time (UTC) | src | dst | proto | sent | recv | hunt / subject | raw line |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    `| time (UTC) | src | dst | proto |${extraHead} sent | recv | hunt / subject | raw line |`,
+    `| --- | --- | --- | --- |${extraRule} --- | --- | --- | --- |`,
   ];
   for (const e of rows) {
     const tag = e.hunt ? `${e.hunt}/${e.subject ?? ''}` : '';
-    lines.push(`| ${mdCell(eventTime(e))} | ${mdCell(eventSrc(e))} | ${mdCell(eventDst(e))} | ${mdCell(e.proto)} | ${mdCell(e.bytes_sent)} | ${mdCell(e.bytes_recv)} | ${mdCell(tag)} | ${mdCell(e.raw_line)} |`);
+    const extraCells = extra.map(([key]) => ` ${mdCell(e[key])} |`).join('');
+    lines.push(`| ${mdCell(eventTime(e))} | ${mdCell(eventSrc(e))} | ${mdCell(eventDst(e))} | ${mdCell(e.proto)} |${extraCells} ${mdCell(e.bytes_sent)} | ${mdCell(e.bytes_recv)} | ${mdCell(tag)} | ${mdCell(e.raw_line)} |`);
   }
   return `${lines.join('\n')}\n`;
 }
@@ -661,8 +673,13 @@ function esc(v: unknown): string {
 
 function rawEventTableHtml(rows: EvidenceEvent[]): string {
   if (!rows.length) return '<p>No raw rows were included.</p>';
-  const head = '<tr><th>time (UTC)</th><th>src</th><th>dst</th><th>proto</th><th>sent</th><th>recv</th><th>hunt / subject</th><th>raw line</th></tr>';
-  const body = rows.map((e) => `<tr><td>${esc(eventTime(e))}</td><td>${esc(eventSrc(e))}</td><td>${esc(eventDst(e))}</td><td>${esc(e.proto ?? '-')}</td><td>${esc(e.bytes_sent ?? '-')}</td><td>${esc(e.bytes_recv ?? '-')}</td><td>${esc(e.hunt ? `${e.hunt}/${e.subject ?? ''}` : '')}</td><td><code>${esc(e.raw_line ?? '-')}</code></td></tr>`).join('');
+  const extra = rawExtraColumns(rows);
+  const extraHead = extra.map(([, title]) => `<th>${title}</th>`).join('');
+  const head = `<tr><th>time (UTC)</th><th>src</th><th>dst</th><th>proto</th>${extraHead}<th>sent</th><th>recv</th><th>hunt / subject</th><th>raw line</th></tr>`;
+  const body = rows.map((e) => {
+    const extraCells = extra.map(([key]) => `<td>${esc(e[key] ?? '-')}</td>`).join('');
+    return `<tr><td>${esc(eventTime(e))}</td><td>${esc(eventSrc(e))}</td><td>${esc(eventDst(e))}</td><td>${esc(e.proto ?? '-')}</td>${extraCells}<td>${esc(e.bytes_sent ?? '-')}</td><td>${esc(e.bytes_recv ?? '-')}</td><td>${esc(e.hunt ? `${e.hunt}/${e.subject ?? ''}` : '')}</td><td><code>${esc(e.raw_line ?? '-')}</code></td></tr>`;
+  }).join('');
   return `<table>${head}${body}</table>`;
 }
 
