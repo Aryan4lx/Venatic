@@ -61,6 +61,56 @@ test('intel indicators: normalization, CRUD, tenant isolation, duplicates and va
   });
 });
 
+test('intel sha256 indicators normalize uppercase hex and reject invalid hashes', () => {
+  withDb((db) => {
+    const hash = 'A'.repeat(64);
+    const added = addIntel(db, 'acme', { value: hash, note: 'dropper' });
+    assert.equal(added.kind, 'sha256');
+    assert.equal(added.value, 'a'.repeat(64));
+    const forced = addIntel(db, 'acme', { value: 'b'.repeat(64).toUpperCase(), kind: 'sha256' });
+    assert.equal(forced.kind, 'sha256');
+    assert.equal(forced.value, 'b'.repeat(64));
+    assert.throws(() => addIntel(db, 'acme', { value: 'a'.repeat(64) }), /already exists/);
+    assert.throws(() => addIntel(db, 'acme', { value: 'a'.repeat(63) }), /invalid/);
+    assert.throws(() => addIntel(db, 'acme', { value: `${'a'.repeat(63)}z` }), /invalid/);
+    assert.throws(() => addIntel(db, 'acme', { value: 'not-a-hash', kind: 'sha256' }), /invalid/);
+  });
+});
+
+test('scanIntel matches events.file_hash against sha256 indicators only on full hash', () => {
+  withDb((db) => {
+    const ds = createDataset(db, 'acme', 'events-hash', 'events');
+    const hash = '0123456789abcdef'.repeat(4);
+    const other = 'fedcba9876543210'.repeat(4);
+    const w = new EventWriter(db, ds.id);
+    w.add({ ts: 1000, src_ip: '10.0.0.5', dst_ip: '198.51.100.7', file_hash: hash, file_name: 'drop.exe' });
+    w.add({ ts: 2000, src_ip: '10.0.0.6', dst_ip: '198.51.100.8', file_hash: hash.toUpperCase(), file_name: 'drop2.exe' });
+    w.add({ ts: 3000, src_ip: '10.0.0.7', dst_ip: '198.51.100.9', file_hash: other, file_name: 'clean.bin' });
+    w.add({ ts: 4000, src_ip: '10.0.0.8', dst_ip: '198.51.100.10', file_hash: hash.slice(0, 32), file_name: 'partial.bin' });
+    w.flush();
+    refreshRowCount(db, ds.id);
+    addIntel(db, 'acme', { value: hash.toUpperCase(), note: 'known dropper' });
+
+    const res = scanIntel(db, 'acme', ds.id);
+    assert.equal(res.hits.length, 1);
+    const hit = res.hits[0];
+    assert.equal(hit.indicator, hash);
+    assert.equal(hit.kind, 'sha256');
+    assert.equal(hit.matched, hash);
+    assert.equal(hit.via, 'file-hash');
+    assert.equal(hit.count, 2);
+    assert.equal(hit.firstTs, 1000);
+    assert.equal(hit.lastTs, 2000);
+    assert.deepEqual(hit.clients, ['10.0.0.6', '10.0.0.5'].sort((a, b) => a.localeCompare(b)));
+
+    addIntel(db, 'acme', { value: other });
+    const all = scanIntel(db, 'acme', ds.id);
+    assert.equal(all.hits.filter((h) => h.via === 'file-hash').length, 2);
+    const noPartial = all.hits.find((h) => h.matched === hash.slice(0, 32));
+    assert.equal(noPartial, undefined);
+  });
+});
+
 test('scanIntel cross-checks DNS baseline hostnames against domain indicators', () => {
   withDb((db) => {
     const ds = createDataset(db, 'acme', 'dns-week');

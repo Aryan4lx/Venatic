@@ -1171,7 +1171,7 @@ function cmdIntelList(o: { tenant?: string; db?: string; json?: boolean }): void
       return;
     }
     if (!indicators.length) {
-      console.log(`no intel indicators for '${tenant}' - add one with: th intel-add -t ${tenant} <domain|ip|cidr>`);
+      console.log(`no intel indicators for '${tenant}' - add one with: th intel-add -t ${tenant} <domain|ip|cidr|sha256>`);
       return;
     }
     console.log(`intel indicators for '${tenant}' (${indicators.length}):\n`);
@@ -2064,10 +2064,10 @@ program
 
 program
   .command('intel-add')
-  .description('add a known-bad domain, IP or CIDR for a tenant (auto-detects kind)')
-  .argument('<value>', 'domain, IP or CIDR (domains match exact and subdomains)')
+  .description('add a known-bad domain, IP, CIDR or SHA-256 hash for a tenant (auto-detects kind)')
+  .argument('<value>', 'domain, IP, CIDR or SHA-256 hash (domains match exact and subdomains)')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
-  .option('--kind <kind>', 'force kind: domain, ip or cidr (default: auto-detect)')
+  .option('--kind <kind>', 'force kind: domain, ip, cidr or sha256 (default: auto-detect)')
   .option('--note <text>', 'note stored with the indicator')
   .option('--db <path>', 'database file (default: ~/.threathunt/threathunt.db)')
   .action((value: string, o: { tenant?: string; kind?: string; note?: string; db?: string }) => cmdIntelAdd(value, o));
@@ -2090,7 +2090,7 @@ program
 
 program
   .command('intel-import')
-  .description('bulk-import intel indicators from a text file (one domain, IP or CIDR per line; # comments ignored)')
+  .description('bulk-import intel indicators from a text file (one domain, IP, CIDR or SHA-256 hash per line; # comments ignored)')
   .argument('<file>', 'text file with one indicator per line')
   .requiredOption('-t, --tenant <name>', 'tenant (customer) name')
   .option('--note <text>', 'note stored with each imported indicator')

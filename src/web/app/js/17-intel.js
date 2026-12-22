@@ -6,7 +6,7 @@ function intelRowsHtml(hits) {
 function renderIntelHits(hits) {
   if (!hits?.length) return '';
   return huntSection(`Known-bad indicator hits (${hits.length})`, `
-    <p class="hint">traffic and DNS names matching this tenant's intel indicators: hostnames match exact and subdomains, IPs/CIDRs match source, destination and DNS answer records (T1071 / T1583). Verify shared infrastructure before escalating.</p>
+    <p class="hint">traffic and DNS names matching this tenant's intel indicators: hostnames match exact and subdomains, IPs/CIDRs match source, destination and DNS answer records, SHA-256 hashes match file_hash (T1071 / T1583). Verify shared infrastructure before escalating.</p>
     ${intelRowsHtml(hits)}`);
 }
 function renderIntelList(indicators) {

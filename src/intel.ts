@@ -1,10 +1,10 @@
-// Tenant known-bad intel indicators (domains, IPs, CIDRs) and cross-check scanning.
+// Tenant known-bad intel indicators (domains, IPs, CIDRs, SHA-256 hashes) and cross-check scanning.
 import type { DatabaseSync } from 'node:sqlite';
 import { isIP } from 'node:net';
 import { c } from './hunts.js';
 
-export type IntelKind = 'domain' | 'ip' | 'cidr';
-export type IntelVia = 'hostname' | 'dns-answer' | 'dst_ip' | 'src_ip';
+export type IntelKind = 'domain' | 'ip' | 'cidr' | 'sha256';
+export type IntelVia = 'hostname' | 'dns-answer' | 'dst_ip' | 'src_ip' | 'file-hash';
 
 export interface IntelIndicator {
   id: number;
@@ -168,18 +168,28 @@ function parseCidr(raw: string): ParsedCidr | null {
   return { version: ip.version, base: ip.value & mask, prefix };
 }
 
+export function normalizeHash(raw: string): string | null {
+  const s = (raw ?? '').trim();
+  return /^[0-9a-f]{64}$/i.test(s) ? s.toLowerCase() : null;
+}
+
 export function normalizeIntelValue(value: string, kind?: string): { kind: IntelKind; value: string } {
   const raw = (value ?? '').trim();
   if (!raw) throw new Error('indicator value is required');
   if (raw.length > 512) throw new Error('indicator value is too long (max 512 characters)');
   const explicit = (kind ?? '').trim().toLowerCase();
-  if (explicit && explicit !== 'domain' && explicit !== 'ip' && explicit !== 'cidr') {
-    throw new Error(`invalid kind '${kind}' - expected domain, ip or cidr`);
+  if (explicit && explicit !== 'domain' && explicit !== 'ip' && explicit !== 'cidr' && explicit !== 'sha256') {
+    throw new Error(`invalid kind '${kind}' - expected domain, ip, cidr or sha256`);
   }
   let detected: IntelKind;
   let normalized: string;
-  if (raw.includes('://')) throw new Error(`invalid indicator '${raw}' - expected a domain, IP or CIDR`);
-  if (raw.includes('/')) {
+  if (explicit === 'sha256') {
+    const hash = normalizeHash(raw);
+    if (!hash) throw new Error(`invalid SHA-256 hash '${raw}'`);
+    detected = 'sha256';
+    normalized = hash;
+  } else if (raw.includes('://')) throw new Error(`invalid indicator '${raw}' - expected a domain, IP, CIDR or SHA-256 hash`);
+  else if (raw.includes('/')) {
     const cidr = parseCidr(raw);
     if (!cidr) throw new Error(`invalid CIDR '${raw}'`);
     detected = 'cidr';
@@ -190,10 +200,16 @@ export function normalizeIntelValue(value: string, kind?: string): { kind: Intel
     detected = 'ip';
     normalized = formatIp(ip.version, ip.value);
   } else {
-    const domain = normalizeDomain(raw);
-    if (!domain) throw new Error(`invalid indicator '${raw}' - expected a domain, IP or CIDR`);
-    detected = 'domain';
-    normalized = domain;
+    const hash = normalizeHash(raw);
+    if (hash) {
+      detected = 'sha256';
+      normalized = hash;
+    } else {
+      const domain = normalizeDomain(raw);
+      if (!domain) throw new Error(`invalid indicator '${raw}' - expected a domain, IP, CIDR or SHA-256 hash`);
+      detected = 'domain';
+      normalized = domain;
+    }
   }
   if (explicit && explicit !== detected) throw new Error(`kind '${explicit}' does not match '${raw}' (detected ${detected})`);
   return { kind: detected, value: normalized };
@@ -255,6 +271,7 @@ interface CompiledIntel {
   domains: Map<string, IntelIndicator>;
   exactIps: Map<string, IntelIndicator>;
   cidrs: { ind: IntelIndicator; version: 4 | 6; base: bigint; prefix: number }[];
+  hashes: Map<string, IntelIndicator>;
 }
 
 function ipKey(version: 4 | 6, value: bigint): string {
@@ -262,13 +279,16 @@ function ipKey(version: 4 | 6, value: bigint): string {
 }
 
 function compileIntel(indicators: readonly IntelIndicator[]): CompiledIntel {
-  const compiled: CompiledIntel = { domains: new Map(), exactIps: new Map(), cidrs: [] };
+  const compiled: CompiledIntel = { domains: new Map(), exactIps: new Map(), cidrs: [], hashes: new Map() };
   for (const ind of indicators) {
     if (ind.kind === 'domain') {
       compiled.domains.set(ind.value, ind);
     } else if (ind.kind === 'ip') {
       const ip = parseIp(ind.value);
       if (ip) compiled.exactIps.set(ipKey(ip.version, ip.value), ind);
+    } else if (ind.kind === 'sha256') {
+      const hash = normalizeHash(ind.value);
+      if (hash) compiled.hashes.set(hash, ind);
     } else {
       const cidr = parseCidr(ind.value);
       if (cidr) compiled.cidrs.push({ ind, ...cidr });
@@ -450,6 +470,20 @@ export function scanIntel(db: DatabaseSync, tenant: string, datasetId: number, o
     const matched = formatIp(agg.parsed.version, agg.parsed.value);
     for (const ind of matchIp(compiled, agg.parsed)) pushHit(ind, matched, 'dns-answer', agg, []);
   }
+  if (compiled.hashes.size) {
+    const hashRows = db
+      .prepare("SELECT LOWER(file_hash) AS hash, COUNT(*) AS n, MIN(ts) AS firstTs, MAX(ts) AS lastTs FROM events WHERE dataset_id = ? AND file_hash IS NOT NULL AND TRIM(file_hash) <> '' GROUP BY LOWER(file_hash)")
+      .all(datasetId) as Row[];
+    const clientStmt = db.prepare("SELECT src_ip, COUNT(*) AS n FROM events WHERE dataset_id = ? AND LOWER(file_hash) = ? AND src_ip IS NOT NULL AND TRIM(src_ip) <> '' GROUP BY src_ip ORDER BY n DESC, src_ip LIMIT 5");
+    for (const row of hashRows) {
+      const hash = String(row.hash ?? '').trim().toLowerCase();
+      const ind = compiled.hashes.get(hash);
+      if (!ind) continue;
+      const agg: Agg = { count: Number(row.n), firstTs: numOrNull(row.firstTs), lastTs: numOrNull(row.lastTs), raws: new Set([hash]) };
+      const clients = (clientStmt.all(datasetId, hash) as Row[]).map((r) => String(r.src_ip));
+      pushHit(ind, hash, 'file-hash', agg, clients);
+    }
+  }
   return result(hits);
 }
 
@@ -461,7 +495,7 @@ export function renderIntel(scan: IntelScanResult, o: { json?: boolean }): void 
   if (o.json) return void console.log(JSON.stringify(scan.hits, null, 2));
   console.log(`intel cross-check: ${scan.indicatorCount} indicator(s), ${scan.hits.length} hit(s)\n`);
   if (!scan.indicatorCount) {
-    console.log('no intel indicators configured for this tenant - add one with: th intel-add -t <tenant> <domain|ip|cidr>');
+    console.log('no intel indicators configured for this tenant - add one with: th intel-add -t <tenant> <domain|ip|cidr|sha256>');
     return;
   }
   if (!scan.hits.length) {
