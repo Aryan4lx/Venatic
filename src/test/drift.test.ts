@@ -277,6 +277,8 @@ test('hour-spike compares same UTC hour against learned per-day rate', () => {
     const r = tenantDrift(db, 'acme');
     const spikes = byKind(r.findings, 'hour-spike');
     assert.ok(spikes.some((f) => f.subject === '10.7.0.7' && f.score === 60 && /10:00 UTC/.test(f.detail)), JSON.stringify(spikes));
+    const row = db.prepare(`SELECT stats FROM netbase WHERE tenant = 'acme' AND kind = 'host' AND key = '10.7.0.7'`).get() as { stats: string };
+    assert.equal((JSON.parse(row.stats) as { days: string[] }).days.length, 5);
   });
 });
 

@@ -45,14 +45,16 @@ function loadLearned(db: DatabaseSync, tenant: string): {
   const hosts = new Map<string, HostStats>();
   for (const r of db.prepare(`SELECT key, stats, first_ts, last_ts FROM netbase WHERE tenant = ? AND kind = 'host'`).all(tenant) as { key: string; stats: string; first_ts: number | null; last_ts: number | null }[]) {
     try {
-      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown; hours?: Record<string, number> };
-      // learned calendar span: baseline days over which the host hour counts accrued
+      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown; hours?: Record<string, number>; days?: unknown };
+      // active UTC days baseline accrued over (distinct dates); legacy rows without
+      // days fall back to the calendar span
       const spanMs = r.first_ts !== null && r.last_ts !== null ? Number(r.last_ts) - Number(r.first_ts) : 0;
+      const activeDays = Array.isArray(s.days) && s.days.length > 0 ? new Set(s.days.map(String)).size : Math.max(1, Math.ceil(spanMs / 86_400_000));
       hosts.set(r.key, {
         conns: Number(s.conns ?? 0),
         bytesSum: Number(s.bytesSum ?? 0),
         hours: s.hours ?? {},
-        spanDays: Math.max(1, Math.ceil(spanMs / 86_400_000)),
+        spanDays: activeDays,
       });
     } catch {
       // corrupted learned stats: treat host as unlearned

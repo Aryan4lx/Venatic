@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 // dataset is folded exactly once. tenantDrift reads this to tell "learned normal"
 // from "first time seen".
 
-type HostStats = { conns: number; asSrc: number; asDst: number; ports: Record<string, number>; hours?: Record<string, number>; bytesSum: number };
+type HostStats = { conns: number; asSrc: number; asDst: number; ports: Record<string, number>; hours?: Record<string, number>; days?: string[]; bytesSum: number };
 type CountStats = { conns: number };
 type AnyStats = HostStats | CountStats;
 
@@ -46,6 +46,11 @@ function addStats(kind: string, into: AnyStats, delta: AnyStats): void {
     for (const [port, n] of Object.entries(d.ports ?? {})) h.ports[port] = (h.ports[port] ?? 0) + n;
     h.hours = h.hours ?? {};
     for (const [hour, n] of Object.entries(d.hours ?? {})) h.hours[hour] = (h.hours[hour] ?? 0) + n;
+    if (d.days && d.days.length > 0) {
+      const set = new Set(h.days ?? []);
+      for (const day of d.days) set.add(day);
+      h.days = [...set].sort((a, b) => a.localeCompare(b));
+    }
   } else {
     (into as CountStats).conns += (delta as CountStats).conns;
   }
@@ -73,6 +78,7 @@ const mergeMax = (a: number | null, b: number | null): number | null => mergeTs(
 
 interface Scan {
   hosts: Map<string, HostStats>;
+  hostDays: Map<string, Set<string>>;
   pairs: Map<string, CountStats>;
   names: Map<string, CountStats>;
   hours: Map<string, CountStats>;
@@ -82,6 +88,7 @@ interface Scan {
 function scanRows(rows: ScanRow[]): Scan {
   const scan: Scan = {
     hosts: new Map(),
+    hostDays: new Map(),
     pairs: new Map(),
     names: new Map(),
     hours: new Map(),
@@ -115,6 +122,13 @@ function scanRows(rows: ScanRow[]): Scan {
         const hour = String(new Date(r.ts).getUTCHours());
         h.hours = h.hours ?? {};
         h.hours[hour] = (h.hours[hour] ?? 0) + 1;
+        const day = new Date(r.ts).toISOString().slice(0, 10);
+        let daySet = scan.hostDays.get(ip);
+        if (!daySet) {
+          daySet = new Set();
+          scan.hostDays.set(ip, daySet);
+        }
+        daySet.add(day);
       }
       h.bytesSum += bytes;
       bumpTs(scan.bounds, 'host', ip, r.ts);
@@ -207,6 +221,10 @@ export function foldDatasets(db: DatabaseSync, tenant: string, excludeDatasetId?
       for (const [key, delta] of map) {
         const existing = merge.get(tenant, kind, key) as { stats: string; first_ts: number | null; last_ts: number | null } | undefined;
         const stats = parseStats(kind, existing?.stats);
+        if (kind === 'host') {
+          const daySet = scan.hostDays.get(key);
+          if (daySet) (delta as HostStats).days = [...daySet];
+        }
         addStats(kind, stats, delta);
         const b = scan.bounds.get(kind + '|' + key);
         const first = mergeMin(existing?.first_ts ?? null, b?.first ?? null);
