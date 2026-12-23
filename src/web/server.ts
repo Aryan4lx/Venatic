@@ -146,14 +146,19 @@ async function readBody(req: IncomingMessage): Promise<string> {
   }
   const chunks: Buffer[] = [];
   let total = 0;
+  let over = false;
+  // keep consuming after the cap is hit: an async-iterator throw here destroys the
+  // request stream and resets a keep-alive socket before the 413 reaches the client
   for await (const c of req) {
     total += (c as Buffer).length;
     if (total > MAX_JSON_BODY_BYTES) {
-      req.resume(); // drain the rest so the 413 response leaves the keep-alive connection clean
-      throw httpErr(413, 'request body exceeds the 2 MB limit');
+      over = true;
+      chunks.length = 0;
+      continue;
     }
     chunks.push(c as Buffer);
   }
+  if (over) throw httpErr(413, 'request body exceeds the 2 MB limit');
   return Buffer.concat(chunks).toString('utf8');
 }
 
@@ -206,17 +211,22 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
   let wsErr: unknown;
   ws.on('error', (e) => { wsErr = e; });
   let total = 0;
+  let over = false;
   try {
+    // drain past the cap instead of throwing mid-iteration, which would reset the socket
     for await (const chunk of req) {
       total += (chunk as Buffer).length;
       if (total > cap) {
-        req.resume(); // drain the rest so the 413 response leaves the keep-alive connection clean
-        const err = new Error(`file exceeds the ${capMb} MB staging cap`) as Error & { statusCode?: number };
-        err.statusCode = 413;
-        throw err;
+        over = true;
+        continue;
       }
       ws.write(chunk as Buffer);
       if (wsErr) throw wsErr;
+    }
+    if (over) {
+      const err = new Error(`file exceeds the ${capMb} MB staging cap`) as Error & { statusCode?: number };
+      err.statusCode = 413;
+      throw err;
     }
   } catch (err) {
     try { rmSync(target, { force: true }); } catch { /* staged copy cleanup is best-effort */ }
