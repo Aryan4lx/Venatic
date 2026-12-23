@@ -282,6 +282,40 @@ test('hour-spike compares same UTC hour against learned per-day rate', () => {
   });
 });
 
+test('port-entropy flags port concentration and diversification against learned spread', () => {
+  withTempDb((db) => {
+    const base = eventsDataset(db, 'base-ports');
+    // 10.0.0.21 learned on 4 ports evenly (2 bits); 10.0.0.22 learned on 2 ports (1 bit)
+    for (let i = 0; i < 24; i++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5, 10, i, 0), src_ip: '10.0.0.21', dst_ip: '10.0.0.9', dst_port: [80, 443, 8080, 8443][i % 4] });
+    }
+    for (let i = 0; i < 24; i++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5, 10, i, 0), src_ip: '10.0.0.22', dst_ip: '10.0.0.9', dst_port: [80, 443][i % 2] });
+    }
+    const subject = eventsDataset(db, 'subject-ports');
+    // concentration: 10 conns all on 443 (0 bits) -> delta 2 bits
+    for (let i = 0; i < 10; i++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, i, 0), src_ip: '10.0.0.21', dst_ip: '10.0.0.9', dst_port: 443 });
+    }
+    // narrow learned spread (1 bit): drop to one port is under the 2-bit floor
+    for (let i = 0; i < 10; i++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, i, 0), src_ip: '10.0.0.22', dst_ip: '10.0.0.9', dst_port: 443 });
+    }
+    // diversification: learned 4 ports, subject sweeps 12 ports on the same peer
+    for (let i = 0; i < 16; i++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 11, i, 0), src_ip: '10.0.0.23', dst_ip: '10.0.0.9', dst_port: 4000 + i });
+    }
+    for (let i = 0; i < 24; i++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5, 10, i, 0), src_ip: '10.0.0.23', dst_ip: '10.0.0.9', dst_port: [80, 443, 8080, 8443][i % 4] });
+    }
+    const r = tenantDrift(db, 'acme');
+    const f = byKind(r.findings, 'port-entropy');
+    assert.ok(f.some((x) => x.subject === '10.0.0.21' && x.score === 50 && /concentrated/.test(x.detail)), JSON.stringify(f));
+    assert.ok(f.some((x) => x.subject === '10.0.0.23' && /diversified/.test(x.detail)), JSON.stringify(f));
+    assert.ok(!f.some((x) => x.subject === '10.0.0.22'), 'narrow learned spread must stay under the entropy floor');
+  });
+});
+
 test('self-pair (src == dst) never becomes a permanent new-pair', () => {
   withTempDb((db) => {
     makeBaseline(db);

@@ -8,7 +8,7 @@ import { latestDataset } from './store.js';
 // inventory context so "new server rollout" reads differently from "unknown box".
 
 export interface DriftFinding {
-  kind: 'new-host' | 'new-pair' | 'new-name' | 'off-hours' | 'volume-spike' | 'fanout-spike' | 'hour-spike';
+  kind: 'new-host' | 'new-pair' | 'new-name' | 'off-hours' | 'volume-spike' | 'fanout-spike' | 'hour-spike' | 'port-entropy';
   subject: string;
   score: number;
   detail: string;
@@ -20,7 +20,7 @@ export interface DriftResult {
   findings: DriftFinding[];
 }
 
-const SCORES = { 'new-host': 70, 'new-pair': 55, 'new-name': 45, 'off-hours': 60, 'volume-spike': 65, 'fanout-spike': 65, 'hour-spike': 60 } as const;
+const SCORES = { 'new-host': 70, 'new-pair': 55, 'new-name': 45, 'off-hours': 60, 'volume-spike': 65, 'fanout-spike': 65, 'hour-spike': 60, 'port-entropy': 50 } as const;
 const VOLUME_RATIO = 3;
 const FANOUT_RATIO = 3;
 const VOLUME_MIN_BASE_CONNS = 10;
@@ -31,9 +31,26 @@ const OFF_HOURS_SHARE = 0.01;
 const HOUR_RATIO = 3;
 const HOUR_MIN_BASE_DAYS = 3;
 const HOUR_MIN_SEEN = 5;
+const PORT_MIN_LEARNED_CONNS = 20;
+const PORT_MIN_SEEN_CONNS = 10;
+const PORT_ENTROPY_DELTA = 1; // bits of change vs learned distribution
+const PORT_ENTROPY_MIN = 2; // bits; a learned or seen spread this broad makes a 1-bit shift meaningful
 const MAX_FINDINGS = 50;
 
-type HostStats = { conns: number; bytesSum: number; hours?: Record<string, number>; spanDays: number };
+type HostStats = { conns: number; bytesSum: number; hours?: Record<string, number>; ports?: Record<string, number>; spanDays: number };
+
+function distributionEntropy(counts: Record<string, number>): number {
+  let total = 0;
+  for (const n of Object.values(counts)) total += n;
+  if (total <= 0) return 0;
+  let h = 0;
+  for (const n of Object.values(counts)) {
+    if (n <= 0) continue;
+    const p = n / total;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
 
 function loadLearned(db: DatabaseSync, tenant: string): {
   hosts: Map<string, HostStats>;
@@ -45,7 +62,7 @@ function loadLearned(db: DatabaseSync, tenant: string): {
   const hosts = new Map<string, HostStats>();
   for (const r of db.prepare(`SELECT key, stats, first_ts, last_ts FROM netbase WHERE tenant = ? AND kind = 'host'`).all(tenant) as { key: string; stats: string; first_ts: number | null; last_ts: number | null }[]) {
     try {
-      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown; hours?: Record<string, number>; days?: unknown };
+      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown; hours?: Record<string, number>; ports?: Record<string, number>; days?: unknown };
       // active UTC days baseline accrued over (distinct dates); legacy rows without
       // days fall back to the calendar span
       const spanMs = r.first_ts !== null && r.last_ts !== null ? Number(r.last_ts) - Number(r.first_ts) : 0;
@@ -54,6 +71,7 @@ function loadLearned(db: DatabaseSync, tenant: string): {
         conns: Number(s.conns ?? 0),
         bytesSum: Number(s.bytesSum ?? 0),
         hours: s.hours ?? {},
+        ports: s.ports ?? {},
         spanDays: activeDays,
       });
     } catch {
@@ -133,14 +151,14 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
   };
 
   // single pass over the subject dataset
-  const seen = new Map<string, { conns: number; bytesSum: number; peers: Set<string> }>();
+  const seen = new Map<string, { conns: number; bytesSum: number; peers: Set<string>; ports: Record<string, number> }>();
   const seenPairs = new Set<string>();
   const seenNames = new Set<string>();
   const hourCounts = new Map<string, number>();
   const seenHourDay = new Map<string, number>(); // ip|hour|day -> conns
   const rows = db
-    .prepare(`SELECT ts, src_ip, dst_ip, dst_host, bytes_sent, bytes_recv FROM events WHERE dataset_id = ?`)
-    .all(newest.id) as { ts: number | null; src_ip: string | null; dst_ip: string | null; dst_host: string | null; bytes_sent: number | null; bytes_recv: number | null }[];
+    .prepare(`SELECT ts, src_ip, dst_ip, dst_port, dst_host, bytes_sent, bytes_recv FROM events WHERE dataset_id = ?`)
+    .all(newest.id) as { ts: number | null; src_ip: string | null; dst_ip: string | null; dst_port: number | null; dst_host: string | null; bytes_sent: number | null; bytes_recv: number | null }[];
   for (const r of rows) {
     const bytes = (r.bytes_sent ?? 0) + (r.bytes_recv ?? 0);
     const hourKey = r.ts !== null ? String(new Date(r.ts).getUTCHours()) : null;
@@ -148,11 +166,15 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     const touch = (ip: string): void => {
       let h = seen.get(ip);
       if (!h) {
-        h = { conns: 0, bytesSum: 0, peers: new Set() };
+        h = { conns: 0, bytesSum: 0, peers: new Set(), ports: {} };
         seen.set(ip, h);
       }
       h.conns += 1;
       h.bytesSum += bytes;
+      if (r.dst_port !== null) {
+        const port = String(r.dst_port);
+        h.ports[port] = (h.ports[port] ?? 0) + 1;
+      }
       if (hourKey !== null && dayKey !== null) {
         const key = `${ip}|${hourKey}|${dayKey}`;
         seenHourDay.set(key, (seenHourDay.get(key) ?? 0) + 1);
@@ -196,6 +218,18 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     const basePeers = learnedPeers.get(ip) ?? 0;
     if (basePeers >= FANOUT_MIN_BASE_PEERS && s.peers.size > FANOUT_RATIO * basePeers) {
       push('fanout-spike', ip, `talked to ${s.peers.size} hosts vs learned ${basePeers} (${FANOUT_RATIO.toFixed(1)}x gate); ${ctxFor(ip)}`);
+    }
+    const basePorts = base?.ports ?? {};
+    const learnedPortConns = Object.values(basePorts).reduce((a, b) => a + b, 0);
+    const seenPortConns = Object.values(s.ports).reduce((a, b) => a + b, 0);
+    if (base && learnedPortConns >= PORT_MIN_LEARNED_CONNS && seenPortConns >= PORT_MIN_SEEN_CONNS) {
+      const hLearned = distributionEntropy(basePorts);
+      const hSeen = distributionEntropy(s.ports);
+      const delta = hSeen - hLearned;
+      if (Math.abs(delta) >= PORT_ENTROPY_DELTA && Math.max(hLearned, hSeen) >= PORT_ENTROPY_MIN) {
+        const dir = delta < 0 ? 'concentrated' : 'diversified';
+        push('port-entropy', ip, `destination-port entropy ${hSeen.toFixed(2)} vs learned ${hLearned.toFixed(2)} bits (${dir}); ${ctxFor(ip)}`);
+      }
     }
   }
   for (const key of seenPairs) {
