@@ -282,6 +282,70 @@ test('hour-spike compares same UTC hour against learned per-day rate', () => {
   });
 });
 
+test('hour-spike judges weekday and weekend activity against their own day-class baseline', () => {
+  withTempDb((db) => {
+    const base = eventsDataset(db, 'base-two-weeks');
+    // 10 weekdays (2026-01-05..16) 20 conns at 09:00 UTC, 4 weekend days 20 conns at 14:00 UTC
+    for (const ip of ['10.7.0.7', '10.7.0.8', '10.7.0.9']) {
+      for (let d = 0; d < 10; d++) {
+        for (let i = 0; i < 20; i++) insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5 + d, 9, i, 0), src_ip: ip, dst_ip: '10.7.0.5', dst_port: 443 });
+      }
+      for (const day of [10, 11, 17, 18]) {
+        for (let i = 0; i < 20; i++) insertEvent(db, base.id, { ts: Date.UTC(2026, 0, day, 14, i, 0), src_ip: ip, dst_ip: '10.7.0.5', dst_port: 443 });
+      }
+    }
+    const subject = eventsDataset(db, 'subject-week');
+    // normal weekend volume: 20 conns at 14:00 on a Saturday matches the weekend rate (20/day)
+    for (let i = 0; i < 20; i++) insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 24, 14, i, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.5', dst_port: 443 });
+    // weekend spike: 80 conns vs learned weekend rate
+    for (let i = 0; i < 80; i++) insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 25, 14, i % 60, i / 60 | 0), src_ip: '10.7.0.8', dst_ip: '10.7.0.5', dst_port: 443 });
+    // weekday spike: 80 conns vs learned weekday rate
+    for (let i = 0; i < 80; i++) insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 19, 9, i % 60, i / 60 | 0), src_ip: '10.7.0.9', dst_ip: '10.7.0.5', dst_port: 443 });
+    const spikes = byKind(tenantDrift(db, 'acme').findings, 'hour-spike');
+    assert.ok(!spikes.some((f) => f.subject === '10.7.0.7'), 'normal weekend volume must not fire against a diluted all-days baseline');
+    assert.ok(spikes.some((f) => f.subject === '10.7.0.8' && /weekend/.test(f.detail)), JSON.stringify(spikes));
+    assert.ok(spikes.some((f) => f.subject === '10.7.0.9' && /weekday/.test(f.detail)), JSON.stringify(spikes));
+  });
+});
+
+test('hour-spike flags activity on a day class the host never showed', () => {
+  withTempDb((db) => {
+    const base = eventsDataset(db, 'base-weekdays');
+    for (const ip of ['10.7.0.7', '10.7.0.8']) {
+      for (let d = 0; d < 5; d++) {
+        for (let i = 0; i < 10; i++) insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5 + d, 10, i, 0), src_ip: ip, dst_ip: '10.7.0.9', dst_port: 445 });
+      }
+    }
+    const subject = eventsDataset(db, 'subject-saturday');
+    for (let i = 0; i < 6; i++) insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 10, 10, i, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445 });
+    for (let i = 0; i < 4; i++) insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 10, 10, i, 0), src_ip: '10.7.0.8', dst_ip: '10.7.0.9', dst_port: 445 });
+    const spikes = byKind(tenantDrift(db, 'acme').findings, 'hour-spike');
+    assert.ok(spikes.some((f) => f.subject === '10.7.0.7' && /never active on weekends/.test(f.detail)), JSON.stringify(spikes));
+    assert.ok(!spikes.some((f) => f.subject === '10.7.0.8'), 'below the 5-conn floor must stay quiet');
+  });
+});
+
+test('hour-spike falls back to the combined baseline for legacy learned rows', () => {
+  withTempDb((db) => {
+    const base = eventsDataset(db, 'base-legacy');
+    for (let d = 0; d < 5; d++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5 + d, 10, 0, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445 });
+    }
+    const subject = eventsDataset(db, 'subject-legacy');
+    for (let i = 0; i < 6; i++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, i, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445 });
+    }
+    tenantDrift(db, 'acme'); // folds base-legacy, storing the day-class split
+    const row = db.prepare(`SELECT stats FROM netbase WHERE tenant = 'acme' AND kind = 'host' AND key = '10.7.0.7'`).get() as { stats: string };
+    const stats = JSON.parse(row.stats) as Record<string, unknown>;
+    delete stats.weekdayHours;
+    delete stats.weekendHours;
+    db.prepare(`UPDATE netbase SET stats = ? WHERE tenant = 'acme' AND kind = 'host' AND key = '10.7.0.7'`).run(JSON.stringify(stats));
+    const spikes = byKind(tenantDrift(db, 'acme').findings, 'hour-spike');
+    assert.ok(spikes.some((f) => f.subject === '10.7.0.7' && f.score === 60), JSON.stringify(spikes));
+  });
+});
+
 test('port-entropy flags port concentration and diversification against learned spread', () => {
   withTempDb((db) => {
     const base = eventsDataset(db, 'base-ports');

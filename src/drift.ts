@@ -39,7 +39,12 @@ const BURST_RATIO = 3;
 const BURST_MIN_NEW_PAIRS = 5;
 const MAX_FINDINGS = 50;
 
-type HostStats = { conns: number; bytesSum: number; hours?: Record<string, number>; ports?: Record<string, number>; spanDays: number };
+type HostStats = { conns: number; bytesSum: number; hours?: Record<string, number>; weekdayHours?: Record<string, number>; weekendHours?: Record<string, number>; ports?: Record<string, number>; spanDays: number; weekdayDays: number; weekendDays: number };
+
+const isWeekendDay = (day: string): boolean => {
+  const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
+  return dow === 0 || dow === 6;
+};
 
 function distributionEntropy(counts: Record<string, number>): number {
   let total = 0;
@@ -64,17 +69,27 @@ function loadLearned(db: DatabaseSync, tenant: string): {
   const hosts = new Map<string, HostStats>();
   for (const r of db.prepare(`SELECT key, stats, first_ts, last_ts FROM netbase WHERE tenant = ? AND kind = 'host'`).all(tenant) as { key: string; stats: string; first_ts: number | null; last_ts: number | null }[]) {
     try {
-      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown; hours?: Record<string, number>; ports?: Record<string, number>; days?: unknown };
+      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown; hours?: Record<string, number>; weekdayHours?: Record<string, number>; weekendHours?: Record<string, number>; ports?: Record<string, number>; days?: unknown };
       // active UTC days baseline accrued over (distinct dates); legacy rows without
       // days fall back to the calendar span
       const spanMs = r.first_ts !== null && r.last_ts !== null ? Number(r.last_ts) - Number(r.first_ts) : 0;
-      const activeDays = Array.isArray(s.days) && s.days.length > 0 ? new Set(s.days.map(String)).size : Math.max(1, Math.ceil(spanMs / 86_400_000));
+      const days = Array.isArray(s.days) ? [...new Set(s.days.map(String))] : [];
+      let weekdayDays = 0;
+      let weekendDays = 0;
+      for (const day of days) {
+        if (isWeekendDay(day)) weekendDays++;
+        else weekdayDays++;
+      }
+      const activeDays = days.length > 0 ? days.length : Math.max(1, Math.ceil(spanMs / 86_400_000));
       hosts.set(r.key, {
         conns: Number(s.conns ?? 0),
         bytesSum: Number(s.bytesSum ?? 0),
         hours: s.hours ?? {},
+        ...(s.weekdayHours && s.weekendHours ? { weekdayHours: s.weekdayHours, weekendHours: s.weekendHours } : {}),
         ports: s.ports ?? {},
         spanDays: activeDays,
+        weekdayDays,
+        weekendDays,
       });
     } catch {
       // corrupted learned stats: treat host as unlearned
@@ -279,18 +294,38 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     }
   }
   // same-hour-of-day baseline: a host's volume in one hour on one day vs its learned
-  // per-day rate for that same UTC hour (hour-share alone would flag every normal hour
-  // as off-hours on a 24/7 host)
+  // per-day rate for that same UTC hour, split by day class (weekday vs weekend) so a
+  // weekend routine is not judged against weekday volume and vice versa
   for (const [key, n] of seenHourDay) {
     const [ip, hour, day] = key.split('|');
     if (!isPrivateV4(ip)) continue;
     const base = learned.hosts.get(ip);
     if (!base || base.spanDays < HOUR_MIN_BASE_DAYS) continue;
-    const baseHour = base.hours?.[hour] ?? 0;
+    const weekend = isWeekendDay(day);
+    const classLabel = weekend ? 'weekend' : 'weekday';
+    let baseHour: number;
+    let classDays: number;
+    if (base.weekdayHours && base.weekendHours) {
+      classDays = weekend ? base.weekendDays : base.weekdayDays;
+      if (classDays === 0) {
+        // never active on this day class in the learned baseline: any burst is new behavior
+        if (n >= HOUR_MIN_SEEN) {
+          push('hour-spike', ip, `${n} conns on ${day} at ${hour.padStart(2, '0')}:00 UTC; host never active on ${classLabel}s in learned baseline (${base.spanDays} learned days); ${ctxFor(ip)}`);
+        }
+        continue;
+      }
+      if (classDays < HOUR_MIN_BASE_DAYS) continue;
+      baseHour = (weekend ? base.weekendHours : base.weekdayHours)[hour] ?? 0;
+    } else {
+      // legacy learned rows without the day-class split
+      classDays = base.spanDays;
+      baseHour = base.hours?.[hour] ?? 0;
+    }
     if (baseHour <= 0) continue;
-    const expectedPerDay = baseHour / base.spanDays;
+    const expectedPerDay = baseHour / classDays;
     if (n >= HOUR_MIN_SEEN && n > HOUR_RATIO * expectedPerDay) {
-      push('hour-spike', ip, `${n} conns on ${day} at ${hour.padStart(2, '0')}:00 UTC vs learned ${expectedPerDay.toFixed(1)}/day (${HOUR_RATIO.toFixed(1)}x gate over ${base.spanDays} days); ${ctxFor(ip)}`);
+      const scope = base.weekdayHours && base.weekendHours ? `${classLabel} ` : '';
+      push('hour-spike', ip, `${n} conns on ${day} at ${hour.padStart(2, '0')}:00 UTC vs learned ${expectedPerDay.toFixed(1)}/day (${HOUR_RATIO.toFixed(1)}x gate over ${classDays} ${scope}days); ${ctxFor(ip)}`);
     }
   }
 

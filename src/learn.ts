@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 // dataset is folded exactly once. tenantDrift reads this to tell "learned normal"
 // from "first time seen".
 
-type HostStats = { conns: number; asSrc: number; asDst: number; ports: Record<string, number>; hours?: Record<string, number>; days?: string[]; bytesSum: number };
+type HostStats = { conns: number; asSrc: number; asDst: number; ports: Record<string, number>; hours?: Record<string, number>; weekdayHours?: Record<string, number>; weekendHours?: Record<string, number>; days?: string[]; bytesSum: number };
 type CountStats = { conns: number };
 type AnyStats = HostStats | CountStats;
 
@@ -20,7 +20,7 @@ type ScanRow = {
 };
 
 const zeroStats = (kind: string): AnyStats =>
-  kind === 'host' ? { conns: 0, asSrc: 0, asDst: 0, ports: {}, hours: {}, bytesSum: 0 } : { conns: 0 };
+  kind === 'host' ? { conns: 0, asSrc: 0, asDst: 0, ports: {}, hours: {}, weekdayHours: {}, weekendHours: {}, bytesSum: 0 } : { conns: 0 };
 
 function parseStats(kind: string, raw: string | undefined): AnyStats {
   if (raw !== undefined) {
@@ -46,6 +46,10 @@ function addStats(kind: string, into: AnyStats, delta: AnyStats): void {
     for (const [port, n] of Object.entries(d.ports ?? {})) h.ports[port] = (h.ports[port] ?? 0) + n;
     h.hours = h.hours ?? {};
     for (const [hour, n] of Object.entries(d.hours ?? {})) h.hours[hour] = (h.hours[hour] ?? 0) + n;
+    for (const key of ['weekdayHours', 'weekendHours'] as const) {
+      const into = (h[key] = h[key] ?? {});
+      for (const [hour, n] of Object.entries(d[key] ?? {})) into[hour] = (into[hour] ?? 0) + n;
+    }
     if (d.days && d.days.length > 0) {
       const set = new Set(h.days ?? []);
       for (const day of d.days) set.add(day);
@@ -97,7 +101,7 @@ function scanRows(rows: ScanRow[]): Scan {
   const host = (ip: string): HostStats => {
     let h = scan.hosts.get(ip);
     if (!h) {
-      h = { conns: 0, asSrc: 0, asDst: 0, ports: {}, hours: {}, bytesSum: 0 };
+      h = { conns: 0, asSrc: 0, asDst: 0, ports: {}, hours: {}, weekdayHours: {}, weekendHours: {}, bytesSum: 0 };
       scan.hosts.set(ip, h);
     }
     return h;
@@ -119,10 +123,14 @@ function scanRows(rows: ScanRow[]): Scan {
         h.ports[p] = (h.ports[p] ?? 0) + 1;
       }
       if (r.ts !== null) {
-        const hour = String(new Date(r.ts).getUTCHours());
+        const d = new Date(r.ts);
+        const hour = String(d.getUTCHours());
+        const dow = d.getUTCDay();
         h.hours = h.hours ?? {};
         h.hours[hour] = (h.hours[hour] ?? 0) + 1;
-        const day = new Date(r.ts).toISOString().slice(0, 10);
+        const bucket = dow === 0 || dow === 6 ? (h.weekendHours = h.weekendHours ?? {}) : (h.weekdayHours = h.weekdayHours ?? {});
+        bucket[hour] = (bucket[hour] ?? 0) + 1;
+        const day = d.toISOString().slice(0, 10);
         let daySet = scan.hostDays.get(ip);
         if (!daySet) {
           daySet = new Set();
