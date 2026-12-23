@@ -242,11 +242,11 @@ function countFindings(payload: unknown): { dataset: string; total: number; skip
 export function recordScheduleFailure(db: DatabaseSync, tenant: string, scheduleId: number, at: string, message: string): boolean {
   ensureTables(db);
   const row = db.prepare('SELECT hunt, label FROM hunt_schedules WHERE tenant = ? AND id = ?').get(tenant, scheduleId) as { hunt?: unknown; label?: unknown } | undefined;
-  const res = db.prepare(
+  if (!row) return false;
+  recordScheduleRun(db, scheduleId, tenant, at, 'error', null, null, message);
+  db.prepare(
     "UPDATE hunt_schedules SET last_run_at = ?, last_status = 'error', last_dataset = NULL, last_total = NULL, last_message = ? WHERE tenant = ? AND id = ?",
   ).run(at, message, tenant, scheduleId);
-  if (Number(res.changes) <= 0) return false;
-  recordScheduleRun(db, scheduleId, tenant, at, 'error', null, null, message);
   recordActivity(db, {
     tenant,
     kind: 'schedule',
@@ -284,9 +284,10 @@ export async function runSchedule(db: DatabaseSync, dbPath: string, id: number, 
     const payload = await huntPayload(db, dbPath, before.tenant, q);
     const { dataset, total, skipped } = countFindings(payload);
     const message = `${total} finding${total === 1 ? '' : 's'}${dataset ? ` in ${dataset}` : ''}`;
+    // record the history row first so a poller that sees last_run_at never misses the run
+    recordScheduleRun(db, id, before.tenant, at, 'ok', dataset || null, total, message);
     db.prepare("UPDATE hunt_schedules SET last_run_at = ?, last_status = 'ok', last_dataset = ?, last_total = ?, last_message = ? WHERE id = ?")
       .run(at, dataset || null, total, message, id);
-    recordScheduleRun(db, id, before.tenant, at, 'ok', dataset || null, total, message);
     recordActivity(db, {
       tenant: before.tenant,
       kind: 'schedule',
@@ -303,9 +304,9 @@ export async function runSchedule(db: DatabaseSync, dbPath: string, id: number, 
     return { ok: true, schedule: after };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
+    recordScheduleRun(db, id, before.tenant, at, 'error', null, null, error);
     db.prepare("UPDATE hunt_schedules SET last_run_at = ?, last_status = 'error', last_dataset = NULL, last_total = NULL, last_message = ? WHERE id = ?")
       .run(at, error, id);
-    recordScheduleRun(db, id, before.tenant, at, 'error', null, null, error);
     recordActivity(db, {
       tenant: before.tenant,
       kind: 'schedule',

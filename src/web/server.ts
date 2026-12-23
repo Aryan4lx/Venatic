@@ -149,7 +149,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
   for await (const c of req) {
     total += (c as Buffer).length;
     if (total > MAX_JSON_BODY_BYTES) {
-      req.pause();
+      req.resume(); // drain the rest so the 413 response leaves the keep-alive connection clean
       throw httpErr(413, 'request body exceeds the 2 MB limit');
     }
     chunks.push(c as Buffer);
@@ -210,7 +210,7 @@ async function handleStage(req: IncomingMessage, o: ServeOpts, url: URL): Promis
     for await (const chunk of req) {
       total += (chunk as Buffer).length;
       if (total > cap) {
-        req.pause(); // stop consuming; the 413 below must reach the client before the socket dies
+        req.resume(); // drain the rest so the 413 response leaves the keep-alive connection clean
         const err = new Error(`file exceeds the ${capMb} MB staging cap`) as Error & { statusCode?: number };
         err.statusCode = 413;
         throw err;
