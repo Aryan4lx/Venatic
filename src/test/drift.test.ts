@@ -316,6 +316,39 @@ test('port-entropy flags port concentration and diversification against learned 
   });
 });
 
+test('new-pair-burst flags a host contacting many never-seen peers vs its learned rate', () => {
+  withTempDb((db) => {
+    const base = eventsDataset(db, 'base-burst');
+    // 10.0.0.31: 4 learned external pairs over 5 days (0.8/day)
+    for (let d = 0; d < 4; d++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5 + d, 10, 0, 0), src_ip: '10.0.0.31', dst_ip: `203.0.113.${10 + d}`, dst_port: 443 });
+    }
+    // 10.0.0.32: 30 learned pairs in a single day (30/day) - 6 new pairs must not fire
+    for (let i = 0; i < 30; i++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5, 10, i, 0), src_ip: '10.0.0.32', dst_ip: `203.0.113.${100 + i}`, dst_port: 443 });
+    }
+    // 10.0.0.33: same 0.8/day rate, used for the below-floor case
+    for (let d = 0; d < 4; d++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5 + d, 10, 0, 0), src_ip: '10.0.0.33', dst_ip: `203.0.113.${40 + d}`, dst_port: 443 });
+    }
+    const subject = eventsDataset(db, 'subject-burst');
+    for (let p = 0; p < 8; p++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, p, 0), src_ip: '10.0.0.31', dst_ip: `198.51.100.${p + 1}`, dst_port: 443 });
+    }
+    // 2 new pairs: below the 5-pair floor
+    for (let p = 0; p < 2; p++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, p, 0), src_ip: '10.0.0.33', dst_ip: `198.51.100.${20 + p}`, dst_port: 443 });
+    }
+    for (let p = 0; p < 6; p++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, p, 0), src_ip: '10.0.0.32', dst_ip: `198.51.100.${40 + p}`, dst_port: 443 });
+    }
+    const r = tenantDrift(db, 'acme');
+    const f = byKind(r.findings, 'new-pair-burst');
+    assert.ok(f.some((x) => x.subject === '10.0.0.31' && x.score === 60 && /8 new peers/.test(x.detail)), JSON.stringify(f));
+    assert.ok(!f.some((x) => x.subject === '10.0.0.32'), 'high learned rate must not fire');
+  });
+});
+
 test('self-pair (src == dst) never becomes a permanent new-pair', () => {
   withTempDb((db) => {
     makeBaseline(db);

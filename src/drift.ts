@@ -8,7 +8,7 @@ import { latestDataset } from './store.js';
 // inventory context so "new server rollout" reads differently from "unknown box".
 
 export interface DriftFinding {
-  kind: 'new-host' | 'new-pair' | 'new-name' | 'off-hours' | 'volume-spike' | 'fanout-spike' | 'hour-spike' | 'port-entropy';
+  kind: 'new-host' | 'new-pair' | 'new-name' | 'off-hours' | 'volume-spike' | 'fanout-spike' | 'hour-spike' | 'port-entropy' | 'new-pair-burst';
   subject: string;
   score: number;
   detail: string;
@@ -20,7 +20,7 @@ export interface DriftResult {
   findings: DriftFinding[];
 }
 
-const SCORES = { 'new-host': 70, 'new-pair': 55, 'new-name': 45, 'off-hours': 60, 'volume-spike': 65, 'fanout-spike': 65, 'hour-spike': 60, 'port-entropy': 50 } as const;
+const SCORES = { 'new-host': 70, 'new-pair': 55, 'new-name': 45, 'off-hours': 60, 'volume-spike': 65, 'fanout-spike': 65, 'hour-spike': 60, 'port-entropy': 50, 'new-pair-burst': 60 } as const;
 const VOLUME_RATIO = 3;
 const FANOUT_RATIO = 3;
 const VOLUME_MIN_BASE_CONNS = 10;
@@ -35,6 +35,8 @@ const PORT_MIN_LEARNED_CONNS = 20;
 const PORT_MIN_SEEN_CONNS = 10;
 const PORT_ENTROPY_DELTA = 1; // bits of change vs learned distribution
 const PORT_ENTROPY_MIN = 2; // bits; a learned or seen spread this broad makes a 1-bit shift meaningful
+const BURST_RATIO = 3;
+const BURST_MIN_NEW_PAIRS = 5;
 const MAX_FINDINGS = 50;
 
 type HostStats = { conns: number; bytesSum: number; hours?: Record<string, number>; ports?: Record<string, number>; spanDays: number };
@@ -137,10 +139,12 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     assets.set(r.ip, r);
   }
   const learnedPeers = new Map<string, number>();
+  const learnedSrcPairs = new Map<string, number>();
   for (const key of learned.pairs) {
     const [a, b] = key.split('|');
     learnedPeers.set(a, (learnedPeers.get(a) ?? 0) + 1);
     learnedPeers.set(b, (learnedPeers.get(b) ?? 0) + 1);
+    learnedSrcPairs.set(a, (learnedSrcPairs.get(a) ?? 0) + 1);
   }
 
   const ctxFor = (ip: string): string => {
@@ -156,6 +160,7 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
   const seenNames = new Set<string>();
   const hourCounts = new Map<string, number>();
   const seenHourDay = new Map<string, number>(); // ip|hour|day -> conns
+  const subjectDays = new Set<string>();
   const rows = db
     .prepare(`SELECT ts, src_ip, dst_ip, dst_port, dst_host, bytes_sent, bytes_recv FROM events WHERE dataset_id = ?`)
     .all(newest.id) as { ts: number | null; src_ip: string | null; dst_ip: string | null; dst_port: number | null; dst_host: string | null; bytes_sent: number | null; bytes_recv: number | null }[];
@@ -163,6 +168,7 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     const bytes = (r.bytes_sent ?? 0) + (r.bytes_recv ?? 0);
     const hourKey = r.ts !== null ? String(new Date(r.ts).getUTCHours()) : null;
     const dayKey = r.ts !== null ? new Date(r.ts).toISOString().slice(0, 10) : null;
+    if (dayKey !== null) subjectDays.add(dayKey);
     const touch = (ip: string): void => {
       let h = seen.get(ip);
       if (!h) {
@@ -236,6 +242,27 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
     const [src, dst] = key.split('|');
     if (src !== dst && isPrivateV4(src) && !learned.pairs.has(key)) {
       push('new-pair', key, `first pair in '${newest.label}'; ${ctxFor(src)}`);
+    }
+  }
+  // first-seen richness: a host's count of never-seen peers vs its learned per-day rate,
+  // so a burst surfaces as one finding above the individual pair rows
+  const newPairsBySrc = new Map<string, number>();
+  for (const key of seenPairs) {
+    const [src, dst] = key.split('|');
+    if (src !== dst && isPrivateV4(src) && !learned.pairs.has(key)) {
+      newPairsBySrc.set(src, (newPairsBySrc.get(src) ?? 0) + 1);
+    }
+  }
+  for (const [ip, newPairs] of newPairsBySrc) {
+    if (!learned.hosts.has(ip) || newPairs < BURST_MIN_NEW_PAIRS) continue;
+    if (findings.some((f) => f.kind === 'fanout-spike' && f.subject === ip)) continue;
+    const base = learned.hosts.get(ip);
+    if (!base) continue;
+    const learnedPairs = learnedSrcPairs.get(ip) ?? 0;
+    const days = Math.max(1, subjectDays.size);
+    const expected = (learnedPairs / Math.max(1, base.spanDays)) * days;
+    if (newPairs > BURST_RATIO * expected) {
+      push('new-pair-burst', ip, `${newPairs} new peers in '${newest.label}' vs learned ${expected.toFixed(1)} expected over ${days} day(s) (${BURST_RATIO.toFixed(1)}x gate); ${ctxFor(ip)}`);
     }
   }
   for (const name of seenNames) {
