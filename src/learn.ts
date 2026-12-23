@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 // dataset is folded exactly once. tenantDrift reads this to tell "learned normal"
 // from "first time seen".
 
-type HostStats = { conns: number; asSrc: number; asDst: number; ports: Record<string, number>; bytesSum: number };
+type HostStats = { conns: number; asSrc: number; asDst: number; ports: Record<string, number>; hours?: Record<string, number>; bytesSum: number };
 type CountStats = { conns: number };
 type AnyStats = HostStats | CountStats;
 
@@ -20,7 +20,7 @@ type ScanRow = {
 };
 
 const zeroStats = (kind: string): AnyStats =>
-  kind === 'host' ? { conns: 0, asSrc: 0, asDst: 0, ports: {}, bytesSum: 0 } : { conns: 0 };
+  kind === 'host' ? { conns: 0, asSrc: 0, asDst: 0, ports: {}, hours: {}, bytesSum: 0 } : { conns: 0 };
 
 function parseStats(kind: string, raw: string | undefined): AnyStats {
   if (raw !== undefined) {
@@ -44,6 +44,8 @@ function addStats(kind: string, into: AnyStats, delta: AnyStats): void {
     h.bytesSum += d.bytesSum ?? 0;
     h.ports = h.ports ?? {};
     for (const [port, n] of Object.entries(d.ports ?? {})) h.ports[port] = (h.ports[port] ?? 0) + n;
+    h.hours = h.hours ?? {};
+    for (const [hour, n] of Object.entries(d.hours ?? {})) h.hours[hour] = (h.hours[hour] ?? 0) + n;
   } else {
     (into as CountStats).conns += (delta as CountStats).conns;
   }
@@ -88,7 +90,7 @@ function scanRows(rows: ScanRow[]): Scan {
   const host = (ip: string): HostStats => {
     let h = scan.hosts.get(ip);
     if (!h) {
-      h = { conns: 0, asSrc: 0, asDst: 0, ports: {}, bytesSum: 0 };
+      h = { conns: 0, asSrc: 0, asDst: 0, ports: {}, hours: {}, bytesSum: 0 };
       scan.hosts.set(ip, h);
     }
     return h;
@@ -108,6 +110,11 @@ function scanRows(rows: ScanRow[]): Scan {
       if (r.dst_port !== null) {
         const p = String(r.dst_port);
         h.ports[p] = (h.ports[p] ?? 0) + 1;
+      }
+      if (r.ts !== null) {
+        const hour = String(new Date(r.ts).getUTCHours());
+        h.hours = h.hours ?? {};
+        h.hours[hour] = (h.hours[hour] ?? 0) + 1;
       }
       h.bytesSum += bytes;
       bumpTs(scan.bounds, 'host', ip, r.ts);

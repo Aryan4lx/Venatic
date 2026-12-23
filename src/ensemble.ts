@@ -48,7 +48,7 @@ export async function runEnsemble(db: DatabaseSync, datasetId: number, dbPath: s
     rows.push({ hunt: 'beaconing', subject: pair(b.src_ip, b.dst_ip, b.dst_port), score: b.score, detail: `${b.conns} conns every ~${Math.round(b.meanIntervalMs / 1000)}s, cv ${b.cv.toFixed(3)}` });
   }
   for (const f of huntFftBeacons(db, datasetId, { limit: 25 })) {
-    rows.push({ hunt: 'fft-beacons', subject: pair(f.src_ip, f.dst_ip, f.dst_port), score: f.score, detail: `${f.conns} conns, period ${Math.round(f.periodMs / 1000)}s, ${f.peakRatio}x noise floor` });
+    rows.push({ hunt: 'fft-beacons', subject: pair(f.src_ip, f.dst_host ?? f.dst_ip, f.dst_port), score: f.score, detail: `${f.conns} conns, period ${Math.round(f.periodMs / 1000)}s, ${f.peakRatio}x noise floor` });
   }
   for (const l of huntLongConns(db, datasetId, { limit: 15 })) {
     const h = l.durationMs / 3600000;

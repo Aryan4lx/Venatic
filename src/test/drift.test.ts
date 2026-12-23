@@ -264,6 +264,22 @@ test('after a dataset delete the newest dataset stays the drift subject', () => 
   });
 });
 
+test('hour-spike compares same UTC hour against learned per-day rate', () => {
+  withTempDb((db) => {
+    const base = eventsDataset(db, 'base-five-days');
+    for (let d = 0; d < 5; d++) {
+      insertEvent(db, base.id, { ts: Date.UTC(2026, 0, 5 + d, 10, 0, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445, bytes_sent: 5, bytes_recv: 5 });
+    }
+    const subject = eventsDataset(db, 'subject-day');
+    for (let i = 0; i < 6; i++) {
+      insertEvent(db, subject.id, { ts: Date.UTC(2026, 0, 12, 10, i, 0), src_ip: '10.7.0.7', dst_ip: '10.7.0.9', dst_port: 445, bytes_sent: 5, bytes_recv: 5 });
+    }
+    const r = tenantDrift(db, 'acme');
+    const spikes = byKind(r.findings, 'hour-spike');
+    assert.ok(spikes.some((f) => f.subject === '10.7.0.7' && f.score === 60 && /10:00 UTC/.test(f.detail)), JSON.stringify(spikes));
+  });
+});
+
 test('self-pair (src == dst) never becomes a permanent new-pair', () => {
   withTempDb((db) => {
     makeBaseline(db);

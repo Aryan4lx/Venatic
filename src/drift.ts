@@ -8,7 +8,7 @@ import { latestDataset } from './store.js';
 // inventory context so "new server rollout" reads differently from "unknown box".
 
 export interface DriftFinding {
-  kind: 'new-host' | 'new-pair' | 'new-name' | 'off-hours' | 'volume-spike' | 'fanout-spike';
+  kind: 'new-host' | 'new-pair' | 'new-name' | 'off-hours' | 'volume-spike' | 'fanout-spike' | 'hour-spike';
   subject: string;
   score: number;
   detail: string;
@@ -20,7 +20,7 @@ export interface DriftResult {
   findings: DriftFinding[];
 }
 
-const SCORES = { 'new-host': 70, 'new-pair': 55, 'new-name': 45, 'off-hours': 60, 'volume-spike': 65, 'fanout-spike': 65 } as const;
+const SCORES = { 'new-host': 70, 'new-pair': 55, 'new-name': 45, 'off-hours': 60, 'volume-spike': 65, 'fanout-spike': 65, 'hour-spike': 60 } as const;
 const VOLUME_RATIO = 3;
 const FANOUT_RATIO = 3;
 const VOLUME_MIN_BASE_CONNS = 10;
@@ -28,9 +28,12 @@ const VOLUME_MIN_BASE_CONNS = 10;
 const VOLUME_MIN_SEEN_CONNS = 3;
 const FANOUT_MIN_BASE_PEERS = 5;
 const OFF_HOURS_SHARE = 0.01;
+const HOUR_RATIO = 3;
+const HOUR_MIN_BASE_DAYS = 3;
+const HOUR_MIN_SEEN = 5;
 const MAX_FINDINGS = 50;
 
-type HostStats = { conns: number; bytesSum: number };
+type HostStats = { conns: number; bytesSum: number; hours?: Record<string, number>; spanDays: number };
 
 function loadLearned(db: DatabaseSync, tenant: string): {
   hosts: Map<string, HostStats>;
@@ -40,10 +43,17 @@ function loadLearned(db: DatabaseSync, tenant: string): {
   hourTotal: number;
 } {
   const hosts = new Map<string, HostStats>();
-  for (const r of db.prepare(`SELECT key, stats FROM netbase WHERE tenant = ? AND kind = 'host'`).all(tenant) as { key: string; stats: string }[]) {
+  for (const r of db.prepare(`SELECT key, stats, first_ts, last_ts FROM netbase WHERE tenant = ? AND kind = 'host'`).all(tenant) as { key: string; stats: string; first_ts: number | null; last_ts: number | null }[]) {
     try {
-      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown };
-      hosts.set(r.key, { conns: Number(s.conns ?? 0), bytesSum: Number(s.bytesSum ?? 0) });
+      const s = JSON.parse(r.stats) as { conns?: unknown; bytesSum?: unknown; hours?: Record<string, number> };
+      // learned calendar span: baseline days over which the host hour counts accrued
+      const spanMs = r.first_ts !== null && r.last_ts !== null ? Number(r.last_ts) - Number(r.first_ts) : 0;
+      hosts.set(r.key, {
+        conns: Number(s.conns ?? 0),
+        bytesSum: Number(s.bytesSum ?? 0),
+        hours: s.hours ?? {},
+        spanDays: Math.max(1, Math.ceil(spanMs / 86_400_000)),
+      });
     } catch {
       // corrupted learned stats: treat host as unlearned
     }
@@ -125,11 +135,14 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
   const seenPairs = new Set<string>();
   const seenNames = new Set<string>();
   const hourCounts = new Map<string, number>();
+  const seenHourDay = new Map<string, number>(); // ip|hour|day -> conns
   const rows = db
     .prepare(`SELECT ts, src_ip, dst_ip, dst_host, bytes_sent, bytes_recv FROM events WHERE dataset_id = ?`)
     .all(newest.id) as { ts: number | null; src_ip: string | null; dst_ip: string | null; dst_host: string | null; bytes_sent: number | null; bytes_recv: number | null }[];
   for (const r of rows) {
     const bytes = (r.bytes_sent ?? 0) + (r.bytes_recv ?? 0);
+    const hourKey = r.ts !== null ? String(new Date(r.ts).getUTCHours()) : null;
+    const dayKey = r.ts !== null ? new Date(r.ts).toISOString().slice(0, 10) : null;
     const touch = (ip: string): void => {
       let h = seen.get(ip);
       if (!h) {
@@ -138,6 +151,10 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
       }
       h.conns += 1;
       h.bytesSum += bytes;
+      if (hourKey !== null && dayKey !== null) {
+        const key = `${ip}|${hourKey}|${dayKey}`;
+        seenHourDay.set(key, (seenHourDay.get(key) ?? 0) + 1);
+      }
     };
     if (r.src_ip) {
       touch(r.src_ip);
@@ -196,6 +213,21 @@ export function tenantDrift(db: DatabaseSync, tenant: string): DriftResult {
       if (share < OFF_HOURS_SHARE) {
         push('off-hours', `${hour.padStart(2, '0')}:00 UTC`, `${conns} conns in '${newest.label}' at ${hour.padStart(2, '0')}:00 UTC (learned share ${(share * 100).toFixed(2)}%)`);
       }
+    }
+  }
+  // same-hour-of-day baseline: a host's volume in one hour on one day vs its learned
+  // per-day rate for that same UTC hour (hour-share alone would flag every normal hour
+  // as off-hours on a 24/7 host)
+  for (const [key, n] of seenHourDay) {
+    const [ip, hour, day] = key.split('|');
+    if (!isPrivateV4(ip)) continue;
+    const base = learned.hosts.get(ip);
+    if (!base || base.spanDays < HOUR_MIN_BASE_DAYS) continue;
+    const baseHour = base.hours?.[hour] ?? 0;
+    if (baseHour <= 0) continue;
+    const expectedPerDay = baseHour / base.spanDays;
+    if (n >= HOUR_MIN_SEEN && n > HOUR_RATIO * expectedPerDay) {
+      push('hour-spike', ip, `${n} conns on ${day} at ${hour.padStart(2, '0')}:00 UTC vs learned ${expectedPerDay.toFixed(1)}/day (${HOUR_RATIO.toFixed(1)}x gate over ${base.spanDays} days); ${ctxFor(ip)}`);
     }
   }
 

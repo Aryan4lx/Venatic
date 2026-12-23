@@ -128,6 +128,27 @@ test('fft beacon hunt finds a jittered beacon the cv hunt would struggle with', 
   });
 });
 
+test('fft beacon hunt groups rotating CDN IPs under one hostname', () => {
+  return withTempDb((db, dsId) => {
+    const base = 1700000000000;
+    const periodMs = 15 * 60 * 1000;
+    const span = 24 * 3600 * 1000;
+    let t = base;
+    let i = 0;
+    while (t < base + span) {
+      // each IP alone gets ~31 conns (< minConns 60); only the FQDN group clears the gate
+      insertEvent(db, dsId, { ts: Math.round(t), src_ip: '10.0.0.7', dst_ip: `198.51.100.${1 + (i % 3)}`, dst_port: 443, proto: 'tcp', dst_host: 'CDN.Example.net' });
+      t += periodMs + Math.sin(t / 5e6) * 0.2 * periodMs;
+      i++;
+    }
+    const findings = huntFftBeacons(db, dsId, { minConns: 60 });
+    const f = findings.find((x) => x.src_ip === '10.0.0.7' && x.dst_host === 'cdn.example.net');
+    assert.ok(f, 'hostname-grouped beacon in findings');
+    assert.ok(f!.conns >= 90, `combined conns across IPs, got ${f!.conns}`);
+    assert.ok(Math.abs(f!.periodMs - periodMs) < periodMs * 0.25, `period ${f!.periodMs} vs ${periodMs}`);
+  });
+});
+
 test('dns cluster hunt puts algorithmic names in their own cluster', () => {
   return withTempDb((db, dsId) => {
     const base = 1700000000000;

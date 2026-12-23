@@ -302,6 +302,7 @@ export function renderExfil(findings: ExfilFinding[], o: { json?: boolean }): vo
 export interface FftBeaconFinding {
   src_ip: string;
   dst_ip: string;
+  dst_host?: string;
   dst_port: number | null;
   conns: number;
   spanMs: number;
@@ -316,55 +317,73 @@ export interface FftBeaconFinding {
  * Fourier transform over it. A machine checking in on a schedule spikes one
  * frequency bin even when its jitter is too high for interval-CV detection.
  * Bin 0 (DC) is ignored - it is an artifact on real-valued input.
+ * Groups by the L7 target (dst_host = HTTP Host / TLS SNI / DNS query) when
+ * present, so CDN-fronted beacons that rotate IPs stay one logical endpoint
+ * (Brenton FQDN beacons), and sweeps two bin resolutions per pair.
  */
 export function huntFftBeacons(db: DatabaseSync, datasetId: number, opts: { minConns?: number; minPeakRatio?: number; limit?: number } = {}): FftBeaconFinding[] {
   const minConns = Math.max(16, opts.minConns ?? 60);
   const minPeakRatio = opts.minPeakRatio ?? 3;
   const limit = opts.limit ?? 25;
+  const targetExpr = "COALESCE(NULLIF(LOWER(dst_host), ''), dst_ip)";
   const pairs = db
     .prepare(
-      'SELECT src_ip, dst_ip, dst_port, COUNT(*) AS c, MIN(ts) AS lo, MAX(ts) AS hi FROM events ' +
-        'WHERE dataset_id = ? AND ts IS NOT NULL AND src_ip IS NOT NULL AND dst_ip IS NOT NULL ' +
-        'GROUP BY src_ip, dst_ip HAVING COUNT(*) >= ?',
+      `SELECT src_ip, ${targetExpr} AS target, COUNT(*) AS c, MIN(ts) AS lo, MAX(ts) AS hi, ` +
+        'MAX(dst_ip) AS dst_ip, MAX(dst_port) AS dst_port, MAX(dst_host) AS any_host FROM events ' +
+        'WHERE dataset_id = ? AND ts IS NOT NULL AND src_ip IS NOT NULL AND (dst_ip IS NOT NULL OR dst_host IS NOT NULL) ' +
+        'GROUP BY src_ip, target HAVING COUNT(*) >= ?',
     )
     .all(datasetId, minConns) as Row[];
-  const tsStmt = db.prepare('SELECT ts FROM events WHERE dataset_id = ? AND src_ip = ? AND dst_ip = ? AND ts IS NOT NULL ORDER BY ts');
+  const tsStmt = db.prepare(`SELECT ts FROM events WHERE dataset_id = ? AND src_ip = ? AND ${targetExpr} = ? AND ts IS NOT NULL ORDER BY ts`);
   const findings: FftBeaconFinding[] = [];
   for (const p of pairs) {
     const conns = Number(p.c);
     const spanMs = Number(p.hi) - Number(p.lo);
     if (spanMs <= 0) continue;
-    const ts = (tsStmt.all(datasetId, String(p.src_ip), String(p.dst_ip)) as Row[]).map((r) => Number(r.ts));
-    // ~2 bins per connection so the bin width stays below half the period
-    // (a 144-conn beacon over 2 days needs sub-6-minute bins)
-    const bins = Math.max(16, Math.min(512, nextPow2(conns * 2)));
-    const binMs = spanMs / bins;
-    const signal = new Array<number>(bins).fill(0);
-    for (const t of ts) signal[Math.min(bins - 1, Math.floor((t - Number(p.lo)) / binMs))]++;
-    const mags = fftMagnitudes(signal);
-    // skip bin 0 (DC) and bin 1 (single whole-span cycle = trend, not a beacon)
-    const body = mags.slice(2, mags.length - 1); // last bin is Nyquist mirror
-    const floor = median(body);
-    if (floor <= 0) continue;
-    let peakBin = 2;
-    let peak = mags[2];
-    for (let k = 3; k < mags.length - 1; k++) {
-      if (mags[k] > peak) {
-        peak = mags[k];
-        peakBin = k;
-      }
+    const target = String(p.target);
+    const host = p.any_host !== null && p.any_host !== undefined && String(p.any_host).toLowerCase() === target ? target : undefined;
+    const ts = (tsStmt.all(datasetId, String(p.src_ip), target) as Row[]).map((r) => Number(r.ts));
+    // sweep two resolutions: ~2 and ~4 bins per connection, coarse keeps jittered
+    // arrivals together, fine separates close frequencies
+    const candidates: number[] = [];
+    for (const mult of [2, 4]) {
+      const b = Math.max(16, Math.min(1024, nextPow2(conns * mult)));
+      if (!candidates.includes(b)) candidates.push(b);
     }
-    const peakRatio = peak / floor;
-    if (peakRatio < minPeakRatio) continue;
-    // a real schedule repeats several times over the window; a 1-2 bin period
-    // against the whole span is a burst artifact
-    const periodMs = spanMs / peakBin;
-    if (peakBin < 2 || spanMs / periodMs < 3) continue;
+    let best: { peakRatio: number; periodMs: number } | null = null;
+    for (const bins of candidates) {
+      const binMs = spanMs / bins;
+      const signal = new Array<number>(bins).fill(0);
+      for (const t of ts) signal[Math.min(bins - 1, Math.floor((t - Number(p.lo)) / binMs))]++;
+      const mags = fftMagnitudes(signal);
+      // skip bin 0 (DC) and bin 1 (single whole-span cycle = trend, not a beacon)
+      const body = mags.slice(2, mags.length - 1); // last bin is Nyquist mirror
+      const floor = median(body);
+      if (floor <= 0) continue;
+      let peakBin = 2;
+      let peak = mags[2];
+      for (let k = 3; k < mags.length - 1; k++) {
+        if (mags[k] > peak) {
+          peak = mags[k];
+          peakBin = k;
+        }
+      }
+      const peakRatio = peak / floor;
+      if (peakRatio < minPeakRatio) continue;
+      // a real schedule repeats several times over the window; a 1-2 bin period
+      // against the whole span is a burst artifact
+      const periodMs = spanMs / peakBin;
+      if (peakBin < 2 || spanMs / periodMs < 3) continue;
+      if (!best || peakRatio > best.peakRatio) best = { peakRatio, periodMs };
+    }
+    if (!best) continue;
+    const { peakRatio, periodMs } = best;
     const score = Math.round(Math.min(1, Math.log2(peakRatio) / Math.log2(20)) * 60 + Math.min(1, conns / 120) * 40);
     findings.push({
       src_ip: String(p.src_ip),
-      dst_ip: String(p.dst_ip),
-      dst_port: p.dst_port === null ? null : Number(p.dst_port),
+      dst_ip: p.dst_ip === null || p.dst_ip === undefined ? target : String(p.dst_ip),
+      ...(host ? { dst_host: host } : {}),
+      dst_port: p.dst_port === null || p.dst_port === undefined ? null : Number(p.dst_port),
       conns,
       spanMs,
       periodMs: Math.round(periodMs),
@@ -387,7 +406,8 @@ export function renderFftBeacons(f: FftBeaconFinding[], o: HuntOpts): void {
   console.log(`fft beacon candidates: ${f.length}  (spectral peak vs noise floor; catches jitter the interval-cv hunt misses)\n`);
   for (const x of f) {
     const sev = x.score >= 70 ? c('red', `score ${x.score}`) : x.score >= 40 ? c('yellow', `score ${x.score}`) : c('gray', `score ${x.score}`);
-    console.log(`${sev}  ${x.src_ip} -> ${x.dst_ip}${x.dst_port ? `:${x.dst_port}` : ''}`);
+    const target = x.dst_host ? `${x.dst_host} (${x.dst_ip})` : x.dst_ip;
+    console.log(`${sev}  ${x.src_ip} -> ${target}${x.dst_port ? `:${x.dst_port}` : ''}`);
     console.log(`     ${x.conns} conns over ${formatDuration(x.spanMs)} | repeating every ${formatDuration(x.periodMs)} | peak ${x.peakRatio}x noise floor`);
   }
 }
