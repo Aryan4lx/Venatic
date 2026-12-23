@@ -25,17 +25,17 @@ function withTempDb(fn: (db: DatabaseSync, datasetId: number, dbPath: string) =>
   return run();
 }
 
-type EvRow = Partial<Record<'ts' | 'src_ip' | 'dst_ip' | 'dst_port' | 'proto' | 'duration_ms' | 'bytes_sent' | 'bytes_recv' | 'rcode' | 'qtype' | 'dst_host', number | string | null>>;
+type EvRow = Partial<Record<'ts' | 'src_ip' | 'dst_ip' | 'dst_port' | 'proto' | 'duration_ms' | 'bytes_sent' | 'bytes_recv' | 'rcode' | 'qtype' | 'dst_host' | 'method' | 'status', number | string | null>>;
 
 const insertEvent = (db: DatabaseSync, datasetId: number, row: EvRow): void => {
   db.prepare(
-    'INSERT INTO events (dataset_id, ts, src_ip, dst_ip, dst_port, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dst_host) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO events (dataset_id, ts, src_ip, dst_ip, dst_port, proto, duration_ms, bytes_sent, bytes_recv, rcode, qtype, dst_host, method, status) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     datasetId,
     row.ts ?? null, row.src_ip ?? null, row.dst_ip ?? null, row.dst_port ?? null, row.proto ?? null,
     row.duration_ms ?? null, row.bytes_sent ?? null, row.bytes_recv ?? null, row.rcode ?? null,
-    row.qtype ?? null, row.dst_host ?? null,
+    row.qtype ?? null, row.dst_host ?? null, row.method ?? null, row.status ?? null,
   );
 };
 
@@ -146,6 +146,28 @@ test('fft beacon hunt groups rotating CDN IPs under one hostname', () => {
     assert.ok(f, 'hostname-grouped beacon in findings');
     assert.ok(f!.conns >= 90, `combined conns across IPs, got ${f!.conns}`);
     assert.ok(Math.abs(f!.periodMs - periodMs) < periodMs * 0.25, `period ${f!.periodMs} vs ${periodMs}`);
+  });
+});
+
+test('fft beacon hunt httpGet200 filter keeps only HTTP GET 200 traffic', () => {
+  return withTempDb((db, dsId) => {
+    const base = 1700000000000;
+    const span = 24 * 3600 * 1000;
+    const periodMs = 15 * 60 * 1000;
+    const seed = (src: string, method: string, status: number, host: string): void => {
+      let t = base;
+      while (t < base + span) {
+        insertEvent(db, dsId, { ts: Math.round(t), src_ip: src, dst_ip: '203.0.113.7', dst_port: 80, proto: 'http', dst_host: host, method, status });
+        t += periodMs + Math.sin(t / 5e6) * 0.2 * periodMs;
+      }
+    };
+    seed('10.0.0.11', 'GET', 200, 'beacon.example.com');
+    seed('10.0.0.12', 'POST', 200, 'upload.example.com');
+    seed('10.0.0.13', 'GET', 404, 'probe.example.com');
+    const all = huntFftBeacons(db, dsId, { minConns: 60 });
+    for (const src of ['10.0.0.11', '10.0.0.12', '10.0.0.13']) assert.ok(all.some((x) => x.src_ip === src), `unfiltered keeps ${src}`);
+    const filtered = huntFftBeacons(db, dsId, { minConns: 60, httpGet200: true });
+    assert.deepEqual(filtered.map((x) => x.src_ip), ['10.0.0.11'], 'only the GET 200 beacon survives the filter');
   });
 });
 

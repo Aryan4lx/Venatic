@@ -96,7 +96,7 @@ export const HUNT_CATALOG: readonly HuntDefinition[] = [
     renderer: 'fft-beacons',
     version: 1,
     defaultSeverity: 'high',
-    optionsHelp: '--min-conns',
+    optionsHelp: '--min-conns, --http-get-200',
   },
   {
     id: 'long-conns',

@@ -382,6 +382,7 @@ interface HuntOpts {
   limit?: string;
   db?: string;
   minConns?: string;
+  httpGet200?: boolean;
   maxCv?: string;
   minInterval?: string;
   minDuration?: string;
@@ -681,7 +682,7 @@ async function cmdHunt(name: string, o: HuntOpts): Promise<void> {
         break;
       }
       case 'fft-beacons':
-        renderFftBeacons(keep('fft-beacons', huntFftBeacons(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, limit })), opts);
+        renderFftBeacons(keep('fft-beacons', huntFftBeacons(db, ds.id, { minConns: o.minConns ? parseInt(o.minConns, 10) : undefined, httpGet200: o.httpGet200, limit })), opts);
         break;
       case 'dns-clusters': {
         const r = filterDnsClusterResult(rules, huntDnsClusters(db, ds.id, { limit }));
@@ -1861,6 +1862,7 @@ program
   .option('--json', 'print findings as JSON to stdout', false)
   .option('--limit <n>', 'max findings to show', '25')
   .option('--min-conns <n>', 'min connections per pair/domain (beaconing, dnstunnel) / min 404s (web)')
+  .option('--http-get-200', 'fft-beacons: only count HTTP GET requests that returned 200', false)
   .option('--max-cv <x>', 'beaconing: max interval coefficient of variation (default 0.2; lower = stricter)')
   .option('--min-interval <dur>', 'beaconing: ignore pairs with mean interval below this (e.g. 500ms, 5s; default 1s)')
   .option('--min-duration <dur>', 'long-conns: minimum duration (e.g. 90m, 2h; default 1h)')

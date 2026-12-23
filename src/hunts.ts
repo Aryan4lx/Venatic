@@ -320,21 +320,24 @@ export interface FftBeaconFinding {
  * Groups by the L7 target (dst_host = HTTP Host / TLS SNI / DNS query) when
  * present, so CDN-fronted beacons that rotate IPs stay one logical endpoint
  * (Brenton FQDN beacons), and sweeps two bin resolutions per pair.
+ * httpGet200 restricts the series to HTTP GET requests that returned 200.
  */
-export function huntFftBeacons(db: DatabaseSync, datasetId: number, opts: { minConns?: number; minPeakRatio?: number; limit?: number } = {}): FftBeaconFinding[] {
+export function huntFftBeacons(db: DatabaseSync, datasetId: number, opts: { minConns?: number; minPeakRatio?: number; limit?: number; httpGet200?: boolean } = {}): FftBeaconFinding[] {
   const minConns = Math.max(16, opts.minConns ?? 60);
   const minPeakRatio = opts.minPeakRatio ?? 3;
   const limit = opts.limit ?? 25;
   const targetExpr = "COALESCE(NULLIF(LOWER(dst_host), ''), dst_ip)";
+  const httpFilter = opts.httpGet200 ? " AND LOWER(method) = 'get' AND status = 200" : '';
   const pairs = db
     .prepare(
       `SELECT src_ip, ${targetExpr} AS target, COUNT(*) AS c, MIN(ts) AS lo, MAX(ts) AS hi, ` +
         'MAX(dst_ip) AS dst_ip, MAX(dst_port) AS dst_port, MAX(dst_host) AS any_host FROM events ' +
         'WHERE dataset_id = ? AND ts IS NOT NULL AND src_ip IS NOT NULL AND (dst_ip IS NOT NULL OR dst_host IS NOT NULL) ' +
-        'GROUP BY src_ip, target HAVING COUNT(*) >= ?',
+        httpFilter +
+        ' GROUP BY src_ip, target HAVING COUNT(*) >= ?',
     )
     .all(datasetId, minConns) as Row[];
-  const tsStmt = db.prepare(`SELECT ts FROM events WHERE dataset_id = ? AND src_ip = ? AND ${targetExpr} = ? AND ts IS NOT NULL ORDER BY ts`);
+  const tsStmt = db.prepare(`SELECT ts FROM events WHERE dataset_id = ? AND src_ip = ? AND ${targetExpr} = ? AND ts IS NOT NULL${httpFilter} ORDER BY ts`);
   const findings: FftBeaconFinding[] = [];
   for (const p of pairs) {
     const conns = Number(p.c);

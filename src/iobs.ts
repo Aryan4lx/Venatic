@@ -66,7 +66,7 @@ const EXCLUDED_HUNTS = new Set(['ensemble', 'dns-clusters']);
 // smuggle unknown or irrelevant knobs.
 const HUNT_PARAMS: Record<string, readonly string[]> = {
   beaconing: ['min-conns', 'max-cv', 'min-interval', 'limit'],
-  'fft-beacons': ['min-conns', 'limit'],
+  'fft-beacons': ['min-conns', 'http-get-200', 'limit'],
   'long-conns': ['min-duration', 'limit'],
   volume: ['by', 'limit'],
   lateral: ['min-conns', 'limit'],
@@ -148,6 +148,13 @@ function cleanParams(raw: unknown, hunt: string): Record<string, IobParamValue> 
       if (typeof value !== 'string' || value.trim() === '') throw new Error(`'${key}' must be a non-empty string`);
       if (value.trim().length > 200) throw new Error(`'${key}' is too long (max 200)`);
       out[key] = value.trim();
+      continue;
+    }
+    if (key === 'http-get-200') {
+      const on = value === true || value === 1 || value === 'true' || value === '1';
+      const off = value === false || value === 0 || value === 'false' || value === '0';
+      if (!on && !off) throw new Error("'http-get-200' must be true or false");
+      out[key] = on ? 'true' : 'false';
       continue;
     }
     const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;

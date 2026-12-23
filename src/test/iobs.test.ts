@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openDb, createDataset, EventWriter, refreshRowCount } from '../store.js';
+import { openDb, createDataset, deleteDataset, EventWriter, refreshRowCount } from '../store.js';
 import { generateEvidence, type EvidencePack } from '../evidence.js';
 import { startServe } from '../web/server.js';
 import { evaluateIobs, exportIobsStix, getIob, importIobsStix, listIobs, removeIob, saveIob } from '../iobs.js';
@@ -78,6 +78,7 @@ test('iob validation rejects bad hunts, params, references and names', () => {
   assert.throws(() => saveIob(db, 'acme', { ...base, params: { limit: 0 } }), /'limit' must be an integer between 1 and 1000/);
   assert.throws(() => saveIob(db, 'acme', { ...base, params: { limit: 1001 } }), /'limit' must be an integer between 1 and 1000/);
   assert.throws(() => saveIob(db, 'acme', { ...base, params: { by: 'sideways' }, hunt: 'volume' }), /'by' must be 'src' or 'dst'/);
+  assert.throws(() => saveIob(db, 'acme', { ...base, params: { 'http-get-200': 'maybe' }, hunt: 'fft-beacons' }), /'http-get-200' must be true or false/);
   assert.throws(() => saveIob(db, 'acme', { ...base, params: { x: true } }), /unknown parameter 'x'/);
   assert.throws(() => saveIob(db, 'acme', { ...base, references: 'not-array' }), /references must be an array/);
   assert.throws(() => saveIob(db, 'acme', { ...base, references: [''] }), /reference 1 is required/);
@@ -93,6 +94,30 @@ test('iob validation rejects bad hunts, params, references and names', () => {
   assert.throws(() => saveIob(db, 'acme', { ...base, id: second.id, name: 'first' }), /already used by #/);
   removeIob(db, 'acme', first.id);
   removeIob(db, 'acme', second.id);
+});
+
+test('fft-beacons iob http-get-200 filter applies through evaluation', async () => {
+  const fds = createDataset(db, 'acme', 'fft-http', 'events');
+  const w2 = new EventWriter(db, fds.id);
+  const base = Date.parse('2026-10-31T00:00:00Z');
+  for (let i = 0; i < 96; i++) {
+    const ts = base + i * 900_000 + Math.round(Math.sin(i / 3) * 60_000);
+    w2.add({ ts, src_ip: '10.0.0.11', dst_ip: '203.0.113.7', dst_port: 80, proto: 'http', dst_host: 'beacon.example.com', method: 'GET', status: 200 });
+    w2.add({ ts, src_ip: '10.0.0.12', dst_ip: '203.0.113.8', dst_port: 80, proto: 'http', dst_host: 'upload.example.com', method: 'POST', status: 200 });
+  }
+  w2.flush();
+  refreshRowCount(db, fds.id);
+  const all = saveIob(db, 'acme', { name: 'fft all', hunt: 'fft-beacons', params: { 'min-conns': 60 }, description: 'all fft beacons' });
+  const get = saveIob(db, 'acme', { name: 'fft get 200', hunt: 'fft-beacons', params: { 'min-conns': 60, 'http-get-200': true }, description: 'HTTP GET 200 beacons only' });
+  assert.deepEqual(get.params, { 'http-get-200': 'true', 'min-conns': 60 });
+  const rep = await evaluateIobs(db, dbPath, 'acme', { label: 'fft-http' });
+  const allRes = rep.results.find((r) => r.iob.id === all.id)!;
+  const getRes = rep.results.find((r) => r.iob.id === get.id)!;
+  assert.deepEqual(allRes.findings.map((f) => f.src_ip).sort(), ['10.0.0.11', '10.0.0.12']);
+  assert.deepEqual(getRes.findings.map((f) => f.src_ip), ['10.0.0.11']);
+  removeIob(db, 'acme', all.id);
+  removeIob(db, 'acme', get.id);
+  deleteDataset(db, fds.id);
 });
 
 test('evaluateIobs runs existing hunts, applies params, minScore and tags findings', async () => {

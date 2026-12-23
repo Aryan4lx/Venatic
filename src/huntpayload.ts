@@ -181,7 +181,10 @@ export async function executeHunt(db: DatabaseSync, dbPath: string, tenant: stri
       findings = applyRows('beaconing', huntBeaconing(db, ds.id, { minConns: num('min-conns'), maxCv: num('max-cv'), minIntervalMs: num('min-interval'), limit: num('limit') }));
       break;
     case 'fft-beacons':
-      findings = applyRows('fft-beacons', huntFftBeacons(db, ds.id, { minConns: num('min-conns'), limit: num('limit') }));
+      findings = applyRows(
+        'fft-beacons',
+        huntFftBeacons(db, ds.id, { minConns: num('min-conns'), limit: num('limit'), httpGet200: q.get('http-get-200') === 'true' || q.get('http-get-200') === '1' }),
+      );
       break;
     case 'long-conns':
       findings = applyRows('long-conns', huntLongConns(db, ds.id, { minDurationMs: num('min-duration'), limit: num('limit') }));
